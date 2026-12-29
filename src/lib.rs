@@ -13,6 +13,8 @@ pub mod modell;
 pub mod mpr;
 pub mod mpransicht;
 pub mod pacs;
+pub mod programm;
+pub mod startseite;
 pub mod suv;
 pub mod tabelle;
 pub mod tags;

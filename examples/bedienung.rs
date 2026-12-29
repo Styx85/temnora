@@ -155,6 +155,27 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     let a = h.ansicht().clone();
     let z = || a.zustand();
     let geladen = || z().gezeigt == Some(z().index);
+    // Startseite, Fortschritt, Abbrechen
+    let s = h.startseite().clone();
+    let auf_start = || h.flaeche().as_deref() == Some("start");
+    p.pruefe("Startseite ohne Bilder", bis(5.0, || s.seite.is_mapped()).await && auf_start() && !s.laedt(), &h.flaeche());
+    let text = s.seite.description().unwrap_or_default();
+    p.pruefe("Startseite nennt Version und Urheber", text.contains(env!("CARGO_PKG_VERSION")) && text.contains("© 2026"), &text);
+    warte(500).await;
+    foto(&f, bilder.as_ref(), "00-start.png");
+    s.fortschritt(Some((26, 1800)));
+    warte(400).await;
+    foto(&f, bilder.as_ref(), "00-laden.png");
+    s.bereit();
+    h.lade(vec![daten.clone()]);
+    p.pruefe("Laden zeigt den Fortschritt auf der Startseite", s.laedt() && auf_start(), &s.stand.label());
+    s.abbrechen.emit_clicked();
+    p.pruefe("Abbrechen führt zurück", !s.laedt() && auf_start(), &s.stand.label());
+    warte(1500).await;
+    p.pruefe("Nach dem Abbrechen erscheint nichts mehr", h.serien().is_empty() && auf_start() && !s.laedt(), &h.serien().len());
+    h.lade(vec!["/gibt/es/nicht".into()]);
+    p.pruefe("Nichts gefunden: zurück zur Startseite", bis(5.0, || !s.laedt()).await && auf_start(), &h.flaeche());
+    h.lade(vec![daten.clone()]);
     p.pruefe("Bilder laden", bis(20.0, || h.serien().len() == 4 && geladen()).await, &h.serien().len());
     warte(500).await;
     let e = Eingabe::neu();
@@ -570,7 +591,6 @@ fn main() -> glib::ExitCode {
         let h = Hauptfenster::neu(app);
         h.fenster().fullscreen();
         h.fenster().present();
-        h.lade(vec![a[0].clone()]);
         let (app, a, q) = (app.clone(), a.clone(), q.clone());
         glib::spawn_future_local(async move {
             ablauf(h, a[0].clone(), a.get(1).cloned(), q).await;

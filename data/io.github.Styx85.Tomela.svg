@@ -1,4 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-<rect x="12" y="16" width="104" height="104" rx="22" fill="#1a5fb4"/><rect x="12" y="12" width="104" height="104" rx="22" fill="#241f31"/>
-<ellipse cx="64" cy="64" rx="44" ry="33" fill="#9a9996"/><ellipse cx="46" cy="62" rx="13" ry="20" fill="#241f31"/><ellipse cx="82" cy="62" rx="13" ry="20" fill="#241f31"/>
-<circle cx="64" cy="84" r="7" fill="#fff"/><circle cx="82" cy="56" r="5" fill="#f5c211"/><path d="M20 64h88M64 22v84" stroke="#62a0ea" stroke-width="2" stroke-dasharray="6 5" opacity=".7"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+<defs>
+<radialGradient id="h">
+<stop offset="0" stop-color="#fffbe0"/>
+<stop offset=".3" stop-color="#f9d53a"/>
+<stop offset=".65" stop-color="#ff7800"/>
+<stop offset="1" stop-color="#e01b24" stop-opacity="0"/>
+</radialGradient>
+</defs>
+<path d="M64 72L110 95L64 118L18 95Z" fill="#1a5fb4" stroke="#1a5fb4" stroke-width="10" stroke-linejoin="round"/>
+<path d="M64 65L110 88L64 111L18 88Z" fill="#3584e4" stroke="#3584e4" stroke-width="10" stroke-linejoin="round"/>
+<path d="M64 49L110 72L64 95L18 72Z" fill="#3584e4" stroke="#3584e4" stroke-width="10" stroke-linejoin="round"/>
+<path d="M64 42L110 65L64 88L18 65Z" fill="#99c1f1" stroke="#99c1f1" stroke-width="10" stroke-linejoin="round"/>
+<path d="M64 24L110 47L64 70L18 47Z" fill="#2b2638" stroke="#2b2638" stroke-width="10" stroke-linejoin="round"/>
+<path d="M64 17L110 40L64 63L18 40Z" fill="#4a4456" stroke="#4a4456" stroke-width="10" stroke-linejoin="round"/>
+<g transform="translate(64 40) scale(0.86 0.47)">
+<path d="M0-27C12-31 28-30 36-20C44-10 44 8 37 18C30 27 14 30 0 28C-14 30-30 27-37 18C-44 8-44-10-36-20C-28-30-12-31 0-27Z" fill="#9a9996"/>
+<path d="M-8-9C-14-11-22-12-28-9C-34-5-36 3-34 10C-32 18-26 22-18 21C-12 20-8 17-7.5 11Z" fill="#2b2638"/>
+<path d="M-8-9C-14-11-22-12-28-9C-34-5-36 3-34 10C-32 18-26 22-18 21C-12 20-8 17-7.5 11Z" transform="scale(-1 1)" fill="#2b2638"/>
+<path d="M-19-21H19V-13.5H4.2V21H-4.2V-13.5H-19Z" fill="#ffffff" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/>
+</g>
+<ellipse cx="83" cy="41.5" rx="12.5" ry="7.8" fill="url(#h)"/>
+</svg>

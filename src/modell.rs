@@ -166,7 +166,7 @@ pub fn lies_pfade(
                             }
                         }
                         if i % 25 == 0 {
-                            fortschritt(i, dateien.len());
+                            fortschritt(i + 1, dateien.len());
                         }
                     }
                     v

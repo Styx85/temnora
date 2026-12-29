@@ -5,6 +5,8 @@ use crate::modell::{self, Serie};
 use crate::mpr::Art;
 use crate::mpransicht::MprAnsicht;
 use crate::pacs::Pacs;
+use crate::programm;
+use crate::startseite::Startseite;
 use crate::voi::Abgrenzung;
 use crate::zwischenspeicher::Ordner;
 use adw::prelude::*;
@@ -58,6 +60,7 @@ struct Teile {
     mpr: MprAnsicht,
     liste: gtk::ListBox,
     stapel: gtk::Stack,
+    start: Startseite,
     titel: adw::WindowTitle,
     hinweise: adw::ToastOverlay,
     balken: gtk::ProgressBar,
@@ -103,27 +106,16 @@ impl Hauptfenster {
         if let Some(d) = gdk::Display::default() {
             gtk::IconTheme::for_display(&d).add_resource_path("/io/github/Styx85/Tomela/icons");
         }
+        gtk::Window::set_default_icon_name(APP_ID);
         let ansicht = Ansicht::default();
         let mpr = MprAnsicht::neu(&ansicht);
         let liste = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
         let titel = adw::WindowTitle::new("Tomela", "DICOM Viewer");
         let balken = gtk::ProgressBar::builder().css_classes(["osd"]).visible(false).valign(gtk::Align::Start).build();
 
-        let start = adw::StatusPage::builder()
-            .icon_name("tomela-oeffnen-symbolic")
-            .title("DICOM-Ordner öffnen")
-            .description("Ordner oder Dateien hierher ziehen oder auf „Öffnen“ klicken.\nNicht zur Befundung bestimmt.")
-            .child(
-                &gtk::Button::builder()
-                    .label("Ordner öffnen …")
-                    .halign(gtk::Align::Center)
-                    .css_classes(["suggested-action", "pill"])
-                    .action_name("win.oeffnen")
-                    .build(),
-            )
-            .build();
+        let start = Startseite::neu(APP_ID);
         let stapel = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
-        stapel.add_named(&start, Some("start"));
+        stapel.add_named(&start.seite, Some("start"));
         stapel.add_named(&ansicht, Some("bild"));
         stapel.add_named(&mpr, Some("mpr"));
 
@@ -272,6 +264,7 @@ impl Hauptfenster {
             mpr,
             liste,
             stapel,
+            start,
             titel,
             hinweise,
             balken,
@@ -301,6 +294,15 @@ impl Hauptfenster {
 
     pub fn serien(&self) -> Arc<Vec<Serie>> {
         self.0.serien.borrow().clone()
+    }
+
+    pub fn startseite(&self) -> &Startseite {
+        &self.0.start
+    }
+
+    /// Startseite, Einzelbild oder MPR
+    pub fn flaeche(&self) -> Option<glib::GString> {
+        self.0.stapel.visible_child_name()
     }
 
     pub fn liste(&self) -> &gtk::ListBox {
@@ -491,6 +493,13 @@ impl Hauptfenster {
             }
         });
 
+        let t = Rc::downgrade(&self.0);
+        self.0.start.abbrechen.connect_clicked(move |_| {
+            if let Some(t) = t.upgrade() {
+                Hauptfenster(t).neuer_lauf();
+            }
+        });
+
         let ziel = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
         let t = Rc::downgrade(&self.0);
         ziel.connect_drop(move |_, wert, _, _| {
@@ -558,13 +567,19 @@ impl Hauptfenster {
         self.0.abbruch.replace(abbruch.clone()).store(true, Ordering::Relaxed);
         self.0.lauf.set(self.0.lauf.get() + 1);
         self.0.balken.set_visible(false);
+        self.0.start.bereit();
         (self.0.lauf.get(), abbruch)
     }
 
     pub fn lade(&self, pfade: Vec<PathBuf>) {
         let (lauf, abbruch) = self.neuer_lauf();
-        self.0.balken.set_fraction(0.0);
-        self.0.balken.set_visible(true);
+        // Sind schon Bilder da, bleiben sie stehen, bis die neuen gelesen sind
+        if self.0.serien.borrow().is_empty() {
+            self.0.start.fortschritt(None);
+        } else {
+            self.0.balken.set_fraction(0.0);
+            self.0.balken.set_visible(true);
+        }
         let (s, r) = async_channel::unbounded();
         std::thread::spawn(move || {
             let (serien, kaputt) = modell::lies_pfade(&pfade, &abbruch, |i, n| {
@@ -580,9 +595,11 @@ impl Hauptfenster {
                     return;
                 }
                 match m {
+                    Meldung::Stand(i, n) if t.start.laedt() => t.start.fortschritt(Some((i, n))),
                     Meldung::Stand(i, n) => t.balken.set_fraction(i as f64 / n.max(1) as f64),
                     Meldung::Fertig(serien, kaputt) => {
                         t.balken.set_visible(false);
+                        t.start.bereit();
                         let h = Hauptfenster(t);
                         if h.zeige(serien, unlesbar(kaputt)) {
                             h.0.ordner.take();
@@ -623,11 +640,15 @@ impl Hauptfenster {
 
     fn info(&self) {
         adw::AboutDialog::builder()
-            .application_name("Tomela")
+            .application_name(programm::NAME)
+            .application_icon(APP_ID)
             .version(env!("CARGO_PKG_VERSION"))
-            .developer_name("Styx85")
+            .developer_name(programm::URHEBER)
+            .copyright(programm::urheber())
             .license_type(gtk::License::Agpl30)
-            .comments("Tomela DICOM Viewer\n\nBetrachter für DICOM-Bilder.\n\nKein Medizinprodukt, nicht zur Befundung bestimmt.")
+            .comments(format!("Betrachter für DICOM-Bilder.\n\n{}\n{}", programm::version(), programm::ZWECK))
+            .debug_info(programm::angaben())
+            .debug_info_filename("tomela.txt")
             .build()
             .present(Some(&self.0.fenster));
     }
