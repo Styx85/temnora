@@ -2,6 +2,7 @@
 //! (qibawiki.rsna.org, Fassung 26.06.2018). Anders als dort gilt: Widersprüchliche oder fehlende Angaben ergeben
 //! keinen SUV, und der Bezugszeitpunkt der Zerfallskorrektur wird aus Zerfallsfaktor und Frame Reference Time bestimmt;
 //! widersprechen sie sich, gibt es keinen SUV.
+use crate::eigene::{Eigene, NUKLIDE, Nuklid};
 use crate::tags;
 use dicom_core::Tag;
 use dicom_dictionary_std::tags as t;
@@ -9,13 +10,14 @@ use dicom_object::InMemDicomObject;
 
 /// Zulässiger Widerspruch zwischen Zeitangaben und Zerfallsfaktor (1 % des SUV)
 const TOLERANZ: f64 = 0.01;
+pub(crate) const GEWICHT: std::ops::RangeInclusive<f64> = 0.3..=500.0;
 /// Zeitangaben sind oft auf ganze Sekunden gerundet
 const RUNDUNG: f64 = 2.0;
 /// Bei dynamischen Aufnahmen beginnt die Messung kurz vor der Injektion
 const VORLAUF: f64 = 300.0;
 /// Längere Abstände zwischen Injektion und Aufnahme sind eher Tippfehler (in Halbwertszeiten)
 const SPAETESTENS: f64 = 5.0;
-const TAG: f64 = 86400.0;
+pub(crate) const TAG: f64 = 86400.0;
 
 type Erg<T> = Result<T, String>;
 
@@ -34,14 +36,49 @@ enum Korrektur {
     Gabe,
 }
 
-/// Was für alle Bilder einer Serie gleich sein muss
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Was für alle Bilder einer Serie gleich sein muss. Err: warum die Datei die Angabe nicht liefert
+#[derive(Debug, Clone, PartialEq)]
 struct Gabe {
-    injektion: Injektion,
-    dosis: f64,
-    halbwertszeit: f64,
-    gewicht: f64,
+    injektion: Erg<Injektion>,
+    dosis: Erg<f64>,
+    halbwertszeit: Erg<f64>,
+    gewicht: Erg<f64>,
     korrektur: Korrektur,
+    /// Anteil der Positronenzerfälle, mit dem das Gerät kalibriert hat
+    anteil: Option<f64>,
+}
+
+impl Dateiwerte {
+    /// Was in der Serie wechselt, ist kein Wert der Datei
+    pub(crate) fn vereine(&mut self, b: Dateiwerte) {
+        fn gleich<T: PartialEq>(a: &mut Option<T>, b: Option<T>) {
+            if *a != b {
+                *a = None;
+            }
+        }
+        gleich(&mut self.nuklid, b.nuklid);
+        gleich(&mut self.halbwertszeit, b.halbwertszeit);
+        gleich(&mut self.gewicht, b.gewicht);
+        gleich(&mut self.groesse, b.groesse);
+        gleich(&mut self.dosis, b.dosis);
+        gleich(&mut self.injektion.0, b.injektion.0);
+        gleich(&mut self.injektion.1, b.injektion.1);
+        self.aufnahme = self.aufnahme.min(b.aufnahme);
+    }
+}
+
+/// Angaben der Datei zum Anzeigen neben eigenen Werten
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Dateiwerte {
+    pub nuklid: Option<String>,
+    pub halbwertszeit: Option<f64>,
+    pub gewicht: Option<f64>,
+    /// in cm
+    pub groesse: Option<f64>,
+    pub dosis: Option<f64>,
+    /// Tag und Uhrzeit in Sekunden; der Tag fehlt, wenn die Datei nur eine Uhrzeit nennt
+    pub injektion: (Option<f64>, Option<f64>),
+    pub aufnahme: f64,
 }
 
 /// Nur für diese ist belegt, dass die Frame Reference Time ab dem Bezugszeitpunkt der Zerfallskorrektur zählt
@@ -72,8 +109,8 @@ struct Zeiten {
 /// SUV-Angaben eines Bildes
 #[derive(Debug, Clone, PartialEq)]
 pub enum Angaben {
-    /// Der Faktor von Messwert zu SUV steht in der Datei
-    Direkt(f64),
+    /// Der Faktor von Messwert zu SUV steht in der Datei; dazu, falls vorhanden, was man zum Nachrechnen braucht
+    Direkt(f64, Option<Box<Aktivitaet>>),
     /// Messwert mal `je_wert` ergibt Bq/ml; der SUV folgt aus Dosis, Gewicht und Zerfall
     Aktivitaet(Box<Aktivitaet>),
 }
@@ -83,6 +120,27 @@ pub struct Aktivitaet {
     je_wert: f64,
     gabe: Gabe,
     zeiten: Zeiten,
+    groesse: Option<f64>,
+    nuklid: Option<String>,
+}
+
+impl Aktivitaet {
+    pub fn dateiwerte(&self) -> Dateiwerte {
+        let g = &self.gabe;
+        Dateiwerte {
+            nuklid: self.nuklid.clone(),
+            halbwertszeit: g.halbwertszeit.clone().ok(),
+            gewicht: g.gewicht.clone().ok(),
+            groesse: self.groesse,
+            dosis: g.dosis.clone().ok(),
+            injektion: match g.injektion {
+                Ok(Injektion::Voll(p)) => (Some((p / TAG).floor() * TAG), Some(p.rem_euclid(TAG))),
+                Ok(Injektion::Uhrzeit(u)) => (None, Some(u)),
+                Err(_) => (None, None),
+            },
+            aufnahme: self.zeiten.aufnahme,
+        }
+    }
 }
 
 /// Tage seit 1970 (gregorianisch)
@@ -99,7 +157,7 @@ fn ziffern(s: &str, von: usize, n: usize) -> Option<i64> {
 }
 
 /// „20261229“ → Sekunden seit 1970 um Mitternacht
-fn datum(s: &str) -> Option<f64> {
+pub(crate) fn datum(s: &str) -> Option<f64> {
     let s = s.replace('.', "");
     let (j, m, d) = (ziffern(&s, 0, 4)?, ziffern(&s, 4, 2)?, ziffern(&s, 6, 2)?);
     let monat = |m| tage(if m == 13 { j + 1 } else { j }, if m == 13 { 1 } else { m }, 1);
@@ -107,7 +165,7 @@ fn datum(s: &str) -> Option<f64> {
 }
 
 /// „134500.25“ → Sekunden seit Mitternacht; mindestens Stunde und Minute
-fn uhrzeit(s: &str) -> Option<f64> {
+pub(crate) fn uhrzeit(s: &str) -> Option<f64> {
     let s = s.replace(':', "");
     let (ganz, bruch) = s.split_once('.').unwrap_or((&s, ""));
     let (h, m) = (ziffern(ganz, 0, 2)?, ziffern(ganz, 2, 2)?);
@@ -186,14 +244,21 @@ fn gabe(o: &InMemDicomObject) -> Erg<Gabe> {
         let z = tags::zahl(o, tag).filter(|z| *z > 0.0).ok_or(format!("{name} fehlt"))?;
         if bereich.contains(&z) { Ok(z) } else { Err(format!("{name} ist unglaubwürdig ({z})")) }
     };
-    let gewicht = zahl(o, t::PATIENT_WEIGHT, "Körpergewicht", 0.3..=500.0)?;
-    let dosis = zahl(r, t::RADIONUCLIDE_TOTAL_DOSE, "Injizierte Aktivität", 1e5..=1e11)?;
-    // Fälschlich in MBq oder kBq angegeben ergäbe das einen tausendfach falschen SUV
-    if !(5e4..=1e9).contains(&(dosis / gewicht)) {
-        return Err(format!("Injizierte Aktivität ist unglaubwürdig für das Gewicht ({dosis} Bq bei {gewicht} kg)"));
-    }
-    let halbwertszeit = zahl(r, t::RADIONUCLIDE_HALF_LIFE, "Halbwertszeit", 10.0..=1e8)?;
-    Ok(Gabe { gewicht, dosis, halbwertszeit, injektion: injektion(o, r, halbwertszeit)?, korrektur })
+    let halbwertszeit = zahl(r, t::RADIONUCLIDE_HALF_LIFE, "Halbwertszeit", 10.0..=1e8);
+    Ok(Gabe {
+        gewicht: zahl(o, t::PATIENT_WEIGHT, "Körpergewicht", GEWICHT),
+        dosis: zahl(r, t::RADIONUCLIDE_TOTAL_DOSE, "Injizierte Aktivität", 1e5..=1e11),
+        injektion: injektion(o, r, halbwertszeit.clone().unwrap_or(0.0)),
+        halbwertszeit,
+        korrektur,
+        anteil: tags::zahl(r, t::RADIONUCLIDE_POSITRON_FRACTION).filter(|a| *a > 0.0 && *a <= 1.0),
+    })
+}
+
+/// Name des Nuklids, wie ihn die Datei nennt
+fn nuklid(o: &InMemDicomObject) -> Option<String> {
+    let r = tags::erstes(o, t::RADIOPHARMACEUTICAL_INFORMATION_SEQUENCE, 0)?;
+    tags::erstes(r, t::RADIONUCLIDE_CODE_SEQUENCE, 0).and_then(|c| tags::text(c, t::CODE_MEANING))
 }
 
 fn injektion(o: &InMemDicomObject, r: &InMemDicomObject, halbwertszeit: f64) -> Erg<Injektion> {
@@ -247,7 +312,7 @@ impl Angaben {
         if einheit == "GML" {
             return match tags::text(o, t::SUV_TYPE).as_deref() {
                 // Ohne Angabe gilt laut Norm das Körpergewicht (PS3.3 C.8.9.1.1.3)
-                None | Some("BW") => Ok(Angaben::Direkt(1.0)),
+                None | Some("BW") => Ok(Angaben::Direkt(1.0, None)),
                 Some(x) => Err(format!("Die Datei enthält einen anderen SUV ({x})")),
             };
         }
@@ -257,15 +322,19 @@ impl Angaben {
         if !hat("ATTN") {
             return Err("Bild ist nicht schwächungskorrigiert".into());
         }
-        let je_wert = if einheit == "CNTS" {
+        if einheit == "CNTS" {
             const PHILIPS: &str = "Philips PET Private Group";
-            if hat("DECY") && let Some(f) = positiv(privat(o, 0x7053, PHILIPS, 0x00)) {
-                return Ok(Angaben::Direkt(f));
-            }
-            positiv(privat(o, 0x7053, PHILIPS, 0x09)).ok_or("Umrechnung von Zählimpulsen in Aktivität fehlt")?
-        } else {
-            1.0
-        };
+            let je_wert = positiv(privat(o, 0x7053, PHILIPS, 0x09));
+            let akt = || Self::aktivitaet(o, je_wert.ok_or("Umrechnung von Zählimpulsen in Aktivität fehlt")?, &hat);
+            return match positiv(privat(o, 0x7053, PHILIPS, 0x00)).filter(|_| hat("DECY")) {
+                Some(f) => Ok(Angaben::Direkt(f, akt().ok())),
+                None => Ok(Angaben::Aktivitaet(akt()?)),
+            };
+        }
+        Ok(Angaben::Aktivitaet(Self::aktivitaet(o, 1.0, &hat)?))
+    }
+
+    fn aktivitaet(o: &InMemDicomObject, je_wert: f64, hat: &dyn Fn(&str) -> bool) -> Erg<Box<Aktivitaet>> {
         let gabe = gabe(o)?;
         // Bei getriggerten Bildern ist die Zähldauer nicht die Zeitspanne, über die der Zerfall läuft
         let getriggert = tags::text(o, t::SERIES_TYPE).is_some_and(|s| s.starts_with("GATED"));
@@ -290,7 +359,13 @@ impl Angaben {
             zerfallsfaktor: sek(t::DECAY_FACTOR, 1.0),
             abstand: tags::zahl(o, t::FRAME_REFERENCE_TIME).filter(|z| *z >= 0.0).map(|z| z / 1000.0),
         };
-        Ok(Angaben::Aktivitaet(Box::new(Aktivitaet { je_wert, gabe, zeiten })))
+        Ok(Box::new(Aktivitaet {
+            je_wert,
+            gabe,
+            zeiten,
+            groesse: tags::zahl(o, t::PATIENT_SIZE).filter(|g| *g > 0.0).map(|g| g * 100.0),
+            nuklid: nuklid(o),
+        }))
     }
 }
 
@@ -381,68 +456,209 @@ fn bezugszeitpunkt(lambda: f64, z: &[Zeiten]) -> Erg<f64> {
     }
 }
 
-/// Faktor von Messwert zu SUVbw für jedes Bild. Fehlt er für eines, gibt es für die ganze Serie keinen SUV.
-pub fn faktoren<'a>(bilder: impl IntoIterator<Item = &'a Erg<Angaben>>) -> Erg<Vec<f64>> {
-    let mut direkt = Vec::new();
-    let mut akt: Vec<&Aktivitaet> = Vec::new();
-    for b in bilder {
-        match b.as_ref().map_err(Clone::clone)? {
-            Angaben::Direkt(f) => direkt.push(*f),
-            Angaben::Aktivitaet(a) => akt.push(a),
-        }
-    }
-    let Some(erstes) = akt.first() else {
-        return if direkt.is_empty() { Err("Keine PET-Bilder".into()) } else { Ok(direkt) };
-    };
-    let g = erstes.gabe;
-    if !direkt.is_empty() || akt.iter().any(|a| a.gabe != g) {
-        return Err("Angaben zu Dosis, Zeit oder Gewicht wechseln innerhalb der Serie".into());
-    }
-    let zeiten: Vec<Zeiten> = akt.iter().map(|a| a.zeiten).collect();
-    let lambda = std::f64::consts::LN_2 / g.halbwertszeit;
-    let erste = zeiten.iter().map(|z| z.aufnahme).fold(f64::INFINITY, f64::min);
-    let injektion = match g.injektion {
-        Injektion::Voll(p) => p,
-        Injektion::Uhrzeit(_) if g.halbwertszeit > TAG / 2.0 => {
-            return Err("Datum der Injektion fehlt".into());
-        }
+/// Zeitpunkt der Injektion nach der Datei
+fn injektion_der_datei(i: &Erg<Injektion>, halbwertszeit: f64, erste: f64) -> Erg<f64> {
+    match i.clone()? {
+        Injektion::Voll(p) => Ok(p),
+        Injektion::Uhrzeit(_) if halbwertszeit > TAG / 2.0 => Err("Datum der Injektion fehlt".into()),
         Injektion::Uhrzeit(u) => {
             let heute = (erste / TAG).floor() * TAG + u;
             // Injektion vor, Aufnahme nach Mitternacht
-            if heute > erste + VORLAUF { heute - TAG } else { heute }
+            Ok(if heute > erste + VORLAUF { heute - TAG } else { heute })
+        }
+    }
+}
+
+/// Zeitpunkt, auf den die Werte bei „ADMIN“ bezogen sind: die Injektion, von der das Gerät ausging. Eine eigene
+/// Injektionszeit ändert ihn nicht.
+fn bezug_der_gabe(datei: Erg<f64>, uhrzeit: &Erg<Injektion>, eigene: Option<f64>, lambda: f64, z: &[Zeiten]) -> Erg<f64> {
+    let gleich = |a: f64, b: f64| (a - b).abs() * lambda <= TOLERANZ;
+    let moeglich = aus_faktor(lambda, z);
+    let passt = |i: f64| moeglich.as_ref().is_none_or(|b| b.iter().any(|b| gleich(*b, i)));
+    // Nennt die Datei nur die Uhrzeit, darf der Tag vom Benutzer kommen
+    let ergaenzt = match (uhrzeit, eigene) {
+        (Ok(Injektion::Uhrzeit(u)), Some(e)) if (e.rem_euclid(TAG) - u).abs() <= 60.0 => Some(e),
+        _ => None,
+    };
+    match datei.or_else(|e| ergaenzt.ok_or(e)) {
+        Ok(i) if passt(i) => Ok(i),
+        Ok(_) => Err("Zerfallsfaktor passt nicht zur Injektionszeit".into()),
+        Err(e) => match moeglich.as_deref() {
+            Some([b, rest @ ..]) if rest.iter().all(|r| gleich(*r, *b)) => Ok(*b),
+            _ => Err(e),
+        },
+    }
+}
+
+/// Faktor von Messwert zu SUVbw für jedes Bild. Fehlt er für eines, gibt es für die ganze Serie keinen SUV.
+/// Eigene Werte ersetzen die der Datei. Sie ändern nur die Rechnung, nicht, was das Gerät mit den Messwerten gemacht hat.
+pub fn faktoren<'a>(bilder: impl IntoIterator<Item = &'a Erg<Angaben>>, eigene: &Eigene) -> Erg<Vec<f64>> {
+    let mut direkt = Vec::new();
+    let mut akt: Vec<&Aktivitaet> = Vec::new();
+    // Fertige Faktoren, die nachgerechnet werden
+    let mut fertig = Vec::new();
+    for b in bilder {
+        match b.as_ref().map_err(Clone::clone)? {
+            // Eigene Werte: nachrechnen statt den fertigen Faktor zu nehmen
+            Angaben::Direkt(f, Some(a)) if eigene.aendert_suv() => {
+                fertig.push(*f);
+                akt.push(a);
+            }
+            Angaben::Direkt(f, _) => direkt.push(*f),
+            Angaben::Aktivitaet(a) => akt.push(a),
+        }
+    }
+    // Nur wenn die eigene Rechnung den Faktor des Herstellers trifft, darf sie ihn ersetzen
+    if !fertig.is_empty() {
+        let gleich = |r: &[f64]| r.len() == fertig.len() && r.iter().zip(&fertig).all(|(a, b)| (a / b - 1.0).abs() <= 2.0 * TOLERANZ);
+        if rechne(&[], &akt, &Eigene::default()).is_ok_and(|r| !gleich(&r)) {
+            return Err("Der fertige SUV-Faktor der Datei passt nicht zu ihren Angaben, eigene lassen sich nicht anwenden".into());
+        }
+    }
+    rechne(&direkt, &akt, eigene)
+}
+
+fn rechne(direkt: &[f64], akt: &[&Aktivitaet], eigene: &Eigene) -> Erg<Vec<f64>> {
+    let Some(erstes) = akt.first() else {
+        return match direkt.is_empty() {
+            true => Err("Keine PET-Bilder".into()),
+            false if eigene.aendert_suv() => Err("Die Datei enthält fertige SUV, eigene Angaben lassen sich nicht anwenden".into()),
+            false => Ok(direkt.to_vec()),
+        };
+    };
+    // Was der Benutzer ersetzt, darf in der Datei fehlen oder wechseln
+    let ersetzt = |g: &Gabe| Gabe {
+        gewicht: eigene.gewicht.map_or(g.gewicht.clone(), Ok),
+        dosis: eigene.dosis.map_or(g.dosis.clone(), Ok),
+        injektion: match eigene.injektion {
+            Some(i) if g.korrektur != Korrektur::Gabe => Ok(Injektion::Voll(i)),
+            _ => g.injektion.clone(),
+        },
+        ..g.clone()
+    };
+    let g = ersetzt(&erstes.gabe);
+    for a in akt {
+        let h = ersetzt(&a.gabe);
+        // Erst die fehlende Angabe nennen, dann den Unterschied
+        h.gewicht.as_ref().and(h.dosis.as_ref()).map_err(Clone::clone)?;
+        if !direkt.is_empty() || h != g {
+            return Err("Angaben zu Dosis, Zeit oder Gewicht wechseln innerhalb der Serie".into());
+        }
+    }
+    let (gewicht, dosis) = (g.gewicht.clone()?, g.dosis.clone()?);
+    if !GEWICHT.contains(&gewicht) {
+        return Err(format!("Körpergewicht ist unglaubwürdig ({gewicht})"));
+    }
+    let zeiten: Vec<Zeiten> = akt.iter().map(|a| a.zeiten).collect();
+    let erste = zeiten.iter().map(|z| z.aufnahme).fold(f64::INFINITY, f64::min);
+
+    // Halbwertszeit, mit der das Gerät gerechnet hat, und die des Nuklids, das wirklich gespritzt wurde
+    let anderes = eigene.nuklid.filter(|n| g.halbwertszeit.as_ref().map_or(true, |t| !n.wie(*t)));
+    let halbwertszeit = match (&g.halbwertszeit, anderes) {
+        (_, Some(n)) => n.halbwertszeit,
+        (Ok(t), None) => *t,
+        (Err(e), None) => return Err(e.clone()),
+    };
+    let lambda = std::f64::consts::LN_2 / halbwertszeit;
+    let geraet = match (&g.halbwertszeit, g.korrektur) {
+        (Ok(t), _) => std::f64::consts::LN_2 / t,
+        (Err(_), Korrektur::Keine) => lambda,
+        // Ohne Angabe muss der Zerfallsfaktor über mehrere Aufnahmezeiten belegen, dass es dieses Nuklid war
+        (Err(_), _) => {
+            let verschieden = zeiten.iter().any(|z| (z.aufnahme - erste) * lambda > 10.0 * TOLERANZ);
+            let passt = |t: f64| aus_faktor(std::f64::consts::LN_2 / t, &zeiten).is_some_and(|b| !b.is_empty());
+            let auch = NUKLIDE.iter().any(|n| !n.wie(halbwertszeit) && passt(n.halbwertszeit));
+            if !verschieden || !passt(halbwertszeit) || auch {
+                return Err("Halbwertszeit fehlt in der Datei; womit das Gerät korrigiert hat, ist nicht nachweisbar".into());
+            }
+            lambda
         }
     };
+    // Zwei Fragen: Von welcher Injektion ging das Gerät aus, und wann war sie wirklich? Ob ein fehlendes Datum „heute“
+    // heißen darf, entscheidet einmal das Nuklid des Geräts, einmal das wirkliche
+    let geraet_hwz = std::f64::consts::LN_2 / geraet;
+    let injektion_geraet = injektion_der_datei(&g.injektion, geraet_hwz, erste);
+    let injektion_datei = injektion_der_datei(&g.injektion, halbwertszeit.max(geraet_hwz), erste);
+    if eigene.injektion.is_none() {
+        injektion_datei.as_ref().map_err(Clone::clone)?;
+    }
     let bezug = match g.korrektur {
-        Korrektur::Beginn => Some(bezugszeitpunkt(lambda, &zeiten)?),
-        // Die Frame Reference Time zählt hier nicht: Sie bezieht sich nicht auf die Injektion
-        Korrektur::Gabe if aus_faktor(lambda, &zeiten).is_none_or(|b| b.iter().any(|b| (b - injektion).abs() * lambda <= TOLERANZ)) => {
-            Some(injektion)
-        }
-        Korrektur::Gabe => return Err("Zerfallsfaktor passt nicht zur Injektionszeit".into()),
+        Korrektur::Beginn => Some(bezugszeitpunkt(geraet, &zeiten)?),
+        Korrektur::Gabe => Some(bezug_der_gabe(injektion_geraet, &g.injektion, eigene.injektion, geraet, &zeiten)?),
         Korrektur::Keine => None,
+    };
+    let injektion = match eigene.injektion {
+        Some(i) => i,
+        None => injektion_datei?,
     };
     let abstand = bezug.filter(|_| g.korrektur == Korrektur::Beginn).unwrap_or(erste).min(erste) - injektion;
     if abstand < -VORLAUF {
         return Err("Die Injektion liegt nach der Aufnahme".into());
     }
-    if abstand > SPAETESTENS * g.halbwertszeit {
+    if abstand > SPAETESTENS * halbwertszeit {
         return Err("Der Abstand zwischen Injektion und Aufnahme ist unglaubwürdig lang".into());
     }
+    let dosis = eigene.netto(dosis, injektion, lambda)?;
+    // Fälschlich in MBq oder kBq angegeben ergäbe das einen tausendfach falschen SUV
+    if !(5e4..=1e9).contains(&(dosis / gewicht)) {
+        return Err(format!("Injizierte Aktivität ist unglaubwürdig für das Gewicht ({} MBq bei {gewicht} kg)", dosis / 1e6));
+    }
+    if anderes.is_some() && zeiten.iter().any(|z| z.getriggert) {
+        return Err("Getriggerte Serien lassen sich nicht auf ein anderes Nuklid umrechnen".into());
+    }
+    // Das Gerät hat gezählte Positronen mit dem Anteil seines Nuklids in Zerfälle umgerechnet
+    let belegt = |n: &Nuklid| g.anteil.is_some_and(|a| (a / n.positronen - 1.0).abs() <= 0.03);
+    let kalibrierung = match (anderes, &g.halbwertszeit) {
+        (None, _) => 1.0,
+        // Halbwertszeit durch den Zerfallsfaktor belegt: Das Gerät kannte das richtige Nuklid
+        (Some(n), Err(_)) if g.korrektur != Korrektur::Keine => {
+            if g.anteil.is_some() && !belegt(n) {
+                return Err("Der Positronenanteil in der Datei passt nicht zum gewählten Nuklid".into());
+            }
+            1.0
+        }
+        (Some(n), t) => {
+            let anteil = g.anteil.ok_or("Positronenanteil fehlt in der Datei; das Nuklid lässt sich nicht umrechnen")?;
+            // Ein Platzhalter wie 1 darf nicht in die Rechnung geraten
+            if !NUKLIDE.iter().any(|m| t.as_ref().map_or(true, |t| m.wie(*t)) && belegt(m)) {
+                return Err("Der Positronenanteil in der Datei passt nicht zu ihrer Halbwertszeit".into());
+            }
+            anteil / n.positronen
+        }
+    };
+    let umrechnen = anderes.is_some() && geraet != lambda;
     akt.iter()
         .map(|a| {
+            let z = &a.zeiten;
+            let dauer = || z.dauer.ok_or("Aufnahmedauer fehlt".to_string());
+            let unkorrigiert = || Ok::<f64, String>((-lambda * (z.aufnahme - injektion)).exp() * mittel(lambda, dauer()?));
             let rest = match bezug {
-                Some(b) => (-lambda * (b - injektion)).exp(),
+                Some(b) if !umrechnen => (-lambda * (b - injektion)).exp(),
+                // Korrektur des Geräts herausrechnen, danach wie ohne Korrektur
+                Some(b) => unkorrigiert()? * korrektur_des_geraets(geraet, b, z, &zeiten)?,
                 None => {
-                    if a.zeiten.zerfallsfaktor.is_some_and(|f| (f - 1.0).abs() > 1e-6) {
+                    if z.zerfallsfaktor.is_some_and(|f| (f - 1.0).abs() > 1e-6) {
                         return Err("Angaben zur Zerfallskorrektur widersprechen sich".into());
                     }
-                    let dauer = a.zeiten.dauer.ok_or("Aufnahmedauer fehlt")?;
-                    (-lambda * (a.zeiten.aufnahme - injektion)).exp() * mittel(lambda, dauer)
+                    unkorrigiert()?
                 }
             };
-            Ok(a.je_wert * g.gewicht * 1000.0 / (g.dosis * rest))
+            Ok(a.je_wert * gewicht * 1000.0 * kalibrierung / (dosis * rest))
         })
         .collect()
+}
+
+/// Womit das Gerät die Messwerte eines Bildes multipliziert hat, um sie auf `bezug` zu beziehen
+fn korrektur_des_geraets(lambda: f64, bezug: f64, z: &Zeiten, alle: &[Zeiten]) -> Erg<f64> {
+    if let (Some(f), true) = (z.zerfallsfaktor, aus_faktor(lambda, alle).is_some()) {
+        return Ok(f);
+    }
+    // Ohne Zerfallsfaktor bleibt offen, ob über die Aufnahme gemittelt wurde. Das darf keinen Unterschied machen
+    let m = mittel(lambda, z.dauer.ok_or("Aufnahmedauer fehlt")?);
+    if 1.0 / m - 1.0 > TOLERANZ {
+        return Err("Zerfallsfaktor fehlt; die Korrektur des Geräts lässt sich nicht herausrechnen".into());
+    }
+    Ok((lambda * (z.aufnahme - bezug)).exp() / m)
 }
 
 #[cfg(test)]

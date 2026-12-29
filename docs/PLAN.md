@@ -11,6 +11,7 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 | 1 Ansehen | Ordner öffnen, Serienliste, Blättern, Fenster, Zoom, Strecken | fertig |
 | 2 PACS | Studien suchen und laden: zuerst DICOMweb, dann klassisches DICOM; Zwischenspeicher | begonnen (DICOMweb) |
 | 3 Volumen, SUV, VOI | geprüftes Volumen aus Schichten, SUV nach Körpergewicht, Messen im Volumen | fertig bis auf Handprüfung und Vergleich mit einem etablierten Programm |
+| 3b Eigene PET-Angaben | Injektion, Nuklid, Gewicht, Größe, Aktivität je Serie ändern | fertig bis auf Handprüfung |
 | 4 MPR | axial, koronar, sagittal, schräg | offen |
 | 5 PET/CT-Überlagerung | Fusion, MIP, Farbtabellen | offen |
 | 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
@@ -86,7 +87,16 @@ Festgelegt, weil die Vorgaben es offen ließen:
 
 Offen:
 - Von Hand prüfen: Kugel setzen, am Rand vergrößern, im Inneren verschieben, Menü „Messkugel“, Lesbarkeit
-- Echte PET-Dateien von Siemens, GE und Philips; Vergleich mit einem etablierten Programm
+- Echte PET-Dateien von Siemens und GE, echte Daten ohne Zerfallskorrektur; Vergleich mit einem etablierten Programm
+
+Geprüft an einer echten, namenlosen PET/CT-Untersuchung (Philips Gemini GXL, Ga-68, Stand ffd8073), nicht im Repo, gegen
+eine eigene Rechnung in Python direkt aus den Dateien:
+- Alle 7 Serien ergeben ein Volumen, auch sagittale und koronale; PET und CT im selben Bezugssystem
+- SUV aus Aktivität, Zeit und Gewicht weicht 0,005 % vom Faktor des Herstellers ab; fehlende Angaben richtig abgelehnt
+- Kugel: Punktzahl, Maximum, Mittel und 41-%-Gebiet gleich, bis auf Punkte genau auf der Oberfläche (bis 3 von 910).
+  SUVpeak dort nicht nachgerechnet
+
+Außerdem offen:
 - SUV aus Mehrbilddateien (Enhanced PET); bisher mit Begründung abgelehnt
 - SUV: Fehlen bei einer Teilserie die Frame Reference Times und trifft die Series Time zufällig die falsche Deutung
   des Zerfallsfaktors, bleibt bei Aufnahmen ab 10 min ein Fehler von 3 bis 6 % unbemerkt
@@ -95,6 +105,13 @@ Offen:
 „VOI“ meint hier das Messvolumen (volume of interest), nicht die VOI-Tabellen der Norm (Kontrast).
 
 ### Schritt 3b: Angaben zur PET-Serie ändern (vor MPR)
+Stand: eingebaut (`eigene.rs`, `angaben.rs`, Strg+E). Halbwertszeiten und Positronenanteile nach LNHB/DDEP; Y-86 fehlt dort
+und deshalb auch hier. Offen: Geschlecht (kommt mit SUL), Dateien mit fertigen SUV (GML, Philips ohne Umrechnung in
+Bq/ml) sind nicht änderbar; von Hand prüfen. Zahlen folgen der Ländereinstellung
+des Systems (`zahlen.rs`); unter Windows und macOS noch ungeprüft, macOS meldet beim Start aus dem Finder
+möglicherweise nur „C“. Ist das gewählte Nuklid das der Datei (Halbwertszeit bis 1 % anders), bleibt
+deren Halbwertszeit gültig, weil sie schon in den Messwerten steckt.
+
 Wunsch: „man sollte injectionszeitpunkt und nuklid sowie größe und gewicht für die serie editieren können“
 
 Änderbar je Serie: Injektion (Datum und Uhrzeit), Nuklid (Halbwertszeit aus belegter Tabelle), Größe, Gewicht. Dazu, weil
@@ -120,9 +137,37 @@ es zusammengehört: injizierte Aktivität in MBq, Restaktivität der Spritze mit
 - PET und CT einer Untersuchung zusammen öffnen, Schichten nach Lage gekoppelt
 - Fusion mit Farbtabelle und Deckkraft, drehbare PET-MIP; Klick springt in allen Ansichten an dieselbe Stelle
 - Überlagerung auch für andere Paare (z. B. T2 und DWI), Farbtabellen
-- MIP; SUVbw auch in der Flächenmessung
+- SUVbw auch in der Flächenmessung
+
+**Drehbare PET-MIP.** Anlass: Geräte liefern sie oft nur als Secondary Capture, und die lässt sich nicht fenstern.
+- Immer selbst aus dem PET-Volumen rechnen, auch wenn die Untersuchung MIP-Bilder des Geräts enthält. Das Ergebnis sind
+  Messwerte (SUV oder Bq/ml als f32), keine Grauwerte: Fenster, Farbtabelle und SUV-Skala ändern sich ohne neue
+  Rechnung und bleiben beim Drehen erhalten
+- SUV-Faktor je Schicht vor der Maximumsuche anwenden (bei NONE je Bett verschieden), NaN-Füllwerte auslassen,
+  Voxelgröße in mm beachten
+- Zu jedem Punkt den Ort des Maximums merken: Der Mauszeiger zeigt den echten Wert, ein Klick springt in allen Ansichten hin
+- Drehen mit der Maus und als Film in gleichmäßigen Winkeln; Drehrichtung und Seitenangabe (R/L, A/P) stimmen immer
+- Tiefenabschwächung nur für die Anzeige, voreingestellt aus und sichtbar gekennzeichnet
+- Eine MIP ist nie Quelle für VOI, MTV oder TLG
+- Pflichttests (künstlich): Maximum der MIP gleich Maximum des Volumens bei 0° und 90° (dazwischen Interpolation
+  beachten); heißer Punkt bei 0, 90, 180 und 270° an berechneter Stelle und Seite; Fensteränderung ändert keine Werte;
+  zwei Betten mit verschiedenem Faktor
+- Von Hand am echten Prüffall (nicht im Repo): Übersicht von vorn gegen eine eigene Rechnung
 
 ### Schritt 6: Werkzeuge für den Alltag
+**Zuerst: Kantenanhebung auf Knopfdruck** (klein und unabhängig, nach MPR möglich). Wunsch: aus Weichteilkernen brauchbare
+Knochen- und Lungenbilder herausholen, nur für das Auge.
+- Reiner Anzeigefilter: Messwerte, VOI, SUV und Mauswert kommen immer aus den Originalwerten. Ist er an, steht
+  „geschärft“ im Bild
+- Ein Knopf und eine Taste für An/Aus, Stärke in wenigen Stufen. Vorgabe je Fenster: Knochen und Lunge mit eigener
+  Stärke und eigenem Radius, Weichteil aus
+- Unscharfmaskierung auf den HU-Werten vor dem Fenstern, nicht auf den 8-Bit-Grauwerten; Radius in mm
+- Überschwinger begrenzen (Säume an Knochen und Pleura können Befunde vortäuschen), ebenso die Rauschverstärkung;
+  Füllwerte und Bildrand sauber behandeln
+- Beim Blättern flüssig, später auch auf MPR-Schichten. Keine herstellereigenen Namen oder Verfahren nachbauen
+- Tests: Linienpaar-Phantom mit messbar höherem Kontrast, gleichmäßige Fläche bleibt gleich, Messwerte bleiben bitgleich
+
+Danach:
 Zuerst:
 1. Flächen messen (Ellipse, Rechteck): Mittelwert, Standardabweichung, Minimum, Maximum, Fläche
 2. Winkel messen
@@ -147,6 +192,8 @@ Zusätzlich zum Abschnitt „Import und Senden“: ZIP auch mit Kennwort.
 
 ### Schritt 9: Ausgeben
 - PNG, JPEG, Film, Zwischenablage, Drucken, DICOM-Export
+- PET-MIP als fensterbare DICOM-Serie mit Messwerten und Einheit, als DERIVED gekennzeichnet, nicht als Secondary Capture.
+  Vor dem Bau im Standard prüfen, welche Objektart passt
 - Anonymisieren nach PS3.15; Gesichter und eingebrannte Texte gesondert beachten, denn das Ändern der Kopfdaten entfernt sie nicht
 
 ### Schritt 10: 3D und Spezielles
@@ -407,6 +454,8 @@ Immer selbst schreiben: SUV, SUVpeak, MTV/TLG, Fusion.
 - `tabelle.rs` Umrechnungs- und Kontrasttabellen, Farbpaletten
 - `volumen.rs` Schichten zu einem geprüften Volumen zusammensetzen
 - `suv.rs` Faktor von Messwert zu SUVbw je Bild, `voi.rs` Messen in der Kugel
+- `eigene.rs` eigene Angaben und Nuklidtabelle, `angaben.rs` der Dialog dazu
+- `zahlen.rs` Zahlen lesen und schreiben nach Ländereinstellung, für alle Eingaben
 - `lader.rs` Vorausladen in Arbeitsfäden, Speicher begrenzt auf 1,5 GB
 - `dicomweb.rs` Suchen und Laden aus dem PACS (nur lesend), `pacs.rs` der Dialog dazu
 - `zwischenspeicher.rs` Bilder aus dem PACS, beim Schließen gelöscht

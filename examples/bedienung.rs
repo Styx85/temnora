@@ -346,8 +346,59 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     gtk::prelude::WidgetExt::activate_action(h.fenster(), "win.abgrenzung", Some(&"alles".to_variant())).expect("Aktion");
     let gewebe = || z().kugeln.len() == 1 && messung().is_some_and(|m| nah(m.max, 1.0) && nah(m.mittel, 1.0));
     p.pruefe("Verschobene Kugel misst Gewebe mit SUV 1", bis(5.0, gewebe).await, &z().kugeln);
+
+    // Eigene Angaben: doppeltes Gewicht, also doppelter SUV
+    e.mit_strg(gdk::Key::e).await;
+    warte(600).await;
+    p.pruefe("Strg+E öffnet die Angaben", f.visible_dialog().is_some(), &"kein Dialog");
+    foto(&f, bilder.as_ref(), "7-angaben.png");
+    f.visible_dialog().inspect(|d| { d.close(); });
+    warte(500).await;
+    let d = tomela::angaben::zeige(&h).expect("PET-Serie");
+    warte(600).await;
+    let zeichen = tomela::zahlen::Zeichen::system();
+    let prozent = |s: &str| s.replace('.', &zeichen.dezimal.to_string());
+    if zeichen.dezimal == ',' && zeichen.gruppe == Some('.') {
+        d.dosis.set_text("3.700");
+        p.pruefe("3.700 heißt unter de_DE 3700 MBq", d.ergebnis.text().contains("-90,0 %"), &d.ergebnis.text());
+        d.dosis.set_text("3.7");
+        p.pruefe("3.7 wird mit Vorschlag abgelehnt", !d.uebernehmen.is_sensitive() && d.ergebnis.text().contains("Bitte 3,7"), &d.ergebnis.text());
+        d.dosis.set_text("");
+    }
+    d.gewicht.grab_focus();
+    for k in [gdk::Key::_1, gdk::Key::_4, gdk::Key::_0] {
+        e.taste(k).await;
+    }
+    p.pruefe("Vorschau zeigt +100 %", d.ergebnis.text().contains(&prozent("+100.0 %")), &d.ergebnis.text());
+    foto(&f, bilder.as_ref(), "8-angaben-geaendert.png");
+    d.uhrzeit.set_text("25:00");
+    p.pruefe("Unlesbare Uhrzeit sperrt Übernehmen", !d.uebernehmen.is_sensitive(), &d.ergebnis.text());
+    d.uhrzeit.set_text("");
+    let o = mitte(&d.uebernehmen, &f);
+    e.klick(o.0, o.1).await;
+    warte(500).await;
+    let doppelt = || z().geaendert && messung().is_some_and(|m| nah(m.max, 2.0));
+    p.pruefe("Kugel rechnet sofort mit 140 kg", bis(5.0, doppelt).await, &z().kugeln);
+    foto(&f, bilder.as_ref(), "9-geaendert.png");
+    a.setze_eigene(Default::default());
+    p.pruefe("Zurückgesetzt: wieder SUV 1", bis(5.0, || !z().geaendert && gewebe()).await, &z().kugeln);
+    a.grab_focus();
     e.taste(gdk::Key::Delete).await;
     p.pruefe("Entf löscht die Kugel", z().kugeln.is_empty(), &z().kugeln);
+    // Während der Dialog offen ist, kommen andere Bilder an
+    let d = tomela::angaben::zeige(&h).expect("PET-Serie");
+    d.gewicht.set_text("140");
+    warte(400).await;
+    let vorher = (h.serien(), a.serie());
+    a.setze_serien(std::sync::Arc::new(vorher.0.to_vec()));
+    a.zeige_serie(vorher.1.unwrap());
+    d.uebernehmen.emit_clicked();
+    warte(200).await;
+    p.pruefe("Nach Wechsel der Bilder nichts übernommen", !z().geaendert && d.ergebnis.text().contains("andere Bilder"), &d.ergebnis.text());
+    d.dialog.close();
+    a.setze_serien(vorher.0);
+    a.zeige_serie(vorher.1.unwrap());
+    warte(500).await;
 }
 
 fn main() -> glib::ExitCode {

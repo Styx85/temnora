@@ -363,6 +363,7 @@ mod tests {
             nummer: None,
             name: String::new(),
             bilder: Vec::new(),
+            eigene: Default::default(),
         };
         let g = Geladen::default();
         assert_eq!(warnung(&s, &g, &[serie("MUSTER, Erika", "1")], 0), None);

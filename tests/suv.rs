@@ -376,3 +376,222 @@ fn bezugszeitpunkt_nach_hersteller() {
     });
     assert!(e.contains("Bezugszeitpunkt"), "{e}");
 }
+
+mod eigene {
+    //! Eigene Angaben. Prüfwerte aus einer Nachbildung in Python: gezählte Positronen als Summe kleiner Zeitschritte,
+    //! dann die Korrektur, die das Gerät mit dem falschen Nuklid gemacht hätte.
+    use super::*;
+    use tomela::eigene::{Eigene, NUKLIDE, Nuklid};
+
+    const TAG_0: f64 = 1_798_502_400.0;
+
+    fn nuklid(n: &str) -> Option<&'static Nuklid> {
+        NUKLIDE.iter().find(|x| x.name == n)
+    }
+    fn mit(name: &str, e: Eigene, f: impl Fn(u16, &mut O)) -> Result<[f64; 2], String> {
+        let mut s = serie(name, &f);
+        s.eigene = e;
+        s.suv().unwrap().map(|x| [1.0 / x[0], 1.0 / x[3]])
+    }
+
+    #[test]
+    fn gewicht_dosis_und_zeit() {
+        let e = |gewicht, dosis, injektion| Eigene { gewicht, dosis, injektion, ..Eigene::default() };
+        // 80 statt 70 kg
+        nah(mit("e80", e(Some(80.0), None, None), |_, _| {}).unwrap(), [3166.42725302051; 2], 1e-9);
+        nah(mit("e_ohne", e(Some(70.0), None, None), |k, o| if k == 4 { o.remove_element(t::PATIENT_WEIGHT); }).unwrap(), [NACH_60; 2], 1e-9);
+        nah(mit("e_dosis", e(None, Some(185e6), None), |_, _| {}).unwrap(), [NACH_60 / 2.0; 2], 1e-9);
+        // Injektion 11:30, also 90 min vor dem Bezug
+        nah(mit("e_zeit", e(None, None, Some(TAG_0 + 41400.0)), |_, _| {}).unwrap(), [2994.265805050308; 2], 1e-9);
+        // Datei nennt die Injektion um 23:30 am Tag der Aufnahme um 0:30; richtig ist der Vortag
+        let nacht = |k: u16, o: &mut O| {
+            setze(o, t::SERIES_TIME, VR::TM, "003000");
+            setze(o, t::ACQUISITION_TIME, VR::TM, if k >= 3 { "005000" } else { "003000" });
+            isotop(o, |r| {
+                setze(r, t::RADIOPHARMACEUTICAL_START_TIME, VR::TM, "233000");
+                setze(r, t::RADIOPHARMACEUTICAL_START_DATE_TIME, VR::DT, "20261229233000");
+            });
+        };
+        assert!(mit("vortag_falsch", Eigene::default(), nacht).unwrap_err().contains("nach der Aufnahme"));
+        nah(mit("vortag", e(None, None, Some(TAG_0 - 1800.0)), nacht).unwrap(), [NACH_60; 2], 1e-9);
+        // 20 MBq Rest, gemessen um 12:10
+        let rest = Eigene { rest: Some((20e6, 43800.0)), ..Eigene::default() };
+        nah(mit("e_rest", rest, |_, _| {}).unwrap(), [3410.4144408446377; 2], 1e-9);
+        assert!(mit("e_rest_zu_viel", Eigene { rest: Some((400e6, 43800.0)), ..Eigene::default() }, |_, _| {}).is_err());
+        // Größe allein ändert nichts
+        nah(mit("e_groesse", Eigene { groesse: Some(180.0), ..Eigene::default() }, |_, _| {}).unwrap(), [NACH_60; 2], 1e-9);
+        // Unglaubwürdiges bleibt gesperrt
+        for (e, wort) in [
+            (e(None, None, Some(TAG_0 + 50400.0)), "nach der Aufnahme"),
+            (e(None, None, Some(TAG_0 - 86400.0)), "lang"),
+            (e(None, Some(1e6), None), "für das Gewicht"),
+            (e(Some(0.0), None, None), "unglaubwürdig"),
+        ] {
+            let r = mit("e_unsinn", e, |_, _| {}).unwrap_err();
+            assert!(r.contains(wort), "{r}");
+        }
+        // Philips mit fertigem Faktor (0,004) und Umrechnung in Bq/ml (2): Eigene Werte rechnen über die Bq/ml neu
+        let philips = |faktor: bool, umrechnung: bool| {
+            move |_: u16, o: &mut O| {
+                setze(o, t::UNITS, VR::CS, "CNTS");
+                setze(o, Tag(0x7053, 0x0010), VR::LO, "Philips PET Private Group");
+                if faktor {
+                    setze(o, Tag(0x7053, 0x1000), VR::DS, "0.004");
+                }
+                if umrechnung {
+                    setze(o, Tag(0x7053, 0x1009), VR::DS, "2");
+                }
+            }
+        };
+        // Der fertige Faktor (0,004) passt nicht zur eigenen Rechnung (2 / 3618,8): ablehnen
+        assert!(mit("ph_uneinig", e(Some(80.0), None, None), philips(true, true)).unwrap_err().contains("passt nicht"));
+        let passend = |k: u16, o: &mut O| {
+            philips(true, true)(k, o);
+            setze(o, Tag(0x7053, 0x1000), VR::DS, &format!("{:.10}", 2.0 / NACH_60));
+        };
+        nah(mit("ph_datei", Eigene::default(), philips(true, true)).unwrap(), [250.0; 2], 1e-9);
+        nah(mit("ph_80", e(Some(80.0), None, None), passend).unwrap(), [3166.42725302051 / 2.0; 2], 1e-9);
+        assert!(mit("ph_nur_faktor", e(Some(80.0), None, None), philips(true, false)).unwrap_err().contains("fertige SUV"));
+        // Fertige SUV in der Datei lassen sich nicht nachrechnen
+        assert!(mit("e_gml", e(Some(80.0), None, None), |_, o| setze(o, t::UNITS, VR::CS, "GML")).unwrap_err().contains("fertige SUV"));
+    }
+
+    #[test]
+    fn injektion_bei_bezug_auf_die_gabe() {
+        // Bei ADMIN hat das Gerät auf 12:00 korrigiert. War die Injektion schon um 11:00, sind die Werte nicht 5285,7
+        let admin = |k: u16, o: &mut O| {
+            setze(o, t::DECAY_CORRECTION, VR::CS, "ADMIN");
+            setze(o, t::DECAY_FACTOR, VR::DS, if k >= 3 { "1.6572560" } else { "1.4606367" });
+        };
+        let elf = Eigene { injektion: Some(TAG_0 + 39600.0), ..Eigene::default() };
+        nah(mit("admin_elf", elf, admin).unwrap(), [NACH_60; 2], 1e-9);
+        // Cu-64 mit Uhrzeit ohne Datum: Tag vom Benutzer. 2^(3600/45700) und 2^(4800/45700)
+        let cu = |k: u16, o: &mut O| {
+            admin(k, o);
+            setze(o, t::DECAY_FACTOR, VR::DS, if k >= 3 { "1.0755201" } else { "1.0561201" });
+            isotop(o, |r| {
+                r.remove_element(t::RADIOPHARMACEUTICAL_START_DATE_TIME);
+                setze(r, t::RADIONUCLIDE_HALF_LIFE, VR::DS, "45700");
+            });
+        };
+        nah(mit("cu", Eigene { injektion: Some(TAG_0 + 43200.0), ..Eigene::default() }, cu).unwrap(), [INJEKTION; 2], 1e-9);
+        // Eine Stunde früher gespritzt, als das Gerät annahm
+        nah(mit("cu_frueher", Eigene { injektion: Some(TAG_0 + 39600.0), ..Eigene::default() }, cu).unwrap(), [5004.839577813864; 2], 2e-3);
+    }
+
+    #[test]
+    fn falsches_nuklid() {
+        // F-18 gespritzt, Ga-68 am Gerät gewählt
+        let ga = |faktor: bool, anteil: bool| {
+            move |k: u16, o: &mut O| {
+                setze(o, t::DECAY_FACTOR, VR::DS, if k >= 3 { "1.24566178" } else { "1.01540665" });
+                // Schwerpunkt von 180 s bei 67,83 min: 89,77 s
+                setze(o, t::FRAME_REFERENCE_TIME, VR::DS, if k >= 3 { "1289770" } else { "89770" });
+                if !faktor {
+                    o.remove_element(t::DECAY_FACTOR);
+                }
+                isotop(o, |r| {
+                    setze(r, t::RADIONUCLIDE_HALF_LIFE, VR::DS, "4069.8");
+                    if anteil {
+                        setze(r, t::RADIONUCLIDE_POSITRON_FRACTION, VR::DS, "0.8888");
+                    }
+                });
+            }
+        };
+        let f18 = Eigene { nuklid: nuklid("F-18"), ..Eigene::default() };
+        let soll = [3966.2446217444854, 4288.19207194894];
+        nah(mit("f18_ga68", f18, ga(true, true)).unwrap(), soll, 1e-7);
+        // Ohne eigene Angabe rechnet Tomela mit Ga-68 weiter, beide Betten gleich
+        let falsch = mit("nur_ga68", Eigene::default(), ga(true, true)).unwrap();
+        assert!((falsch[0] / falsch[1] - 1.0).abs() < 1e-9 && (falsch[0] / soll[0] - 1.0).abs() > 0.2);
+        assert!(mit("ga_ohne_anteil", f18, ga(true, false)).unwrap_err().contains("Positronenanteil"));
+        // Ohne Zerfallsfaktor ist die Korrektur bei 180 s Ga-68 (1,5 %) nicht genau genug bekannt
+        let siemens = |k: u16, o: &mut O| {
+            ga(false, true)(k, o);
+            setze(o, t::MANUFACTURER, VR::LO, "SIEMENS");
+        };
+        assert!(mit("ga_ohne_faktor", f18, siemens).unwrap_err().contains("herausrechnen"));
+        // Ohne Zerfallskorrektur des Geräts nur Anteil und Zerfall
+        let keine = |k: u16, o: &mut O| {
+            ga(true, true)(k, o);
+            keine_korrektur(o);
+        };
+        nah(mit("ga_none", f18, keine).unwrap(), [3906.0652409373074, 3442.5011325160813], 1e-7);
+        // Dasselbe Nuklid ändert nichts, auch wenn die Tabelle leicht abweicht (6584 statt 6586,2 s)
+        nah(mit("f18_f18", f18, |_, _| {}).unwrap(), [NACH_60; 2], 1e-12);
+        // Halbwertszeit fehlt: Der Zerfallsfaktor über zwei Betten belegt F-18, aber nicht Ga-68
+        let ohne = |_: u16, o: &mut O| isotop(o, |r| { r.remove_element(t::RADIONUCLIDE_HALF_LIFE); });
+        nah(mit("hwz_f18", f18, ohne).unwrap(), [NACH_60; 2], 1e-3);
+        let g = Eigene { nuklid: nuklid("Ga-68"), ..Eigene::default() };
+        assert!(mit("hwz_ga68", g, ohne).unwrap_err().contains("nachweisbar"));
+    }
+
+    #[test]
+    fn nicht_nachweisbares() {
+        let mit_nuklid = |n| Eigene { nuklid: nuklid(n), ..Eigene::default() };
+        // Nur eine Uhrzeit: Für F-18 heißt das „heute“, für Zr-89 nicht
+        let nur_uhrzeit = |_: u16, o: &mut O| {
+            keine_korrektur(o);
+            isotop(o, |r| {
+                r.remove_element(t::RADIOPHARMACEUTICAL_START_DATE_TIME);
+                setze(r, t::RADIONUCLIDE_POSITRON_FRACTION, VR::DS, "0.9686");
+            });
+        };
+        assert!(mit("zr_uhrzeit", mit_nuklid("Zr-89"), nur_uhrzeit).unwrap_err().contains("Datum der Injektion"));
+        let anteil = |a: &'static str, art: &'static str| move |_: u16, o: &mut O| {
+            keine_korrektur(o);
+            setze(o, t::SERIES_TYPE, VR::CS, art);
+            isotop(o, |r| setze(r, t::RADIONUCLIDE_POSITRON_FRACTION, VR::DS, a));
+        };
+        assert!(mit("anteil_gut", mit_nuklid("Ga-68"), anteil("0.967", "WHOLE BODY\\IMAGE")).is_ok());
+        assert!(mit("anteil_1", mit_nuklid("Ga-68"), anteil("1", "WHOLE BODY\\IMAGE")).unwrap_err().contains("Positronenanteil"));
+        // Halbwertszeit fehlt, Betten im Abstand von 5 min: F-18 und Ga-68 nicht sicher zu trennen
+        let fuenf = |a: Option<&'static str>, minuten: u32| move |k: u16, o: &mut O| {
+            let spaet = k >= 3;
+            setze(o, t::ACQUISITION_TIME, VR::TM, &if spaet { format!("13{minuten:02}00") } else { "130000".into() });
+            let f = 2f64.powf(if spaet { minuten as f64 * 60.0 } else { 0.0 } / 6586.2);
+            setze(o, t::DECAY_FACTOR, VR::DS, &format!("{f:.6}"));
+            o.remove_element(t::FRAME_REFERENCE_TIME);
+            isotop(o, |r| {
+                r.remove_element(t::RADIONUCLIDE_HALF_LIFE);
+                if let Some(a) = a {
+                    setze(r, t::RADIONUCLIDE_POSITRON_FRACTION, VR::DS, a);
+                }
+            });
+        };
+        assert!(mit("betten_5", mit_nuklid("Ga-68"), fuenf(None, 5)).is_err());
+        assert!(mit("betten_5_f", mit_nuklid("F-18"), fuenf(None, 5)).is_err());
+        assert!(mit("betten_30", mit_nuklid("F-18"), fuenf(None, 30)).is_ok());
+        assert!(mit("betten_30_a", mit_nuklid("F-18"), fuenf(Some("0.8888"), 30)).unwrap_err().contains("Positronenanteil"));
+        // Getriggert mit anderem Nuklid
+        let gated = |k: u16, o: &mut O| {
+            setze(o, t::SERIES_TYPE, VR::CS, "GATED\\IMAGE");
+            setze(o, t::DECAY_CORRECTION, VR::CS, "ADMIN");
+            setze(o, t::DECAY_FACTOR, VR::DS, if k >= 3 { "1.6572560" } else { "1.4606367" });
+            isotop(o, |r| setze(r, t::RADIONUCLIDE_POSITRON_FRACTION, VR::DS, "0.9686"));
+        };
+        assert!(mit("gated_ga", mit_nuklid("Ga-68"), gated).unwrap_err().contains("Getriggerte"));
+        // Gerät: F-18, auf die Gabe um 12:00 korrigiert, Datum fehlt. Wirklich Zr-89 am Vortag um 12:00. Das eigene Datum
+        // gilt nur für die Injektion, nicht für die Korrektur des Geräts
+        let admin_uhr = |_: u16, o: &mut O| {
+            setze(o, t::DECAY_CORRECTION, VR::CS, "ADMIN");
+            setze(o, t::DECAY_FACTOR, VR::DS, "1");
+            setze(o, t::MANUFACTURER, VR::LO, "Philips");
+            isotop(o, |r| {
+                r.remove_element(t::RADIOPHARMACEUTICAL_START_DATE_TIME);
+                setze(r, t::RADIONUCLIDE_POSITRON_FRACTION, VR::DS, "0.9686");
+            });
+        };
+        let zr = |injektion| Eigene { injektion, ..mit_nuklid("Zr-89") };
+        nah(mit("zr_vortag", zr(Some(TAG_0 - 43200.0)), admin_uhr).unwrap(), [1470.5512354018717, 1663.5965258778047], 1e-6);
+        assert!(mit("zr_ohne_tag", zr(None), admin_uhr).unwrap_err().contains("Datum der Injektion"));
+        // Wechselnde Uhrzeit: Mit nur einem neuen Datum bleibt offen, welche gilt
+        let s = serie("uhr_wechselt", &|k, o| if k >= 3 {
+            isotop(o, |r| {
+                setze(r, t::RADIOPHARMACEUTICAL_START_TIME, VR::TM, "121500");
+                setze(r, t::RADIOPHARMACEUTICAL_START_DATE_TIME, VR::DT, "20261229121500");
+            });
+        });
+        assert_eq!(s.dateiwerte().unwrap().injektion, (Some(TAG_0), None));
+    }
+}

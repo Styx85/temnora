@@ -2433,6 +2433,7 @@ dependencies = [
  "jpeg-decoder",
  "jpeg-encoder",
  "libadwaita",
+ "libc",
  "serde_json",
  "ureq",
  "walkdir",

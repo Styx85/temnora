@@ -33,16 +33,31 @@ pub struct Serie {
     pub nummer: Option<i64>,
     pub name: String,
     pub bilder: Vec<BildRef>,
+    /// Vom Benutzer ersetzte Angaben; die Datei bleibt, wie sie ist
+    pub eigene: crate::eigene::Eigene,
 }
 
 impl Serie {
+    /// Angaben der Datei zur Injektion. None, wenn eigene Angaben hier nichts bewirken könnten
+    pub fn dateiwerte(&self) -> Option<suv::Dateiwerte> {
+        let mut werte = self.bilder.iter().map(|b| match b.pet.as_deref() {
+            Some(Ok(Angaben::Aktivitaet(a) | Angaben::Direkt(_, Some(a)))) => Some(a.dateiwerte()),
+            _ => None,
+        });
+        let mut erstes = werte.next()??;
+        for w in werte {
+            erstes.vereine(w?);
+        }
+        Some(erstes)
+    }
+
     /// Faktor von Messwert zu SUVbw für jedes Bild. None: keine PET-Serie; Err: warum es keinen SUV gibt
     pub fn suv(&self) -> Option<Result<Vec<f64>, String>> {
         let a: Vec<_> = self.bilder.iter().filter_map(|b| b.pet.as_deref()).collect();
         match a.len() {
             0 => None,
             n if n < self.bilder.len() => Some(Err("Nicht alle Bilder der Serie sind PET-Bilder".into())),
-            _ => Some(suv::faktoren(a)),
+            _ => Some(suv::faktoren(a, &self.eigene)),
         }
     }
 }
@@ -93,6 +108,7 @@ fn serie_aus(p: &Path, o: &InMemDicomObject) -> Option<Serie> {
         nummer: tags::ganz(o, t::SERIES_NUMBER),
         name: feld(t::SERIES_DESCRIPTION),
         bilder,
+        eigene: Default::default(),
     })
 }
 

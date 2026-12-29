@@ -139,6 +139,7 @@ impl Hauptfenster {
         ans.append(Some("Einpassen"), Some("win.einpassen"));
         ans.append(Some("Umkehren"), Some("win.umkehren"));
         ans.append(Some("Messungen im Bild löschen"), Some("win.messungen-loeschen"));
+        ans.append(Some("Angaben zur PET-Serie …"), Some("win.pet-angaben"));
         ans.append(Some("Beschriftung"), Some("win.beschriftung"));
         ans.append(Some("Patientendaten im Bild"), Some("win.patient"));
         menue.append_section(None, &ans);
@@ -301,6 +302,7 @@ impl Hauptfenster {
         self.aktion(app, "oeffnen", &["<Control>o"], |h| h.waehle(true));
         self.aktion(app, "dateien", &["<Control><Shift>o"], |h| h.waehle(false));
         self.aktion(app, "pacs", &["<Control>p"], |h| h.pacs().zeige(&h.0.fenster));
+        self.aktion(app, "pet-angaben", &["<Control>e"], |h| drop(crate::angaben::zeige(h)));
         self.aktion(app, "einpassen", &["f"], |h| h.0.ansicht.einpassen());
         self.aktion(app, "umkehren", &["i"], |h| h.0.ansicht.umkehren());
         self.aktion(app, "messungen-loeschen", &["Delete"], |h| h.0.ansicht.loesche_messungen());
@@ -342,7 +344,8 @@ impl Hauptfenster {
         let s = self.0.ansicht.downgrade();
         pet.connect_activate(move |_, p| {
             let bis = p.and_then(|p| p.str()?.parse::<usize>().ok()).and_then(|i| PET_VORGABEN.get(i));
-            if let (Some(bis), Some(s)) = (bis, s.upgrade()) {
+            // Ohne SUV wären es Bq/ml
+            if let (Some(bis), Some(s)) = (bis, s.upgrade().filter(|s| s.hat_suv())) {
                 s.setze_fenster(Some(Fenster { mitte: bis / 2.0, breite: *bis }));
             }
         });
@@ -379,7 +382,10 @@ impl Hauptfenster {
             t.titel.set_title(if s.name.is_empty() { "Ohne Bezeichnung" } else { &s.name });
             t.titel.set_subtitle(&s.studie);
             ct.set_enabled(s.modalitaet == "CT");
-            pet.set_enabled(matches!(s.suv(), Some(Ok(_))));
+            pet.set_enabled(s.modalitaet == "PT");
+            if let Some(a) = t.fenster.lookup_action("pet-angaben").and_downcast::<gio::SimpleAction>() {
+                a.set_enabled(s.dateiwerte().is_some());
+            }
             t.ansicht.zeige_serie(i);
         });
 

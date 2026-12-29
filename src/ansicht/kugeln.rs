@@ -170,7 +170,7 @@ impl Innen {
 
     fn lade_volumen(&self) {
         let k = &self.kugeln;
-        let Some(serie) = self.serie.get().and_then(|s| self.serien.borrow().get(s).cloned()) else { return };
+        let Some(serie) = self.serie.get().and_then(|s| self.serie_mit_eigenen(s)) else { return };
         k.laden.replace(Laden::Laeuft);
         let abbruch = Arc::new(AtomicBool::new(false));
         k.abbruch.replace(abbruch.clone()).store(true, Ordering::Relaxed);
@@ -312,7 +312,13 @@ impl Innen {
             s.append_stroke(&pfad, &gsk::Stroke::new(1.5), &farbe);
             let text = match erg {
                 _ if self.kugeln.griff.get().is_some() => format!("Ø {} mm", komma(2.0 * k.radius, 1)),
-                Some(Ok(m)) => beschreibe(&m, &b.einheit, self.kugeln.art.get()),
+                Some(Ok(m)) => {
+                    let mut t = beschreibe(&m, &b.einheit, self.kugeln.art.get());
+                    if m.suv && self.angaben_geaendert() {
+                        t += &format!("\n{GEAENDERT}");
+                    }
+                    t
+                }
                 Some(Err(e)) => e,
                 None if fehler => continue,
                 None if laedt => "Bilder werden geladen …".into(),

@@ -1,5 +1,6 @@
 //! Die Bildfläche: zeigt ein Schnittbild, blättert, fenstert, zoomt und misst.
 use crate::bild::{Bild, Fenster};
+use crate::eigene::Eigene;
 use crate::lader::{Lader, Schluessel};
 use crate::modell::Serie;
 use adw::prelude::*;
@@ -24,6 +25,8 @@ pub enum Werkzeug {
 
 /// Obergrenze für entpackte Bilder im Speicher
 const SPEICHER: usize = 1500 << 20;
+/// Steht an jedem SUV, solange eigene Angaben gelten
+pub const GEAENDERT: &str = "SUV mit geänderten Angaben";
 /// Anfangsfenster für PET in SUV
 const PET_FENSTER: Fenster = Fenster { mitte: 2.5, breite: 5.0 };
 
@@ -58,6 +61,8 @@ pub struct Innen {
     /// Nur bei PET: Faktor zu SUVbw je Bild der Serie oder warum es keinen gibt
     suv: RefCell<Option<Result<Vec<f64>, String>>>,
     kugeln: kugeln::Stand,
+    /// Eigene Angaben je Serie; Patientendaten, nur im Speicher
+    eigene: RefCell<HashMap<usize, Eigene>>,
 }
 
 impl Default for Innen {
@@ -88,6 +93,7 @@ impl Default for Innen {
             rad: Cell::default(),
             suv: RefCell::default(),
             kugeln: Default::default(),
+            eigene: RefCell::default(),
         }
     }
 }
@@ -234,6 +240,16 @@ impl Innen {
         self.obj().queue_draw();
     }
 
+    fn serie_mit_eigenen(&self, serie: usize) -> Option<Serie> {
+        let mut s = self.serien.borrow().get(serie)?.clone();
+        s.eigene = self.eigene.borrow().get(&serie).copied().unwrap_or_default();
+        Some(s)
+    }
+
+    fn angaben_geaendert(&self) -> bool {
+        self.serie.get().is_some_and(|s| self.eigene.borrow().get(&s).is_some_and(|e| e.aendert_suv()))
+    }
+
     /// Faktor von Messwert zu SUV für das gezeigte Bild
     fn suv_faktor(&self) -> Option<f64> {
         let (_, i) = self.gezeigt.get()?;
@@ -301,6 +317,9 @@ impl Innen {
         zeilen.extend(self.bild.borrow().iter().flat_map(|b| b.hinweise.iter().map(|h| h.to_string())));
         if let Some(Err(e)) = &*self.suv.borrow() {
             zeilen.push(format!("Kein SUV: {e}"));
+        }
+        if self.angaben_geaendert() {
+            zeilen.push(GEAENDERT.into());
         }
         zeilen.extend(self.kugel_hinweis());
         if !zeilen.is_empty() {
@@ -474,6 +493,7 @@ pub struct Zustand {
     /// Fenster, wie es im Bild steht: in SUV, wenn es einen gibt
     pub fenster_anzeige: Option<Fenster>,
     pub zeiger: Option<String>,
+    pub geaendert: bool,
     pub kugeln: Vec<(crate::voi::Kugel, Option<kugeln::Ergebnis>)>,
 }
 
@@ -497,6 +517,7 @@ impl Ansicht {
             fenster_anzeige: i.fenster_anzeige(),
             zeiger: bild.as_ref().and_then(|b| i.zeigertext(b)),
             kugeln: i.kugel_ergebnisse(),
+            geaendert: i.angaben_geaendert(),
         }
     }
 
@@ -523,6 +544,7 @@ impl Ansicht {
         i.fehler.replace(None);
         i.gezeigt.set(None);
         i.suv.replace(None);
+        i.eigene.borrow_mut().clear();
         i.kugeln_vergessen();
         i.wuensche();
         self.queue_draw();
@@ -539,7 +561,7 @@ impl Ansicht {
         }
         i.serie.set(Some(serie));
         i.index.set(i.vorschau_bild(serie));
-        let suv = i.serien.borrow().get(serie).and_then(|s| s.suv());
+        let suv = i.serie_mit_eigenen(serie).and_then(|s| s.suv());
         // PET mit SUV beginnt einheitlich und wie in der Nuklearmedizin üblich: viel Aktivität dunkel
         let pet = matches!(suv, Some(Ok(_)));
         i.suv.replace(suv);
@@ -555,6 +577,38 @@ impl Ansicht {
         i.kugeln_serie_gewechselt();
         i.wuensche();
         i.uebernehme();
+    }
+
+    pub fn hat_suv(&self) -> bool {
+        matches!(&*self.imp().suv.borrow(), Some(Ok(_)))
+    }
+
+    pub fn zeigt_aus(&self, serien: &Arc<Vec<Serie>>) -> bool {
+        Arc::ptr_eq(&self.imp().serien.borrow(), serien)
+    }
+
+    /// Eigene Angaben der gezeigten Serie
+    pub fn eigene(&self) -> Eigene {
+        let i = self.imp();
+        i.serie.get().and_then(|s| i.eigene.borrow().get(&s).copied()).unwrap_or_default()
+    }
+
+    /// Gilt sofort für Anzeige, Fenster und alle Messkugeln der gezeigten Serie
+    pub fn setze_eigene(&self, e: Eigene) {
+        let i = self.imp();
+        let Some(serie) = i.serie.get() else { return };
+        i.eigene.borrow_mut().insert(serie, e);
+        let suv = i.serie_mit_eigenen(serie).and_then(|s| s.suv());
+        let (vorher, nachher) = (matches!(&*i.suv.borrow(), Some(Ok(_))), matches!(suv, Some(Ok(_))));
+        i.suv.replace(suv);
+        // Ein Fenster in SUV gilt nicht für Bq/ml und umgekehrt
+        if vorher != nachher {
+            i.eigenes.set(nachher.then_some(PET_FENSTER));
+            i.umkehren.set(nachher);
+        }
+        i.textur.replace(None);
+        i.kugeln_serie_gewechselt();
+        self.queue_draw();
     }
 
     pub fn serie(&self) -> Option<usize> {
