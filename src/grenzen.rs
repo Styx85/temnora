@@ -66,13 +66,14 @@ impl Grenzen {
     }
 }
 
+pub(crate) fn zahl_mit_vorzeichen(s: &str, z: &Zeichen) -> Option<f64> {
+    let s = s.trim();
+    let (minus, s) = s.strip_prefix(['-', '−']).map_or((false, s), |s| (true, s));
+    z.lies(s).ok().map(|v| if minus { -v } else { v })
+}
+
 fn aus_text(von: &str, bis: &str, z: &Zeichen) -> Option<Fenster> {
-    let zahl = |s: &str| {
-        let s = s.trim();
-        let (minus, s) = s.strip_prefix(['-', '−']).map_or((false, s), |s| (true, s));
-        z.lies(s).ok().map(|v| if minus { -v } else { v })
-    };
-    let (von, bis) = (zahl(von)?, zahl(bis)?);
+    let (von, bis) = (zahl_mit_vorzeichen(von, z)?, zahl_mit_vorzeichen(bis, z)?);
     (von.is_finite() && bis.is_finite() && bis - von >= 1e-6).then_some(Fenster { mitte: (von + bis) / 2.0, breite: bis - von })
 }
 

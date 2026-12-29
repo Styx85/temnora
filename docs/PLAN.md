@@ -191,16 +191,20 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
   Deutschen Röntgengesellschaft, Low-Dose-Volumen-HRCT 05.2020
   (https://gvs.bgetem.de/formulare/informationen-fuer-den-arzt/204); Leber 30/150, Knochen 400/1800, Gefäße 200/600 und
   Gehirn 40/80 nach https://radiopaedia.org/articles/windowing-ct; Weichteil 40/400 als üblicher Wert
-- Farbtabellen (`src/farbtabellen.rs`) unverändert aus DICOM PS3.6, Anhang B.1. „Regenbogen“ ist keine Norm, sondern
-  eine eigene Festlegung
+- Farbtabellen (`src/farbtabellen.rs`) unverändert aus DICOM PS3.6, Anhang B.1. Die beiden „Regenbogen“ und „Gleichmäßig“
+  (in CIELAB gerechnet) sind keine Norm, sondern eigene Festlegungen und heißen nach ihren Enden
+- Farbtabelle auch im Einzelbild und in den drei Ebenen, für PET und SPECT; CT bleibt grau
 
-**Einstellungen: Tasten und Maus (nächster Schritt)**
-- [ ] Alle Tastenkürzel und Mausbelegungen in den Einstellungen sichtbar, nach Bereichen geordnet und durchsuchbar
-- [ ] Jede Belegung änderbar: neue Taste drücken; Maus je Taste, mit Strg, Umschalt oder Alt, auch Rad und Doppelklick
-- [ ] Doppelte Belegung wird erkannt und genannt, nie still überschrieben; einzeln und insgesamt auf Vorgabe zurücksetzen
-- [ ] Gilt sofort in allen Fenstern und Ansichten (Einzelbild, MPR, Felder), bleibt nach Neustart; nur Abweichungen speichern
-- [ ] Tooltips, Menüs und Hilfe nennen immer die geltende Belegung. Eine Stelle im Code legt die Vorgaben fest
-- [ ] Belegung als Datei sichern und laden, damit sie an jedem Arbeitsplatz gleich sein kann
+**Einstellungen: Tasten, Maus, Standardfenster**
+- [x] Alle Tastenkürzel und Mausbelegungen in den Einstellungen (Strg+Komma), nach Bereichen geordnet und durchsuchbar
+- [x] Jede Belegung änderbar: neue Taste drücken; Ziehen und Rad je Maustaste auch mit Strg, Umschalt, Alt; Klicks und
+      Doppelklick rufen jeden Befehl
+- [x] Belegte Tasten werden genannt, nie still überschrieben; einzeln und insgesamt auf Vorgabe zurücksetzen
+- [x] Gilt sofort überall, bleibt nach Neustart (`~/.config/tomela/belegung.ini`), gespeichert werden nur Abweichungen
+- [x] Hinweise und Menü „Fenster“ nennen die geltende Taste. Alle Vorgaben stehen in `src/belegung.rs`
+- [x] Als Datei sichern und laden
+- [x] Beim Öffnen: SUV-Bereich, Farben für PET, SPECT und Fusion und Deckkraft wählbar
+- [x] Standardfenster je Taste wählbar (CT und PET), CT-Fenster änderbar, eigene CT-Fenster und PET-Bereiche
 
 **5b: Überlagerung und MIP**
 Stand: CT, PET und Fusion (U, Fusion groß Umschalt+U), mit MIP (A, nur PET und MIP Umschalt+A), Rechenteil in

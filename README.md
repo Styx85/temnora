@@ -12,6 +12,8 @@ Gebraucht werden Rust, `gtk4`, `libadwaita`, `cmake` und ein C++-Compiler.
 
     cargo run --release -- /pfad/zum/ordner
 
+So ist es ab Werk; alles lässt sich in den Einstellungen (Strg+Komma) ändern, auch die Fenster auf den Tasten.
+
 ## Bedienung
 | Eingabe | Wirkung |
 |---|---|

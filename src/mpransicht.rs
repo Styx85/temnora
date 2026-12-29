@@ -1,10 +1,12 @@
 //! Drei gekoppelte Schnittebenen (MPR). Volumen, Fenster, SUV, Werkzeug und Hinweise kommen aus der Bildansicht, damit
 //! nichts doppelt im Speicher liegt oder auseinanderläuft.
 use crate::ansicht::{Ansicht, Volumenstand, Werkzeug, komma, schrift, schriftzug, zahl};
+use crate::ansicht::RADWEG;
+use crate::belegung::{self, Rad, Zug};
 use crate::bild::Fenster;
 use crate::geometrie::{Lage, V3, kreuz, skalar};
 use crate::modell::Serie;
-use crate::mpr::{Art, Ebene, Schnitt, achse, drehe_andere, echt, kreuzpunkt, raster, schneide, spanne};
+use crate::mpr::{Art, Ebene, Schnitt, achse, drehe_andere, echt, kreuzpunkt, raster, schneide};
 use crate::volumen::Volumen;
 use adw::subclass::prelude::*;
 use gtk::prelude::*;
@@ -102,6 +104,8 @@ pub struct Innen {
     maus: Cell<Option<Punkt>>,
     aktiv: Cell<usize>,
     rad: Cell<f64>,
+    /// Ganze Aufnahme statt nur den Körper einpassen
+    ganz: Cell<bool>,
 }
 
 impl Default for Innen {
@@ -121,6 +125,7 @@ impl Default for Innen {
             maus: Default::default(),
             aktiv: Default::default(),
             rad: Default::default(),
+            ganz: Default::default(),
         }
     }
 }
@@ -211,12 +216,18 @@ impl Innen {
         let f = &self.felder[i];
         // Am ungedrehten Bild gemessen, sonst änderte sich der Maßstab beim Drehen
         let (gw, gh) = self.volumen.borrow().as_ref().map_or((bw, bh), |v| {
-            let [r, u] = EBENEN[i].achsen().map(|a| spanne(v, a));
+            let [r, u] = EBENEN[i].achsen().map(|a| v.umfang(a, !self.ganz.get()));
             (r.1 - r.0, u.1 - u.0)
         });
         let q = (w / gw).min(h / gh) * f.zoom.get();
         let (dx, dy) = f.versatz.get();
-        (x + (w - bw * q) / 2.0 + dx, y + (h - bh * q) / 2.0 + dy, q)
+        // Der Körper liegt selten in der Mitte des Bildfelds. Das Bild ist dagegen immer um die Volumenmitte gelegt
+        let (mx, my) = self.volumen.borrow().as_ref().map_or((0.0, 0.0), |v| {
+            let (k, m) = (v.kastenmitte(!self.ganz.get()), v.kastenmitte(false));
+            let d: V3 = std::array::from_fn(|j| k[j] - m[j]);
+            (skalar(d, s.rechts), skalar(d, s.unten))
+        });
+        (x + (w - bw * q) / 2.0 - mx * q + dx, y + (h - bh * q) / 2.0 - my * q + dy, q)
     }
 
     fn auf_flaeche(&self, i: usize, s: &Schnitt, p: V3) -> Punkt {
@@ -424,6 +435,10 @@ impl Innen {
                     });
                 }
                 schrift(&*o, s, ganz, links.join("\n").trim_end(), 0.0, 1.0, &weiss);
+                if let Some((f, dunkelt)) = self.grau.get() {
+                    let einheit = self.volumen.borrow().as_ref().map(|v| if q.hat_suv() { "SUV".to_string() } else { v.einheit.clone() });
+                    crate::ansicht::farbskala(&*o, s, a, 20.0, f, q.farbe(), dunkelt, &einheit.unwrap_or_default());
+                }
             }
         }
         if let Some(m) = &*self.meldung.borrow() {
@@ -435,12 +450,12 @@ impl Innen {
             zeilen.extend(v.hinweise.iter().map(|h| h.to_string()));
         }
         if q.hat_kugeln() {
-            zeilen.push("Messkugeln sind nur in der Einzelansicht zu sehen (R)".into());
+            zeilen.push(belegung::mit_taste("Messkugeln sind nur in der Einzelansicht zu sehen", "mpr"));
         }
         let mut da = std::collections::HashSet::new();
         zeilen.retain(|z| da.insert(z.clone()));
         if matches!(q.werkzeug(), Werkzeug::Messen | Werkzeug::Kugel) {
-            zeilen.push("Messen geht noch nur in der Einzelansicht (R)".into());
+            zeilen.push(belegung::mit_taste("Messen geht noch nur in der Einzelansicht", "mpr"));
         }
         if !zeilen.is_empty() {
             schrift(&*o, s, ganz, &zeilen.join("\n"), 0.5, 0.93, &orange);
@@ -469,7 +484,12 @@ impl Innen {
             .borrow_mut()
             .get_or_insert_with(|| {
                 let [b, h] = schnitt.masse;
-                let g = glib::Bytes::from_owned(grau(&crate::farbe::verfeinere(werte, [b, h], k), fenster, dunkelt));
+                let fein = crate::farbe::verfeinere(werte, [b, h], k);
+                if q.farbe() != crate::farbe::Farbe::Grau {
+                    let g = glib::Bytes::from_owned(crate::farbe::faerbe(&fein, fenster, dunkelt, q.farbe(), false));
+                    return gdk::MemoryTexture::new((b * k) as i32, (h * k) as i32, gdk::MemoryFormat::R8g8b8a8, &g, b * k * 4).upcast();
+                }
+                let g = glib::Bytes::from_owned(grau(&fein, fenster, dunkelt));
                 gdk::MemoryTexture::new((b * k) as i32, (h * k) as i32, gdk::MemoryFormat::G8, &g, b * k).upcast()
             })
             .clone();
@@ -574,6 +594,12 @@ impl Innen {
 }
 
 impl MprAnsicht {
+    /// Farbtabelle des Einzelbilds gilt auch hier
+    pub fn farbe_geaendert(&self) {
+        self.imp().felder.iter().for_each(|f| drop(f.textur.replace(None)));
+        self.queue_draw();
+    }
+
     pub fn neu(quelle: &Ansicht) -> Self {
         let o: Self = glib::Object::new();
         o.imp().quelle.set(Some(quelle));
@@ -655,7 +681,11 @@ impl MprAnsicht {
     }
 
     pub fn einpassen(&self) {
-        for f in &self.imp().felder {
+        let i = self.imp();
+        // Schon eingepasst: Dann die ganze Aufnahme zeigen, auch was neben dem Körper liegt
+        let schon = i.an.get() && i.felder.iter().all(|f| f.zoom.get() == 1.0 && f.versatz.get() == (0.0, 0.0));
+        i.ganz.set(schon && !i.ganz.get());
+        for f in &i.felder {
             f.zoom.set(1.0);
             f.versatz.set((0.0, 0.0));
         }
@@ -698,16 +728,18 @@ impl MprAnsicht {
     }
 
     fn baue_bedienung(&self) {
-        let tasten = gtk::ShortcutController::new();
-        for (t, um) in [("Down|Right|KP_Down", 1.0), ("Up|Left|KP_Up", -1.0), ("Page_Down|space|KP_Page_Down", 10.0), ("Page_Up|BackSpace|KP_Page_Up", -10.0)] {
-            let tun = gtk::CallbackAction::new(move |w, _| {
-                if let Some(a) = w.downcast_ref::<MprAnsicht>() {
-                    a.imp().blaettere(a.imp().aktiv.get(), um);
+        let tasten = gtk::EventControllerKey::new();
+        let a = self.downgrade();
+        tasten.connect_key_pressed(move |t, _, _, _| {
+            let um = t.current_event().and_then(|e| e.downcast::<gdk::KeyEvent>().ok()).and_then(|e| belegung::blatt(&e));
+            match a.upgrade().zip(um) {
+                Some((a, um)) => {
+                    a.imp().blaettere(a.imp().aktiv.get(), um as f64);
+                    glib::Propagation::Stop
                 }
-                glib::Propagation::Stop
-            });
-            tasten.add_shortcut(gtk::Shortcut::new(Some(gtk::ShortcutTrigger::parse_string(t).expect("feste Tasten")), Some(tun)));
-        }
+                None => glib::Propagation::Proceed,
+            }
+        });
         self.add_controller(tasten);
 
         let rad = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
@@ -716,13 +748,18 @@ impl MprAnsicht {
             let Some(a) = a.upgrade() else { return glib::Propagation::Proceed };
             let i = a.imp();
             let dy = if r.unit() == gdk::ScrollUnit::Surface { dy / 25.0 } else { dy };
-            if r.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
-                i.zoome(i.aktiv.get(), 1.15f64.powf(-dy), i.maus.get().unwrap_or_default());
-            } else {
-                let summe = i.rad.get() + dy;
-                i.rad.set(summe - summe.trunc());
-                if summe.trunc() != 0.0 {
-                    i.blaettere(i.aktiv.get(), summe.trunc());
+            let fenstere = |dx, dy| i.quelle.upgrade().into_iter().for_each(|q| q.fenstere(dx, dy));
+            match belegung::radzug(r.current_event_state()) {
+                Rad::Zoomen => i.zoome(i.aktiv.get(), 1.15f64.powf(-dy), i.maus.get().unwrap_or_default()),
+                Rad::Breite => fenstere(-dy * RADWEG, 0.0),
+                Rad::Mitte => fenstere(0.0, dy * RADWEG),
+                Rad::Nichts => {}
+                art => {
+                    let summe = i.rad.get() + dy;
+                    i.rad.set(summe - summe.trunc());
+                    if summe.trunc() != 0.0 {
+                        i.blaettere(i.aktiv.get(), summe.trunc() * if art == Rad::Zehner { 10.0 } else { 1.0 });
+                    }
                 }
             }
             glib::Propagation::Stop
@@ -750,7 +787,7 @@ impl MprAnsicht {
         self.add_controller(maus);
 
         // Links: Klick setzt den Punkt, Ziehen an einer Linie verschiebt sie, sonst gilt das Werkzeug
-        for taste in [gdk::BUTTON_PRIMARY, gdk::BUTTON_MIDDLE, gdk::BUTTON_SECONDARY] {
+        for (_, _, taste) in belegung::MAUSTASTEN {
             let z = gtk::GestureDrag::new();
             z.set_button(taste);
             let stand = std::rc::Rc::new(Cell::new((0usize, Ziehen::Nichts, (0.0, 0.0), false)));
@@ -760,13 +797,15 @@ impl MprAnsicht {
                 a.grab_focus();
                 let i = a.imp();
                 i.rad.set(0.0);
-                let strg = g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK);
+                let zug = belegung::zug(taste, g.current_event_state());
                 let Some(f) = i.feld_bei((x, y)) else { return st.set((0, Ziehen::Nichts, (0.0, 0.0), true)) };
-                let was = match taste {
-                    gdk::BUTTON_SECONDARY => Ziehen::Zoomen,
-                    gdk::BUTTON_MIDDLE if strg => Ziehen::Verschieben,
-                    gdk::BUTTON_MIDDLE => Ziehen::Blaettern,
-                    _ => {
+                let was = match zug {
+                    Zug::Zoomen => Ziehen::Zoomen,
+                    Zug::Verschieben => Ziehen::Verschieben,
+                    Zug::Blaettern => Ziehen::Blaettern,
+                    Zug::Fenstern | Zug::Grundbild => Ziehen::Fenstern,
+                    Zug::Messen | Zug::Kugel | Zug::Nichts => Ziehen::Nichts,
+                    Zug::Werkzeug => {
                         // Abstand zu jeder Linie, denn sie können schräg liegen
                         let nah = i.kreuz_auf_flaeche(f).map_or([false; 2], |(kx, ky)| {
                             linien(f).map(|j| {
@@ -777,7 +816,6 @@ impl MprAnsicht {
                         let griff = i.griffe(f).is_some_and(|g| g.iter().any(|(gx, gy)| (x - gx).hypot(y - gy) <= GRIFF));
                         match i.quelle.upgrade().map(|q| q.werkzeug()) {
                             Some(Werkzeug::Blaettern) => Ziehen::Blaettern,
-                            Some(Werkzeug::Fenstern | Werkzeug::Verschieben) if strg => Ziehen::Blaettern,
                             _ if griff => Ziehen::Drehen,
                             _ if nah != [false; 2] => Ziehen::Kreuz(nah),
                             Some(Werkzeug::Verschieben) => Ziehen::Verschieben,
@@ -840,6 +878,9 @@ impl MprAnsicht {
                     a.imp().setze_punkt(a.imp().punkt.get());
                 }
                 // Am Griff nie: Der Punkt spränge sonst beim feinen Drehen dorthin
+                if !weit && belegung::klick(&a, taste, |um| a.imp().blaettere(a.imp().aktiv.get(), um as f64)) {
+                    return;
+                }
                 if taste == gdk::BUTTON_PRIMARY && !weit && !matches!(was, Ziehen::Drehen) {
                     let p = g.start_point().unwrap_or_default();
                     if let Some(f) = a.imp().feld_bei(p) {

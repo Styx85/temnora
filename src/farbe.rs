@@ -20,13 +20,17 @@ pub enum Farbe {
     Winter,
     /// Eigene Festlegung: schwarz, violett, blau, türkis, grün, gelb, rot, weiß
     Regenbogen,
+    /// Eigene Festlegung: schwarz, violett, blau, grün, gelb, orange, rot
+    RegenbogenRot,
     /// Eigene Festlegung: blau, türkis, grün, gelb, rot
     Spektrum,
+    /// Eigene Festlegung: schwarz, violett, rot, orange, hellgelb mit gleichmäßig steigender Helligkeit
+    Gleichmaessig,
 }
 
 impl Farbe {
     /// Mit englischem Namen aus DICOM PS3.6, Anhang B.1; die Regenbogen sind nicht genormt und hier selbst festgelegt
-    pub const ALLE: [(&'static str, &'static str, Farbe); 11] = [
+    pub const ALLE: [(&'static str, &'static str, Farbe); 13] = [
         ("grau", "Grau", Farbe::Grau),
         ("glut", "Hot Iron", Farbe::Glut),
         ("stahl", "Hot Metal Blue", Farbe::Stahl),
@@ -36,12 +40,24 @@ impl Farbe {
         ("sommer", "Summer", Farbe::Sommer),
         ("herbst", "Fall", Farbe::Herbst),
         ("winter", "Winter", Farbe::Winter),
-        ("regenbogen", "Regenbogen", Farbe::Regenbogen),
-        ("spektrum", "Regenbogen ohne Schwarz und Weiß", Farbe::Spektrum),
+        ("regenbogen-rot", "Regenbogen, Schwarz bis Rot", Farbe::RegenbogenRot),
+        ("regenbogen", "Regenbogen, Schwarz bis Weiß", Farbe::Regenbogen),
+        ("spektrum", "Regenbogen, Blau bis Rot", Farbe::Spektrum),
+        ("gleichmaessig", "Gleichmäßig, Schwarz bis Hellgelb", Farbe::Gleichmaessig),
     ];
 
     pub fn aus(id: &str) -> Option<Self> {
         Self::ALLE.iter().find(|x| x.0 == id).map(|x| x.2)
+    }
+
+    /// Was man vor der Wahl wissen sollte
+    pub fn hinweis(self) -> Option<&'static str> {
+        match self {
+            Farbe::Stufen => Some("Feste Stufen, laut DGN für die Myokard-SPECT nicht geeignet"),
+            Farbe::Regenbogen | Farbe::RegenbogenRot | Farbe::Spektrum => Some("Farbwechsel können Grenzen vortäuschen; bei Rot-Grün-Schwäche ungeeignet"),
+            Farbe::Gleichmaessig => Some("Gleiche Schritte im Messwert sind gleiche Schritte in der Helligkeit"),
+            _ => None,
+        }
     }
 
     pub fn rgb(self, stufe: u8) -> [u8; 3] {
@@ -61,9 +77,46 @@ impl Farbe {
             Farbe::Herbst => [255, 255 - stufe, 0],
             Farbe::Winter => [(i - 128).clamp(0, 127) as u8, stufe, 255 - ((i * 127 + 127) / 255) as u8],
             Farbe::Regenbogen => strecken([[0, 0, 0], [128, 0, 192], [0, 0, 255], [0, 255, 255], [0, 255, 0], [255, 255, 0], [255, 0, 0], [255, 255, 255]], stufe),
+            Farbe::RegenbogenRot => strecken([[0, 0, 0], [128, 0, 192], [0, 0, 255], [0, 255, 0], [255, 255, 0], [255, 128, 0], [255, 0, 0]], stufe),
+            Farbe::Gleichmaessig => GLEICHMAESSIG[stufe as usize],
             Farbe::Spektrum => strecken([[0, 0, 255], [0, 255, 255], [0, 255, 0], [255, 255, 0], [255, 0, 0]], stufe),
         }
     }
+}
+
+/// Helligkeit L* der Stufe `i` von 0 bis 97; der Farbton läuft von Violett über Rot nach Gelb, so bunt, wie der
+/// Bildschirm es bei dieser Helligkeit noch zeigen kann (höchstens Buntheit 90)
+static GLEICHMAESSIG: std::sync::LazyLock<[[u8; 3]; 256]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let t = i as f64 / 255.0;
+        let ton = (-60.0 + 160.0 * t).to_radians();
+        let farbe = |bunt: f64| aus_lab([97.0 * t, bunt * ton.cos(), bunt * ton.sin()]);
+        let darstellbar = |bunt: f64| farbe(bunt).iter().all(|x| (-1e-6..=1.0 + 1e-6).contains(x));
+        let (mut a, mut b) = (0.0, 90.0);
+        for _ in 0..30 {
+            let m = (a + b) / 2.0;
+            if darstellbar(m) { a = m } else { b = m }
+        }
+        farbe(a).map(|x| {
+            let x = x.clamp(0.0, 1.0);
+            let y = if x <= 0.003_130_8 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+            (y * 255.0).round() as u8
+        })
+    })
+});
+
+/// CIELAB (D65) nach linearem sRGB; Matrix aus IEC 61966-2-1
+fn aus_lab([l, a, b]: [f64; 3]) -> [f64; 3] {
+    let fy = (l + 16.0) / 116.0;
+    let f = |t: f64| if t > 6.0 / 29.0 { t.powi(3) } else { 3.0 * (6.0f64 / 29.0).powi(2) * (t - 4.0 / 29.0) };
+    let (x, y, z) = (0.950_47 * f(fy + a / 500.0), f(fy), 1.088_83 * f(fy - b / 200.0));
+    [3.2406 * x - 1.5372 * y - 0.4986 * z, -0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0557 * x - 0.2040 * y + 1.0570 * z]
+}
+
+/// Graustufen einfärben; `dunkelt`: Größere Messwerte haben die kleineren Stufen
+pub fn faerbe_grau(grau: &[u8], dunkelt: bool, umgekehrt: bool, farbe: Farbe) -> Vec<u8> {
+    let tabelle: Vec<[u8; 3]> = (0..=255u8).map(|i| farbe.rgb(if dunkelt != umgekehrt { 255 - i } else { i })).collect();
+    grau.iter().flat_map(|g| tabelle[*g as usize]).collect()
 }
 
 /// Gleich lange Strecken zwischen den Farben
@@ -189,6 +242,33 @@ mod tests {
         luecke[12] = f32::NAN;
         assert_eq!(verfeinere(&luecke, [5, 5], 2).iter().filter(|w| w.is_nan()).count(), 4);
         assert_eq!(verfeinere(&luecke, [5, 5], 1).len(), 25);
+    }
+
+    #[test]
+    fn eigene_tabellen_wie_beschrieben() {
+        assert_eq!([0, 85, 170, 255].map(|i| Farbe::RegenbogenRot.rgb(i)), [[0, 0, 0], [0, 0, 255], [255, 255, 0], [255, 0, 0]]);
+        // Helligkeit nach der üblichen Umkehrung von sRGB: steigt in jeder Stufe gleich, Anfang schwarz, Ende hell
+        let hell = |[r, g, b]: [u8; 3]| {
+            let l = |x: u8| { let x = x as f64 / 255.0; if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) } };
+            let y = 0.2126 * l(r) + 0.7152 * l(g) + 0.0722 * l(b);
+            if y > 0.008856 { 116.0 * y.cbrt() - 16.0 } else { 903.3 * y }
+        };
+        assert!((hell([119, 119, 119]) - 50.0).abs() < 0.5);
+        for i in 0..=255u8 {
+            let soll = 97.0 * i as f64 / 255.0;
+            assert!((hell(Farbe::Gleichmaessig.rgb(i)) - soll).abs() < 0.8, "Stufe {i}");
+        }
+        assert_eq!(Farbe::Gleichmaessig.rgb(0), [0, 0, 0]);
+        let [r, g, b] = Farbe::Gleichmaessig.rgb(255);
+        assert!(r > 240 && g > 230 && b < g, "{r} {g} {b}");
+    }
+
+    #[test]
+    fn graustufen_einfaerben() {
+        // Viel ist in der Datei dunkel (PET) oder hell; die Farbe folgt immer dem Messwert
+        assert_eq!(faerbe_grau(&[0, 255], false, false, Farbe::RegenbogenRot), [0, 0, 0, 255, 0, 0]);
+        assert_eq!(faerbe_grau(&[0, 255], true, false, Farbe::RegenbogenRot), [255, 0, 0, 0, 0, 0]);
+        assert_eq!(faerbe_grau(&[0, 255], true, true, Farbe::RegenbogenRot), [0, 0, 0, 255, 0, 0]);
     }
 
     #[test]

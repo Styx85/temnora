@@ -1,8 +1,10 @@
 //! Mehrere Felder im Gleichlauf: verschiedene Serien oder dieselbe in verschiedenen Fenstern. Gekoppelt wird nach dem Ort
 //! im Patienten in mm, nie nach der Bildnummer.
 use crate::anordnung::{Feldplan, Rolle, auflage, lungenserie};
-use crate::ansicht::{Ansicht, GEAENDERT, PET_FENSTER, Werkzeug, komma, schrift, zahl, ziehweg};
-use crate::bild::{CT_FENSTER, Fenster, nuklear};
+use crate::ansicht::{Ansicht, GEAENDERT, Werkzeug, komma, schrift, zahl, ziehweg};
+use crate::ansicht::RADWEG;
+use crate::belegung::{self, Rad, Zug};
+use crate::bild::{Fenster, nuklear};
 use crate::grenzen::Grenzen;
 use crate::eigene::Eigene;
 use crate::farbe::{Farbe, faerbe, feinheit, verfeinere};
@@ -72,8 +74,12 @@ struct Inhalt {
     feinheit: Cell<usize>,
 }
 
+fn startfarbe(serien: &[Serie], serie: usize, ueberlagert: bool) -> Farbe {
+    belegung::mit(|b| if ueberlagert { b.start.farbe_fusion } else { b.start.farbe(serien.get(serie).map_or("", |s| &s.modalitaet)) })
+}
+
 impl Inhalt {
-    fn neu(serie: usize, ueberlagert: bool) -> Self {
+    fn neu(serien: &[Serie], serie: usize, ueberlagert: bool) -> Self {
         Inhalt {
             ueberlagert,
             serie: Cell::new(serie),
@@ -82,7 +88,7 @@ impl Inhalt {
             wartet: RefCell::default(),
             fenster: Cell::default(),
             berechnet: Cell::default(),
-            farbe: Cell::new(if ueberlagert { Farbe::Glut } else { Farbe::Grau }),
+            farbe: Cell::new(startfarbe(serien, serie, ueberlagert)),
             umkehren: Cell::default(),
             hat_suv: Cell::default(),
             bild: RefCell::default(),
@@ -99,8 +105,8 @@ impl Inhalt {
         }
     }
 
-    fn wechsle(&self, serie: usize) {
-        self.farbe.set(if self.ueberlagert { Farbe::Glut } else { Farbe::Grau });
+    fn wechsle(&self, serien: &[Serie], serie: usize) {
+        self.farbe.set(startfarbe(serien, serie, self.ueberlagert));
         self.serie.set(serie);
         self.fenster.set(None);
         self.umkehren.set(None);
@@ -224,7 +230,8 @@ impl Feld {
 #[derive(Clone, Copy)]
 enum Ziehen {
     Nichts,
-    Fenstern,
+    /// Bei der Fusion das PET, mit `true` das CT
+    Fenstern(bool),
     Verschieben,
     Zoomen,
     Drehen,
@@ -245,9 +252,6 @@ impl Fleck {
         p.0 >= x && p.0 < x + w && p.1 >= y && p.1 < y + h
     }
 }
-
-/// Auswahl beim Klick auf die SUV-Skala: von 0 bis zu diesem Wert
-const SUV_BIS: [f64; 11] = [2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 15.0, 20.0, 30.0];
 
 #[derive(Default)]
 pub struct Innen {
@@ -293,7 +297,7 @@ impl ObjectSubclass for Innen {
 impl ObjectImpl for Innen {
     fn constructed(&self) {
         self.parent_constructed();
-        self.deckkraft.set(0.5);
+        self.deckkraft.set(belegung::mit(|b| b.start.deckkraft));
         let o = self.obj();
         o.set_focusable(true);
         o.set_hexpand(true);
@@ -731,7 +735,7 @@ impl Innen {
             return f.plan.rolle.fenster().or(Rolle::Weichteil.fenster()).map(|x| (x, ""));
         }
         if suv(&*inhalt.volumen()?).is_some() {
-            return Some((PET_FENSTER, ""));
+            return Some((crate::ansicht::pet_fenster(), ""));
         }
         Some((inhalt.berechnet.get()?, " (berechnet)"))
     }
@@ -1042,7 +1046,11 @@ impl Innen {
     /// Zur nächsten Schicht dieses Feldes; die anderen zeigen denselben Ort
     fn blaettere(&self, i: usize, um: f64) {
         if self.felder.borrow().get(i).is_some_and(Feld::ist_mip) {
-            return self.drehe_schritte(i, um);
+            // Eine Drehung hat keinen Anfang und kein Ende
+            if um.abs() < belegung::GANZ as f64 {
+                self.drehe_schritte(i, um);
+            }
+            return;
         }
         let Some(mut b) = self.blick(i) else { return };
         let gruppe = self.gruppe(i);
@@ -1174,6 +1182,14 @@ impl Innen {
             f.mittig.set(mittig);
         }
         self.rechne();
+        if belegung::doppelt_ist_feld() {
+            self.wechsle_gross(i);
+        } else {
+            belegung::fuehre_aus(&*self.obj(), &belegung::mit(|b| b.klick("doppelt")), |um| self.blaettere(i, um as f64));
+        }
+    }
+
+    fn wechsle_gross(&self, i: usize) {
         self.setze_gross(if self.gross.get().is_some() { None } else { Some(i) });
     }
 
@@ -1187,9 +1203,9 @@ impl Innen {
         let ist = self.fenster(f, x).map(|x| x.0);
         let mut fenster: Vec<(String, Option<Fenster>)> = Vec::new();
         if ct {
-            fenster.extend(CT_FENSTER.iter().map(|(_, name, mitte, breite)| (format!("{name}  {} / {}", zahl(*mitte), zahl(*breite)), Some(Fenster { mitte: *mitte, breite: *breite }))));
+            fenster.extend(belegung::mit(|b| b.ct.clone()).into_iter().map(|c| (format!("{}  {} / {}", c.name, zahl(c.fenster.mitte), zahl(c.fenster.breite)), Some(c.fenster))));
         } else if suv(&v).is_some() {
-            fenster.extend(SUV_BIS.iter().map(|bis| (format!("SUV 0 bis {}", zahl(*bis)), Some(Fenster::bis(*bis)))));
+            fenster.extend(belegung::mit(|b| b.pet.clone()).into_iter().map(|f| (format!("SUV {} bis {}", zahl(f.unten()), zahl(f.oben())), Some(f))));
         }
         fenster.push(("Vorgabe".into(), None));
         let grenzen = Grenzen::neu(ist);
@@ -1268,6 +1284,7 @@ impl Innen {
                 // Ein Bild von einer Zeile Höhe will sonst beliebig breit werden
                 b.append(&adw::Clamp::builder().maximum_size(140).tightening_threshold(140).width_request(140).child(&bild).build());
                 b.append(&gtk::Label::builder().label(name).xalign(0.0).hexpand(true).build());
+                b.set_tooltip_text(farbe.hinweis());
                 rechts.append(&knopf(b.upcast_ref(), farbe == x.farbe.get(), Box::new(move |i| i.stelle_farbe(k.feld, k.ueberlagert, farbe))));
             }
             let l = gtk::Label::builder().label("Umkehren").xalign(0.0).build();
@@ -1320,10 +1337,10 @@ impl Felder {
             plan: *p,
             blick: Cell::new(blick(*s).0),
             mittig: Cell::new(blick(*s).1),
-            grund: Inhalt::neu(*s, false),
+            grund: Inhalt::neu(&serien, *s, false),
             winkel: Cell::default(),
             gezeigt: Cell::default(),
-            auflage: (p.rolle == Rolle::Fusion).then(|| auflage(&serien, *s, belegung)).flatten().map(|a| Inhalt::neu(a, true)),
+            auflage: (p.rolle == Rolle::Fusion).then(|| auflage(&serien, *s, belegung)).flatten().map(|a| Inhalt::neu(&serien, a, true)),
         });
         let felder: Vec<_> = felder.collect();
         i.setze_gross(None);
@@ -1380,7 +1397,7 @@ impl Felder {
             if x.serie.get() == serie {
                 return;
             }
-            x.wechsle(serie);
+            x.wechsle(&i.serien.borrow(), serie);
             auflage
         };
         i.belegung.set(i.belegung.get() + 1);
@@ -1639,6 +1656,13 @@ impl Felder {
     }
 
     /// Blättert von einem Feld aus, wie mit dem Mausrad über ihm
+    /// Das Feld unter dem Zeiger allein zeigen oder wieder alle
+    pub fn wechsle_gross(&self) {
+        if !self.ist_leer() {
+            self.imp().wechsle_gross(self.imp().ziel());
+        }
+    }
+
     pub fn blaettere(&self, feld: usize, um: f64) {
         self.imp().blaettere(feld, um);
     }
@@ -1678,16 +1702,20 @@ impl Felder {
     }
 
     fn baue_bedienung(&self) {
-        let tasten = gtk::ShortcutController::new();
-        for (t, um) in [("Down|Right|KP_Down", 1.0), ("Up|Left|KP_Up", -1.0), ("Page_Down|space|KP_Page_Down", 10.0), ("Page_Up|BackSpace|KP_Page_Up", -10.0)] {
-            let tun = gtk::CallbackAction::new(move |w, _| {
-                if let Some(a) = w.downcast_ref::<Felder>() {
-                    a.imp().blaettere(a.imp().ziel(), um);
+        let tasten = gtk::EventControllerKey::new();
+        let a = self.downgrade();
+        tasten.connect_key_pressed(move |t, _, _, _| {
+            let um = t.current_event().and_then(|e| e.downcast::<gdk::KeyEvent>().ok()).and_then(|e| belegung::blatt(&e));
+            match a.upgrade().zip(um) {
+                Some((a, um)) => {
+                    a.imp().blaettere(a.imp().ziel(), um as f64);
+                    glib::Propagation::Stop
                 }
-                glib::Propagation::Stop
-            });
-            tasten.add_shortcut(gtk::Shortcut::new(Some(gtk::ShortcutTrigger::parse_string(t).expect("feste Tasten")), Some(tun)));
-        }
+                None => glib::Propagation::Proceed,
+            }
+        });
+        self.add_controller(tasten);
+        let tasten = gtk::ShortcutController::new();
         let esc = gtk::CallbackAction::new(|w, _| match w.downcast_ref::<Felder>() {
             Some(a) if a.imp().gross.get().is_some() => {
                 a.imp().setze_gross(None);
@@ -1751,13 +1779,17 @@ impl Felder {
             let dy = if r.unit() == gdk::ScrollUnit::Surface { dy / 25.0 } else { dy };
             let feld = i.ziel();
             i.aktiv.set(feld);
-            if r.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
-                i.zoome(feld, 1.15f64.powf(-dy), i.maus.get().unwrap_or_default());
-            } else {
-                let summe = i.rad.get() + dy;
-                i.rad.set(summe - summe.trunc());
-                if summe.trunc() != 0.0 {
-                    i.blaettere(feld, summe.trunc());
+            match belegung::radzug(r.current_event_state()) {
+                Rad::Zoomen => i.zoome(feld, 1.15f64.powf(-dy), i.maus.get().unwrap_or_default()),
+                Rad::Breite => i.fenstere(feld, -dy * RADWEG, 0.0, false),
+                Rad::Mitte => i.fenstere(feld, 0.0, dy * RADWEG, false),
+                Rad::Nichts => {}
+                art => {
+                    let summe = i.rad.get() + dy;
+                    i.rad.set(summe - summe.trunc());
+                    if summe.trunc() != 0.0 {
+                        i.blaettere(feld, summe.trunc() * if art == Rad::Zehner { 10.0 } else { 1.0 });
+                    }
                 }
             }
             glib::Propagation::Stop
@@ -1783,7 +1815,7 @@ impl Felder {
         });
         self.add_controller(maus);
 
-        for taste in [gdk::BUTTON_PRIMARY, gdk::BUTTON_MIDDLE, gdk::BUTTON_SECONDARY] {
+        for (_, _, taste) in belegung::MAUSTASTEN {
             let z = gtk::GestureDrag::new();
             z.set_button(taste);
             let stand = std::rc::Rc::new(Cell::new((0usize, Ziehen::Nichts, (0.0, 0.0), true)));
@@ -1802,21 +1834,24 @@ impl Felder {
                 tr.set(i.treffer(f, (x, y)));
                 i.rad.set(0.0);
                 fl.set(i.flecken.borrow().iter().find(|k| k.trifft((x, y))).copied());
-                let strg = g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK);
                 let mip = i.felder.borrow()[f].ist_mip();
-                let umschalt = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
-                let was = match (taste, i.quelle.upgrade().map(|q| q.werkzeug())) {
-                    (gdk::BUTTON_SECONDARY, _) => Ziehen::Zoomen,
-                    (gdk::BUTTON_MIDDLE, _) if strg => Ziehen::Verschieben,
-                    (gdk::BUTTON_MIDDLE, _) if mip => Ziehen::Drehen,
-                    (gdk::BUTTON_MIDDLE, _) => Ziehen::Blaettern,
-                    (gdk::BUTTON_PRIMARY, _) if mip && umschalt => Ziehen::Drehen,
-                    (gdk::BUTTON_PRIMARY, Some(w)) if mip && (w == Werkzeug::Blaettern || strg && matches!(w, Werkzeug::Fenstern | Werkzeug::Verschieben)) => Ziehen::Drehen,
-                    (gdk::BUTTON_PRIMARY, Some(Werkzeug::Blaettern)) => Ziehen::Blaettern,
-                    (gdk::BUTTON_PRIMARY, Some(Werkzeug::Fenstern | Werkzeug::Verschieben)) if strg => Ziehen::Blaettern,
-                    (_, Some(Werkzeug::Verschieben)) => Ziehen::Verschieben,
-                    (_, Some(Werkzeug::Fenstern)) => Ziehen::Fenstern,
-                    _ => Ziehen::Nichts,
+                let zug = match belegung::zug(taste, g.current_event_state()) {
+                    Zug::Werkzeug => match i.quelle.upgrade().map(|q| q.werkzeug()) {
+                        Some(Werkzeug::Blaettern) => Zug::Blaettern,
+                        Some(Werkzeug::Fenstern) => Zug::Fenstern,
+                        Some(Werkzeug::Verschieben) => Zug::Verschieben,
+                        _ => Zug::Nichts,
+                    },
+                    z => z,
+                };
+                let was = match zug {
+                    Zug::Blaettern | Zug::Grundbild if mip => Ziehen::Drehen,
+                    Zug::Blaettern => Ziehen::Blaettern,
+                    Zug::Fenstern => Ziehen::Fenstern(false),
+                    Zug::Grundbild => Ziehen::Fenstern(true),
+                    Zug::Verschieben => Ziehen::Verschieben,
+                    Zug::Zoomen => Ziehen::Zoomen,
+                    Zug::Werkzeug | Zug::Messen | Zug::Kugel | Zug::Nichts => Ziehen::Nichts,
                 };
                 st.set((f, was, (0.0, 0.0), false));
             });
@@ -1843,14 +1878,16 @@ impl Felder {
                     // Nach rechts ziehen dreht die Vorderseite nach rechts
                     Ziehen::Drehen => i.drehe(f, -dx * 0.5),
                     Ziehen::Blaettern => i.ziehe_schichten(f, dy),
-                    // Bei der Fusion das PET, mit Umschalt das CT
-                    Ziehen::Fenstern => i.fenstere(f, dx, dy, g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK)),
+                    Ziehen::Fenstern(grund) => i.fenstere(f, dx, dy, grund),
                 }
             });
             let a = self.downgrade();
             z.connect_drag_end(move |_, _, _| {
                 let Some(a) = a.upgrade() else { return };
                 let (f, _, _, weit) = stand.get();
+                if !weit && belegung::klick(&a, taste, |um| a.imp().blaettere(f, um as f64)) {
+                    return;
+                }
                 let doppelt = taste == gdk::BUTTON_PRIMARY && a.imp().doppelt.take();
                 let gilt = taste == gdk::BUTTON_PRIMARY && !weit && belegung.get() == a.imp().belegung.get() && !doppelt;
                 if let Some(k) = auf.take().filter(|_| gilt) {

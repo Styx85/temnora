@@ -1,7 +1,8 @@
 //! Hauptfenster: Serienliste links, Bildfläche rechts.
 use crate::anordnung::{self, Anordnung};
 use crate::ansicht::{Ansicht, Werkzeug};
-use crate::bild::{CT_FENSTER, Fenster};
+use crate::belegung::{self, mit_taste};
+use crate::bild::Fenster;
 use crate::farbe::Farbe;
 use crate::grenzen::Grenzen;
 use crate::felder::{Felder, Start};
@@ -23,13 +24,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const APP_ID: &str = "io.github.Styx85.Tomela";
 
-/// Übliche PET-Fenster: von 0 bis zu diesem SUV
-const PET_VORGABEN: [f64; 5] = [5.0, 7.0, 10.0, 15.0, 20.0];
-/// F5 bis F8: Kennung in `CT_FENSTER` und obere SUV-Grenze
-const SCHNELL: [(&str, f64); 4] = [("weichteil", 3.0), ("lunge", 5.0), ("knochen", 10.0), ("leber", 15.0)];
-
 /// Was in der Messkugel zählt
-const ABGRENZUNGEN: [(&str, &str, Abgrenzung); 7] = [
+pub(crate) const ABGRENZUNGEN: [(&str, &str, Abgrenzung); 7] = [
     ("alles", "Alles in der Kugel", Abgrenzung::Alles),
     ("40", "Ab 40 % vom Maximum", Abgrenzung::Anteil(0.40)),
     ("41", "Ab 41 % vom Maximum", Abgrenzung::Anteil(0.41)),
@@ -40,8 +36,47 @@ const ABGRENZUNGEN: [(&str, &str, Abgrenzung); 7] = [
 ];
 
 /// Schichtdicken der MPR in mm; 0 ist ein dünner Schnitt
-const DICKEN: [u32; 7] = [0, 3, 5, 10, 20, 40, 80];
-const ARTEN: [(&str, &str, Art); 3] = [("mittel", "Mittelwert", Art::Mittel), ("mip", "Maximum (MIP)", Art::Max), ("minip", "Minimum (MinIP)", Art::Min)];
+pub(crate) const DICKEN: [u32; 7] = [0, 3, 5, 10, 20, 40, 80];
+pub(crate) const ARTEN: [(&str, &str, Art); 3] = [("mittel", "Mittelwert", Art::Mittel), ("mip", "Maximum (MIP)", Art::Max), ("minip", "Minimum (MinIP)", Art::Min)];
+
+/// Ziel der Aktion „fenster-pet“
+fn petziel(f: &Fenster) -> String {
+    format!("{} {}", f.unten(), f.oben())
+}
+
+fn fuelle_fenstermenue(m: &gio::Menu) {
+    m.remove_all();
+    let datei = gio::Menu::new();
+    datei.append(Some("Vorgabe der Datei"), Some("win.fenster-datei"));
+    datei.append(Some("Grenzen von Hand …"), Some("win.fenster-grenzen"));
+    m.append_section(None, &datei);
+    let (ct, pet) = (gio::Menu::new(), gio::Menu::new());
+    belegung::mit(|b| {
+        let befehle = b.befehle();
+        // Tasten der Plätze, auf denen dieses Fenster liegt
+        let tasten = |liegt: &dyn Fn(&belegung::Platz) -> bool| {
+            let t: Vec<String> = belegung::PLAETZE
+                .iter()
+                .filter(|(id, _)| b.plaetze.get(*id).is_some_and(liegt))
+                .filter_map(|(id, _)| b.tasten(befehle.iter().find(|x| x.id == *id)?).first().map(|t| belegung::beschriftung(t)))
+                .collect();
+            if t.is_empty() { String::new() } else { format!(" ({})", t.join(", ")) }
+        };
+        for f in &b.ct {
+            ct.append(Some(&format!("{}{}", f.name, tasten(&|p| p.ct.as_ref() == Some(&f.id)))), Some(&format!("win.fenster-ct::{}", f.id)));
+        }
+        for f in &b.pet {
+            let punkt = gio::MenuItem::new(Some(&format!("SUV {} bis {}{}", crate::ansicht::zahl(f.unten()), crate::ansicht::zahl(f.oben()), tasten(&|p| p.pet.as_ref() == Some(f)))), None);
+            punkt.set_action_and_target_value(Some("win.fenster-pet"), Some(&petziel(f).to_variant()));
+            pet.append_item(&punkt);
+        }
+    });
+    m.append_section(Some("CT"), &ct);
+    m.append_section(Some("PET"), &pet);
+    let mehr = gio::Menu::new();
+    mehr.append(Some("Fenster und Tasten einstellen …"), Some("win.einstellungen"));
+    m.append_section(None, &mehr);
+}
 
 enum Meldung {
     Stand(usize, usize),
@@ -137,7 +172,7 @@ impl Teile {
             ("pet-aufnahme", felder || s.is_some_and(|s| s.modalitaet == "PT")),
             ("kopplung", felder),
             ("kopplung-erzwingen", felder),
-            ("farbtabelle", felder),
+            ("farbtabelle", felder || s.is_some_and(|s| crate::bild::nuklear(&s.modalitaet))),
             ("deckkraft", felder),
             ("deckkraft-mehr", felder),
             ("deckkraft-weniger", felder),
@@ -272,30 +307,27 @@ impl Hauptfenster {
         let kopf = adw::HeaderBar::builder().title_widget(&titel).build();
         let leiste = gtk::ToggleButton::builder()
             .icon_name("tomela-leiste-symbolic")
-            .tooltip_text("Serienliste (F9)")
             .active(true)
             .build();
+        let mut tipps: Vec<(gtk::Widget, &str, String)> = vec![(leiste.clone().upcast(), "Serienliste", "leiste".into())];
         kopf.pack_start(&leiste);
         let gruppe = gtk::Box::builder().css_classes(["linked"]).build();
         for (name, tipp, bild) in [
-            ("fenstern", "Fenster einstellen (W)", "tomela-fenstern-symbolic"),
-            ("blaettern", "Blättern (S): Taste halten und senkrecht ziehen; mit Strg geht das auch beim Fenstern", "tomela-blaettern-symbolic"),
-            ("verschieben", "Verschieben (V)", "tomela-verschieben-symbolic"),
-            ("messen", "Strecke messen (M)", "tomela-messen-symbolic"),
-            ("kugel", "Messkugel (K): von der Mitte nach außen ziehen", "tomela-kugel-symbolic"),
+            ("fenstern", "Fenster einstellen", "tomela-fenstern-symbolic"),
+            ("blaettern", "Blättern: Taste halten und senkrecht ziehen", "tomela-blaettern-symbolic"),
+            ("verschieben", "Verschieben", "tomela-verschieben-symbolic"),
+            ("messen", "Strecke messen", "tomela-messen-symbolic"),
+            ("kugel", "Messkugel: von der Mitte nach außen ziehen", "tomela-kugel-symbolic"),
         ] {
-            let k = gtk::ToggleButton::builder().icon_name(bild).tooltip_text(tipp).build();
+            let k = gtk::ToggleButton::builder().icon_name(bild).build();
+            tipps.push((k.clone().upcast(), tipp, format!("werkzeug::{name}")));
             k.set_detailed_action_name(&format!("win.werkzeug::{name}"));
             gruppe.append(&k);
         }
         kopf.pack_start(&gruppe);
-        kopf.pack_start(
-            &gtk::ToggleButton::builder()
-                .icon_name("tomela-mpr-symbolic")
-                .tooltip_text("Drei Ebenen, MPR (R)")
-                .action_name("win.mpr")
-                .build(),
-        );
+        let drei = gtk::ToggleButton::builder().icon_name("tomela-mpr-symbolic").action_name("win.mpr").build();
+        kopf.pack_start(&drei);
+        tipps.push((drei.upcast(), "Drei Ebenen, MPR", "mpr".into()));
 
         let menue = gio::Menu::new();
         let dat = gio::Menu::new();
@@ -309,9 +341,9 @@ impl Hauptfenster {
         ans.append(Some("Messungen im Bild löschen"), Some("win.messungen-loeschen"));
         ans.append(Some("Angaben zur PET-Serie …"), Some("win.pet-angaben"));
         ans.append(Some("Aufnahme der PET-Serie …"), Some("win.pet-aufnahme"));
-        ans.append(Some("Vollbild (F11)"), Some("win.vollbild"));
+        ans.append(Some("Vollbild"), Some("win.vollbild"));
         ans.append(Some("Beschriftung"), Some("win.beschriftung"));
-        ans.append(Some("Weich vergrößern (N)"), Some("win.weich"));
+        ans.append(Some("Weich vergrößern"), Some("win.weich"));
         ans.append(Some("Patientendaten im Bild"), Some("win.patient"));
         menue.append_section(None, &ans);
         let anordnungen = gio::Menu::new();
@@ -333,10 +365,10 @@ impl Hauptfenster {
             deckkraft.append(Some(&format!("{d} %")), Some(&format!("win.deckkraft::{d}")));
         }
         let farbig = gio::Menu::new();
-        farbig.append_submenu(Some("Farbtabelle des Feldes"), &farben);
-        farbig.append_submenu(Some("Deckkraft der Überlagerung (+ und -)"), &deckkraft);
+        farbig.append_submenu(Some("Deckkraft der Überlagerung"), &deckkraft);
         farbig.append(Some("MIP drehen"), Some("win.mip-film"));
         anordnungen.append_section(None, &farbig);
+        menue.append_submenu(Some("Farbtabelle (PET, Szintigrafie)"), &farben);
         menue.append_submenu(Some("Mehrere Felder"), &anordnungen);
         let kug = gio::Menu::new();
         for (id, name, _) in ABGRENZUNGEN {
@@ -357,6 +389,7 @@ impl Hauptfenster {
         menue.append_submenu(Some("Schichtdicke (MPR)"), &dick);
         menue.append(Some("Ebenen gerade stellen (MPR)"), Some("win.mpr-gerade"));
         let hilfe = gio::Menu::new();
+        hilfe.append(Some("Einstellungen …"), Some("win.einstellungen"));
         hilfe.append(Some("Info zu Tomela"), Some("win.info"));
         menue.append_section(None, &hilfe);
         kopf.pack_end(
@@ -368,27 +401,7 @@ impl Hauptfenster {
                 .build(),
         );
         let f_menue = gio::Menu::new();
-        let f_datei = gio::Menu::new();
-        f_datei.append(Some("Vorgabe der Datei (0)"), Some("win.fenster-datei"));
-        f_datei.append(Some("Grenzen von Hand … (H)"), Some("win.fenster-grenzen"));
-        f_menue.append_section(None, &f_datei);
-        let f_ct = gio::Menu::new();
-        for (i, (id, name, ..)) in CT_FENSTER.iter().enumerate() {
-            let f = SCHNELL.iter().position(|s| s.0 == *id).map(|n| format!(", F{}", n + 5)).unwrap_or_default();
-            f_ct.append(Some(&format!("{name} ({}{f})", i + 1)), Some(&format!("win.fenster-ct::{id}")));
-        }
-        f_menue.append_section(Some("CT"), &f_ct);
-        let f_pet = gio::Menu::new();
-        let mut alle: Vec<f64> = PET_VORGABEN.into_iter().chain(SCHNELL.map(|s| s.1)).collect();
-        alle.sort_by(f64::total_cmp);
-        alle.dedup();
-        for bis in alle {
-            let ziffer = PET_VORGABEN.iter().position(|b| *b == bis).map(|n| format!("{}", n + 1));
-            let f = SCHNELL.iter().position(|s| s.1 == bis).map(|n| format!("F{}", n + 5));
-            let tasten = ziffer.into_iter().chain(f).collect::<Vec<_>>().join(", ");
-            f_pet.append(Some(&format!("SUV 0 bis {bis} ({tasten})")), Some(&format!("win.fenster-pet::{bis}")));
-        }
-        f_menue.append_section(Some("PET"), &f_pet);
+        fuelle_fenstermenue(&f_menue);
         kopf.pack_end(
             &gtk::MenuButton::builder().label("Fenster").tooltip_text("Fenster-Vorgaben").menu_model(&f_menue).build(),
         );
@@ -402,20 +415,11 @@ impl Hauptfenster {
             .content(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&liste).build())
             .build();
         let seitenkopf = adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Serien", "")).build();
-        seitenkopf.pack_start(
-            &gtk::Button::builder()
-                .icon_name("tomela-oeffnen-symbolic")
-                .tooltip_text("Ordner öffnen (Strg+O)")
-                .action_name("win.oeffnen")
-                .build(),
-        );
-        seitenkopf.pack_start(
-            &gtk::Button::builder()
-                .icon_name("tomela-pacs-symbolic")
-                .tooltip_text("Aus PACS öffnen (Strg+P)")
-                .action_name("win.pacs")
-                .build(),
-        );
+        for (bild, tipp, id) in [("tomela-oeffnen-symbolic", "Ordner öffnen", "oeffnen"), ("tomela-pacs-symbolic", "Aus PACS öffnen", "pacs")] {
+            let k = gtk::Button::builder().icon_name(bild).action_name(format!("win.{id}")).build();
+            seitenkopf.pack_start(&k);
+            tipps.push((k.upcast(), tipp, id.into()));
+        }
         seite.add_top_bar(&seitenkopf);
         let teilung = adw::OverlaySplitView::builder()
             .sidebar(&seite)
@@ -424,7 +428,6 @@ impl Hauptfenster {
             .max_sidebar_width(320.0)
             .build();
         leiste.bind_property("active", &teilung, "show-sidebar").bidirectional().sync_create().build();
-        app.set_accels_for_action("win.leiste", &["F9"]);
 
         let hinweise = adw::ToastOverlay::new();
         hinweise.set_child(Some(&teilung));
@@ -491,7 +494,23 @@ impl Hauptfenster {
             }
         });
         h.0.fenster.add_action(&gio::PropertyAction::new("leiste", &teilung, "show-sidebar"));
-        h.verbinde(app);
+        h.verbinde();
+        // Tasten, Hinweise und Menü folgen den Einstellungen
+        let tipps: Vec<_> = tipps.into_iter().map(|(w, text, id)| (w.downgrade(), text, id)).collect();
+        let (app, t) = (app.downgrade(), Rc::downgrade(&h.0));
+        let folge = move || {
+            let (Some(app), Some(_)) = (app.upgrade(), t.upgrade()) else { return false };
+            belegung::wende_an(&app);
+            for (w, text, id) in &tipps {
+                if let Some(w) = w.upgrade() {
+                    w.set_tooltip_text(Some(&mit_taste(text, id)));
+                }
+            }
+            fuelle_fenstermenue(&f_menue);
+            true
+        };
+        folge();
+        belegung::bei_aenderung(folge);
         h
     }
 
@@ -579,7 +598,7 @@ impl Hauptfenster {
         d.present(Some(&self.0.fenster));
     }
 
-    fn aktion(&self, app: &adw::Application, name: &str, tasten: &[&str], f: impl Fn(&Self) + 'static) {
+    fn aktion(&self, name: &str, f: impl Fn(&Self) + 'static) {
         let a = gio::SimpleAction::new(name, None);
         let s = Rc::downgrade(&self.0);
         a.connect_activate(move |_, _| {
@@ -588,10 +607,9 @@ impl Hauptfenster {
             }
         });
         self.0.fenster.add_action(&a);
-        app.set_accels_for_action(&format!("win.{name}"), tasten);
     }
 
-    fn schalter(&self, app: &adw::Application, name: &str, tasten: &[&str], f: impl Fn(&Ansicht, bool) + 'static) {
+    fn schalter(&self, name: &str, f: impl Fn(&Ansicht, bool) + 'static) {
         let a = gio::SimpleAction::new_stateful(name, None, &true.to_variant());
         let s = self.0.ansicht.downgrade();
         a.connect_activate(move |a, _| {
@@ -602,14 +620,13 @@ impl Hauptfenster {
             }
         });
         self.0.fenster.add_action(&a);
-        app.set_accels_for_action(&format!("win.{name}"), tasten);
     }
 
-    fn verbinde(&self, app: &adw::Application) {
-        self.aktion(app, "oeffnen", &["<Control>o"], |h| h.waehle(true));
-        self.aktion(app, "dateien", &["<Control><Shift>o"], |h| h.waehle(false));
-        self.aktion(app, "pacs", &["<Control>p"], |h| h.pacs().zeige(&h.0.fenster));
-        self.aktion(app, "pet-angaben", &["<Control>e"], |h| {
+    fn verbinde(&self) {
+        self.aktion("oeffnen", |h| h.waehle(true));
+        self.aktion("dateien", |h| h.waehle(false));
+        self.aktion("pacs", |h| h.pacs().zeige(&h.0.fenster));
+        self.aktion("pet-angaben", |h| {
             // Bei mehreren Feldern gilt es für die Serie im aktiven
             if let Some(((_, ort), serie)) = h.0.felder.aktiv().zip(h.0.felder.aktive_auflage()) {
                 if h.0.serien.borrow().get(serie).is_none_or(|s| s.dateiwerte().is_none()) {
@@ -619,7 +636,7 @@ impl Hauptfenster {
             }
             drop(crate::angaben::zeige(h));
         });
-        self.aktion(app, "pet-aufnahme", &["<Control><Shift>e"], |h| {
+        self.aktion("pet-aufnahme", |h| {
             let nr = h.0.felder.aktive_auflage().or(h.0.ansicht.serie());
             let serie = nr.and_then(|i| h.0.serien.borrow().get(i).cloned()).filter(|s| s.modalitaet == "PT");
             match nr.zip(serie) {
@@ -627,17 +644,17 @@ impl Hauptfenster {
                 None => h.0.hinweis("Das aktive Feld zeigt keine PET-Serie"),
             }
         });
-        self.aktion(app, "einpassen", &["f"], |h| {
+        self.aktion("einpassen", |h| {
             h.0.ansicht.einpassen();
             h.0.mpr.einpassen();
             h.0.felder.einpassen();
         });
-        self.aktion(app, "mpr-gerade", &["<Shift>r"], |h| h.0.mpr.stelle_gerade());
-        self.aktion(app, "umkehren", &["i"], |h| match h.0.felder.ist_leer() {
+        self.aktion("mpr-gerade", |h| h.0.mpr.stelle_gerade());
+        self.aktion("umkehren", |h| match h.0.felder.ist_leer() {
             true => h.0.ansicht.umkehren(),
             false => h.0.felder.umkehren(),
         });
-        self.aktion(app, "messungen-loeschen", &["Delete"], |h| {
+        self.aktion("messungen-loeschen", |h| {
             // In MPR und Feldern sind die Messungen nicht zu sehen; nichts Verdecktes löschen
             if h.0.stapel.visible_child_name().as_deref() != Some("bild") {
                 h.0.hinweise.add_toast(adw::Toast::new("Messungen lassen sich nur in der Einzelansicht löschen"));
@@ -645,20 +662,30 @@ impl Hauptfenster {
                 h.0.ansicht.loesche_messungen();
             }
         });
-        self.aktion(app, "fenster-datei", &["0"], |h| match h.0.felder.ist_leer() {
+        self.aktion("fenster-datei", |h| match h.0.felder.ist_leer() {
             true => h.0.ansicht.setze_fenster(None),
             false => h.0.felder.fenster_vorgabe(),
         });
-        self.aktion(app, "fenster-grenzen", &["h"], |h| match h.0.felder.ist_leer() {
+        self.aktion("fenster-grenzen", |h| match h.0.felder.ist_leer() {
             true => h.frage_grenzen(),
             false => h.0.felder.zeige_auswahl(),
         });
-        self.aktion(app, "info", &[], |h| h.info());
-        self.aktion(app, "vollbild", &["F11"], |h| h.0.fenster.set_fullscreened(!h.0.fenster.is_fullscreen()));
-        self.aktion(app, "schliessen", &["<Control>w"], |h| h.0.fenster.close());
-        self.schalter(app, "beschriftung", &["t"], |a, an| a.setze_beschriftung(an));
-        self.schalter(app, "weich", &["n"], |a, an| a.setze_weich(an));
-        self.schalter(app, "patient", &["p"], |a, an| a.setze_patient(an));
+        self.aktion("feld-allein", |h| match h.0.felder.ist_leer() {
+            true => h.0.ansicht.einpassen(),
+            false => h.0.felder.wechsle_gross(),
+        });
+        self.aktion("einstellungen", |h| {
+            // Eine gehaltene Taste wiederholt sich; nie zwei Dialoge übereinander
+            if h.0.fenster.visible_dialog().is_none() {
+                crate::einstellungen::zeige(&h.0.fenster);
+            }
+        });
+        self.aktion("info", |h| h.info());
+        self.aktion("vollbild", |h| h.0.fenster.set_fullscreened(!h.0.fenster.is_fullscreen()));
+        self.aktion("schliessen", |h| h.0.fenster.close());
+        self.schalter("beschriftung", |a, an| a.setze_beschriftung(an));
+        self.schalter("weich", |a, an| a.setze_weich(an));
+        self.schalter("patient", |a, an| a.setze_patient(an));
 
         let w = gio::SimpleAction::new_stateful("werkzeug", Some(glib::VariantTy::STRING), &"fenstern".to_variant());
         let s = self.0.ansicht.downgrade();
@@ -677,9 +704,6 @@ impl Hauptfenster {
             });
         });
         self.0.fenster.add_action(&w);
-        for (n, t) in [("fenstern", "w"), ("verschieben", "v"), ("blaettern", "s"), ("messen", "m"), ("kugel", "k")] {
-            app.set_accels_for_action(&format!("win.werkzeug::{n}"), &[t]);
-        }
 
         let m = gio::SimpleAction::new_stateful("mpr", None, &false.to_variant());
         let t = Rc::downgrade(&self.0);
@@ -691,7 +715,6 @@ impl Hauptfenster {
             t.zeige_flaeche();
         });
         self.0.fenster.add_action(&m);
-        app.set_accels_for_action("win.mpr", &["r"]);
 
         let an = gio::SimpleAction::new_stateful("anordnung", Some(glib::VariantTy::STRING), &"".to_variant());
         let t = Rc::downgrade(&self.0);
@@ -701,9 +724,6 @@ impl Hauptfenster {
             }
         });
         self.0.fenster.add_action(&an);
-        for a in anordnung::vorgaben() {
-            app.set_accels_for_action(&format!("win.anordnung::{}", a.id), &[a.taste]);
-        }
         let wahl = gio::SimpleAction::new("feld-serie", Some(glib::VariantTy::STRING));
         let t = Rc::downgrade(&self.0);
         wahl.connect_activate(move |_, p| {
@@ -731,12 +751,16 @@ impl Hauptfenster {
         });
         self.0.fenster.add_action(&koppeln);
         self.0.fenster.add_action(&zwang);
-        app.set_accels_for_action("win.kopplung", &["g"]);
 
         let farbe = gio::SimpleAction::new("farbtabelle", Some(glib::VariantTy::STRING));
-        let fe = self.0.felder.downgrade();
+        let (fe, an) = (self.0.felder.downgrade(), self.0.ansicht.downgrade());
+        let mp = self.0.mpr.downgrade();
         farbe.connect_activate(move |_, p| {
-            if let (Some(f), Some(x)) = (fe.upgrade(), p.and_then(|p| Farbe::aus(p.str()?))) {
+            let (Some(f), Some(an), Some(x)) = (fe.upgrade(), an.upgrade(), p.and_then(|p| Farbe::aus(p.str()?))) else { return };
+            if f.ist_leer() {
+                an.setze_farbe(x);
+                mp.upgrade().into_iter().for_each(|m| m.farbe_geaendert());
+            } else {
                 f.setze_farbe(x);
             }
         });
@@ -749,13 +773,13 @@ impl Hauptfenster {
             }
         });
         self.0.fenster.add_action(&deckt);
-        self.aktion(app, "mip-film", &["x"], |h| {
+        self.aktion("mip-film", |h| {
             if !h.0.felder.film() && !h.0.felder.ist_leer() {
-                h.0.hinweis("Der Film braucht ein Feld mit MIP (A)");
+                h.0.hinweis(&mit_taste("Der Film braucht ein Feld mit MIP", "anordnung::alles"));
             }
         });
-        for (name, tasten, um) in [("deckkraft-mehr", ["plus", "KP_Add"], 0.1), ("deckkraft-weniger", ["minus", "KP_Subtract"], -0.1)] {
-            self.aktion(app, name, &tasten, move |h| h.0.felder.setze_deckkraft(((h.0.felder.deckkraft() + um) * 10.0).round() / 10.0));
+        for (name, um) in [("deckkraft-mehr", 0.1), ("deckkraft-weniger", -0.1)] {
+            self.aktion(name, move |h| h.0.felder.setze_deckkraft(((h.0.felder.deckkraft() + um) * 10.0).round() / 10.0));
         }
         let dicke = gio::SimpleAction::new_stateful("mpr-dicke", Some(glib::VariantTy::STRING), &"0".to_variant());
         let s = self.0.mpr.downgrade();
@@ -783,8 +807,7 @@ impl Hauptfenster {
         let fe = self.0.felder.downgrade();
         ct.connect_activate(move |_, p| {
             let (Some(p), Some(s)) = (p.and_then(|p| p.str()), s.upgrade()) else { return };
-            if let Some((.., mitte, breite)) = CT_FENSTER.iter().find(|v| v.0 == p) {
-                let f = Fenster { mitte: *mitte, breite: *breite };
+            if let Some(f) = belegung::mit(|b| b.ct.iter().find(|v| v.id == p).map(|v| v.fenster)) {
                 match fe.upgrade().filter(|f| !f.ist_leer()) {
                     Some(x) => x.setze_fenster("CT", f),
                     None => s.setze_fenster(Some(f)),
@@ -797,8 +820,7 @@ impl Hauptfenster {
         let s = self.0.ansicht.downgrade();
         let fe = self.0.felder.downgrade();
         pet.connect_activate(move |_, p| {
-            let Some(bis) = p.and_then(|p| p.str()?.parse::<f64>().ok()).filter(|b| *b > 0.0) else { return };
-            let f = Fenster::bis(bis);
+            let Some(f) = p.and_then(|p| p.str()).and_then(|p| p.split_once(' ')).and_then(|(a, b)| belegung::gueltig(a.parse().ok()?, b.parse().ok()?)) else { return };
             match fe.upgrade().filter(|f| !f.ist_leer()) {
                 Some(x) => x.setze_fenster("PT", f),
                 // Ohne SUV wären es Bq/ml
@@ -807,19 +829,18 @@ impl Hauptfenster {
         });
         self.0.fenster.add_action(&pet);
         // Die Ziffern gelten für das, was gerade zu sehen ist
-        let ziffern = CT_FENSTER.iter().enumerate().map(|(i, v)| (format!("vorgabe-{}", i + 1), (i + 1).to_string(), v.0, PET_VORGABEN.get(i).copied()));
-        let schnell = SCHNELL.iter().enumerate().map(|(i, s)| (format!("schnell-{}", i + 1), format!("F{}", i + 5), s.0, Some(s.1)));
-        for (name, taste, id, bis) in ziffern.chain(schnell) {
+        for (platz, _) in belegung::PLAETZE {
             let (ct, pet) = (ct.downgrade(), pet.downgrade());
-            self.aktion(app, &name, &[&taste], move |h| {
+            self.aktion(platz, move |h| {
                 let gilt = |m: &str| h.0.felder.ziffern().is_none_or(|z| z == m);
+                let Some(p) = belegung::mit(|b| b.plaetze.get(platz).cloned()) else { return };
                 if let (Some(ct), Some(pet)) = (ct.upgrade(), pet.upgrade()) {
                     // Eine gesperrte Aktion tut nichts
-                    if gilt("CT") {
+                    if let Some(id) = p.ct.filter(|_| gilt("CT")) {
                         ct.activate(Some(&id.to_variant()));
                     }
-                    if let Some(bis) = bis.filter(|_| gilt("PT")) {
-                        pet.activate(Some(&bis.to_string().to_variant()));
+                    if let Some(f) = p.pet.filter(|_| gilt("PT")) {
+                        pet.activate(Some(&petziel(&f).to_variant()));
                     }
                 }
             });

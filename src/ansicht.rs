@@ -1,4 +1,6 @@
 //! Die Bildfläche: zeigt ein Schnittbild, blättert, fenstert, zoomt und misst.
+use crate::belegung::{self, Rad, Zug};
+use crate::farbe::Farbe;
 use crate::bild::{Bild, Fenster};
 use crate::eigene::Eigene;
 use crate::lader::{Lader, Schluessel};
@@ -25,6 +27,9 @@ pub enum Werkzeug {
     Kugel,
 }
 
+/// Ein Radschritt fenstert wie so viele Bildpunkte Ziehen
+pub(crate) const RADWEG: f64 = 12.0;
+
 /// Bildpunkte je Bild beim Blättern mit gehaltener Taste: Knapp drei Viertel der Höhe reichen für die ganze Serie
 pub(crate) fn ziehweg(bilder: f64, hoehe: f64) -> f64 {
     (hoehe * 0.7 / bilder.max(1.0)).clamp(0.5, 12.0)
@@ -35,7 +40,9 @@ const SPEICHER: usize = 1500 << 20;
 /// Steht an jedem SUV, solange eigene Angaben gelten
 pub const GEAENDERT: &str = "SUV mit geänderten Angaben";
 /// Anfangsfenster für PET in SUV
-pub(crate) const PET_FENSTER: Fenster = Fenster { mitte: 2.5, breite: 5.0 };
+pub(crate) fn pet_fenster() -> Fenster {
+    belegung::mit(|b| b.start.pet)
+}
 
 pub struct Innen {
     lader: OnceCell<Lader>,
@@ -58,6 +65,9 @@ pub struct Innen {
     /// Aus dem Bildinhalt berechnet, falls die Datei keins vorgibt; bei Schichten für die ganze Serie gleich
     berechnet: Cell<Option<Fenster>>,
     umkehren: Cell<bool>,
+    farbe: Cell<Farbe>,
+    /// Umgekehrte Farbtabelle; `umkehren` gilt nur für Grau
+    farbe_umgekehrt: Cell<bool>,
     zoom: Cell<f64>,
     versatz: Cell<Punkt>,
     maus: Cell<Option<Punkt>>,
@@ -102,6 +112,8 @@ impl Default for Innen {
             eigenes: Cell::default(),
             berechnet: Cell::default(),
             umkehren: Cell::default(),
+            farbe: Cell::default(),
+            farbe_umgekehrt: Cell::default(),
             zoom: Cell::new(1.0),
             versatz: Cell::default(),
             maus: Cell::default(),
@@ -172,13 +184,17 @@ impl Default for Ansicht {
 
 /// Ohne Fenster gilt die Vorgabe der Datei
 pub fn textur(b: &Bild, f: Option<Fenster>, umkehren: bool) -> gdk::Texture {
-    textur_fein(b, f, umkehren, 1)
+    textur_fein(b, f, umkehren, 1, (Farbe::Grau, false))
 }
 
 /// `k`: um so viel feiner, nur bei Graustufen
-fn textur_fein(b: &Bild, f: Option<Fenster>, umkehren: bool, k: usize) -> gdk::Texture {
+fn textur_fein(b: &Bild, f: Option<Fenster>, umkehren: bool, k: usize, (farbe, umgekehrt): (Farbe, bool)) -> gdk::Texture {
     let k = if matches!(b.pixel, crate::bild::Pixel::Rgb(_)) { 1 } else { k };
     let (daten, format, je) = match (b.grau(f, umkehren), &b.pixel) {
+        (Some(g), _) if farbe != Farbe::Grau => {
+            let g = crate::farbe::verfeinere_grau(g, [b.breite, b.hoehe], k);
+            (crate::farbe::faerbe_grau(&g, b.dunkelt(umkehren), umgekehrt, farbe), gdk::MemoryFormat::R8g8b8, 3)
+        }
         (Some(g), _) => (crate::farbe::verfeinere_grau(g, [b.breite, b.hoehe], k), gdk::MemoryFormat::G8, 1),
         (None, crate::bild::Pixel::Rgb(v)) => (v.clone(), gdk::MemoryFormat::R8g8b8, 3),
         (None, _) => unreachable!("nur Farbbilder haben keine Graustufen"),
@@ -190,6 +206,16 @@ fn textur_fein(b: &Bild, f: Option<Fenster>, umkehren: bool, k: usize) -> gdk::T
 impl Innen {
     fn lader(&self) -> &Lader {
         self.lader.get().expect("wird in constructed gesetzt")
+    }
+
+    fn dunkelt(&self, b: &Bild) -> bool {
+        if self.farbe.get() == Farbe::Grau { b.dunkelt(self.umkehren.get()) } else { self.farbe_umgekehrt.get() }
+    }
+
+    fn setze_farbe(&self, f: Farbe) {
+        self.farbe.set(f);
+        self.farbe_umgekehrt.set(false);
+        self.textur.replace(None);
     }
 
     fn nuklear(&self) -> bool {
@@ -335,7 +361,7 @@ impl Innen {
             if self.feinheit.replace(k) != k {
                 self.textur.replace(None);
             }
-            let t = self.textur.borrow_mut().get_or_insert_with(|| textur_fein(b, f, self.umkehren.get(), k)).clone();
+            let t = self.textur.borrow_mut().get_or_insert_with(|| textur_fein(b, f, self.umkehren.get(), k, (self.farbe.get(), self.farbe_umgekehrt.get()))).clone();
             let r = graphene::Rect::new(
                 l as f32,
                 ob as f32,
@@ -434,7 +460,7 @@ impl Innen {
         if let Some(f) = self.fenster_anzeige().filter(|_| !matches!(b.pixel, crate::bild::Pixel::Rgb(_))) {
             let o = self.obj();
             let einheit = if self.suv_faktor().is_some() { "SUV" } else { &b.einheit };
-            farbskala(&*o, s, (0.0, 0.0, o.width() as f64, o.height() as f64), 64.0, f, crate::farbe::Farbe::Grau, b.dunkelt(self.umkehren.get()), einheit);
+            farbskala(&*o, s, (0.0, 0.0, o.width() as f64, o.height() as f64), 64.0, f, self.farbe.get(), self.dunkelt(b), einheit);
         }
         if let Some([li, re, ob, un]) = b.raender() {
             self.text(s, &li, 0.0, 0.5, &gelb);
@@ -518,7 +544,7 @@ pub(crate) fn schriftzug(s: &gtk::Snapshot, p: &pango::Layout, x: f32, y: f32, f
 
 /// Farbskala rechts unten in dieser Fläche, `ab` Punkte über ihrem Rand. Liefert, wo sie samt Beschriftung liegt.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn farbskala(o: &impl IsA<gtk::Widget>, s: &gtk::Snapshot, (x, y, w, h): (f64, f64, f64, f64), ab: f64, fe: Fenster, farbe: crate::farbe::Farbe, dunkelt: bool, einheit: &str) -> Option<(f64, f64, f64, f64)> {
+pub(crate) fn farbskala(o: &impl IsA<gtk::Widget>, s: &gtk::Snapshot, (x, y, w, h): (f64, f64, f64, f64), ab: f64, fe: Fenster, farbe: Farbe, dunkelt: bool, einheit: &str) -> Option<(f64, f64, f64, f64)> {
     let (hoehe, breite) = ((h * 0.38).min(300.0).round(), 20.0);
     if hoehe < 60.0 || w < 160.0 {
         return None;
@@ -584,6 +610,7 @@ pub struct Zustand {
     pub zoom: f64,
     pub versatz: Punkt,
     pub umkehren: bool,
+    pub farbe: Farbe,
     /// Länge jeder Messung im sichtbaren Bild
     pub messungen: Vec<(f64, &'static str)>,
     pub fehler: Option<String>,
@@ -608,7 +635,8 @@ impl Ansicht {
             fenster: i.fenster(),
             zoom: i.zoom.get(),
             versatz: i.versatz.get(),
-            umkehren: i.umkehren.get(),
+            umkehren: if i.farbe.get() == Farbe::Grau { i.umkehren.get() } else { i.farbe_umgekehrt.get() },
+            farbe: i.farbe.get(),
             messungen: bild.as_ref().map(|b| m.into_iter().flatten().map(|(a, e)| b.strecke(*a, *e)).collect()).unwrap_or_default(),
             fehler: i.fehler.borrow().clone(),
             warnung: i.warnung.borrow().clone(),
@@ -664,9 +692,11 @@ impl Ansicht {
         // PET mit SUV beginnt einheitlich und wie in der Nuklearmedizin üblich: viel Aktivität dunkel
         let pet = matches!(suv, Some(Ok(_)));
         i.suv.replace(suv);
-        i.eigenes.set(pet.then_some(PET_FENSTER));
+        i.eigenes.set(pet.then(pet_fenster));
         i.berechnet.set(None);
         i.umkehren.set(pet);
+        let art = i.serien.borrow().get(serie).map(|s| s.modalitaet.clone()).unwrap_or_default();
+        i.setze_farbe(belegung::mit(|b| b.start.farbe(&art)));
         i.laufend.set(None);
         // Altes Bild nicht unter der neuen Beschriftung stehen lassen
         i.bild.replace(None);
@@ -738,7 +768,7 @@ impl Ansicht {
         i.suv.replace(suv);
         // Ein Fenster in SUV gilt nicht für Bq/ml und umgekehrt
         if vorher != nachher {
-            i.eigenes.set(nachher.then_some(PET_FENSTER));
+            i.eigenes.set(nachher.then(pet_fenster));
             i.umkehren.set(nachher);
         }
         i.textur.replace(None);
@@ -807,7 +837,7 @@ impl Ansicht {
     /// Erscheinen größere Messwerte dunkler?
     pub fn dunkelt(&self) -> bool {
         let i = self.imp();
-        i.bild.borrow().as_ref().is_some_and(|b| b.dunkelt(i.umkehren.get()))
+        i.bild.borrow().as_ref().is_some_and(|b| i.dunkelt(b))
     }
 
     /// Zusatz zum Fenster in der MPR, die immer linear rechnet: woher es kommt und ob das Einzelbild anders aussieht
@@ -882,9 +912,25 @@ impl Ansicht {
         }
     }
 
+    /// Farbtabelle, nur für PET und Szintigrafie
+    pub fn setze_farbe(&self, f: Farbe) {
+        let i = self.imp();
+        if i.nuklear() {
+            i.setze_farbe(f);
+            self.queue_draw();
+            i.melde();
+        }
+    }
+
+    /// Tabelle und ob sie umgekehrt gilt; für Grau zählt `dunkelt`
+    pub fn farbe(&self) -> Farbe {
+        self.imp().farbe.get()
+    }
+
     pub fn umkehren(&self) {
         let i = self.imp();
-        i.umkehren.set(!i.umkehren.get());
+        let u = if i.farbe.get() == Farbe::Grau { &i.umkehren } else { &i.farbe_umgekehrt };
+        u.set(!u.get());
         i.textur.replace(None);
         self.queue_draw();
         self.imp().melde();
@@ -937,23 +983,18 @@ impl Ansicht {
 
     fn baue_bedienung(&self) {
         // Nur wenn die Bildfläche den Fokus hat, damit Liste und Menüs ihre Tasten behalten
-        let tasten = gtk::ShortcutController::new();
-        for (t, um) in [
-            ("Down|Right|KP_Down", 1),
-            ("Up|Left|KP_Up", -1),
-            ("Page_Down|space|KP_Page_Down", 10),
-            ("Page_Up|BackSpace|KP_Page_Up", -10),
-            ("End|KP_End", i64::MAX),
-            ("Home|KP_Home", i64::MIN),
-        ] {
-            let tun = gtk::CallbackAction::new(move |w, _| {
-                if let Some(a) = w.downcast_ref::<Ansicht>() {
+        let tasten = gtk::EventControllerKey::new();
+        let a = self.downgrade();
+        tasten.connect_key_pressed(move |t, _, _, _| {
+            let um = t.current_event().and_then(|e| e.downcast::<gdk::KeyEvent>().ok()).and_then(|e| belegung::blatt(&e));
+            match a.upgrade().zip(um) {
+                Some((a, um)) => {
                     a.blaettere(um);
+                    glib::Propagation::Stop
                 }
-                glib::Propagation::Stop
-            });
-            tasten.add_shortcut(gtk::Shortcut::new(Some(gtk::ShortcutTrigger::parse_string(t).expect("feste Tasten")), Some(tun)));
-        }
+                None => glib::Propagation::Proceed,
+            }
+        });
         self.add_controller(tasten);
 
         let rad = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
@@ -963,13 +1004,17 @@ impl Ansicht {
             let i = a.imp();
             // Touchpads liefern Bruchteile in Bildpunkten, Mausräder ganze Schritte
             let dy = if r.unit() == gdk::ScrollUnit::Surface { dy / 25.0 } else { dy };
-            if r.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
-                i.zoome(1.15f64.powf(-dy), i.maus.get().unwrap_or_default());
-            } else {
-                let sum = i.rad.get() + dy;
-                let ganz = sum.trunc();
-                i.rad.set(sum - ganz);
-                a.blaettere(ganz as i64);
+            match belegung::radzug(r.current_event_state()) {
+                Rad::Zoomen => i.zoome(1.15f64.powf(-dy), i.maus.get().unwrap_or_default()),
+                Rad::Breite => a.fenstere(-dy * RADWEG, 0.0),
+                Rad::Mitte => a.fenstere(0.0, dy * RADWEG),
+                Rad::Nichts => {}
+                art => {
+                    let sum = i.rad.get() + dy;
+                    let ganz = sum.trunc();
+                    i.rad.set(sum - ganz);
+                    a.blaettere(ganz as i64 * if art == Rad::Zehner { 10 } else { 1 });
+                }
             }
             glib::Propagation::Stop
         });
@@ -998,82 +1043,94 @@ impl Ansicht {
             let Some(a) = a.upgrade() else { return };
             a.grab_focus();
             if n == 2 && !matches!(a.imp().werkzeug.get(), Werkzeug::Messen | Werkzeug::Kugel) {
-                a.einpassen();
+                if belegung::doppelt_ist_feld() {
+                    a.einpassen();
+                } else {
+                    belegung::fuehre_aus(&a, &belegung::mit(|b| b.klick("doppelt")), |um| a.blaettere(um));
+                }
             }
         });
         self.add_controller(doppelt);
 
-        // Links: gewähltes Werkzeug, Mitte: blättern (mit Strg verschieben), rechts: zoomen
-        for taste in [gdk::BUTTON_PRIMARY, gdk::BUTTON_MIDDLE, gdk::BUTTON_SECONDARY] {
+        // Was jede Taste tut, steht in der Belegung
+        for (_, _, taste) in belegung::MAUSTASTEN {
             let z = gtk::GestureDrag::new();
             z.set_button(taste);
             let letzte = std::rc::Rc::new(Cell::new((0.0, 0.0)));
             // Gilt für den ganzen Zug, auch wenn Strg vor der Maustaste losgelassen wird
-            let strg = std::rc::Rc::new(Cell::new(false));
-            let strg_u = strg.clone();
-            let (a, l) = (self.downgrade(), letzte.clone());
+            let zug = std::rc::Rc::new(Cell::new(Zug::Nichts));
+            let weit = std::rc::Rc::new(Cell::new(false));
+            let (a, l, wz, we) = (self.downgrade(), letzte.clone(), zug.clone(), weit.clone());
             z.connect_drag_begin(move |g, x, y| {
-                strg.set(g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK));
                 l.set((0.0, 0.0));
+                we.set(false);
                 let Some(a) = a.upgrade() else { return };
                 let i = a.imp();
                 i.rad.set(0.0);
-                if taste == gdk::BUTTON_PRIMARY && i.werkzeug.get() == Werkzeug::Messen {
-                    i.laufend.set(i.ins_bild((x, y)).map(|p| (p, p)));
-                }
-                if taste == gdk::BUTTON_PRIMARY && i.werkzeug.get() == Werkzeug::Kugel {
-                    i.kugel_beginnt((x, y));
+                wz.set(match belegung::zug(taste, g.current_event_state()) {
+                    Zug::Werkzeug => match i.werkzeug.get() {
+                        Werkzeug::Fenstern => Zug::Fenstern,
+                        Werkzeug::Blaettern => Zug::Blaettern,
+                        Werkzeug::Verschieben => Zug::Verschieben,
+                        Werkzeug::Messen => Zug::Messen,
+                        Werkzeug::Kugel => Zug::Kugel,
+                    },
+                    Zug::Grundbild => Zug::Fenstern,
+                    z => z,
+                });
+                match wz.get() {
+                    Zug::Messen => i.laufend.set(i.ins_bild((x, y)).map(|p| (p, p))),
+                    Zug::Kugel => i.kugel_beginnt((x, y)),
+                    _ => {}
                 }
             });
-            let (a, l) = (self.downgrade(), letzte);
+            let (a, l, wz, we) = (self.downgrade(), letzte, zug.clone(), weit.clone());
             z.connect_drag_update(move |g, x, y| {
                 let Some(a) = a.upgrade() else { return };
                 let i = a.imp();
+                we.set(we.get() || x.hypot(y) > 3.0);
                 let (vx, vy) = l.replace((x, y));
                 let (dx, dy) = (x - vx, y - vy);
                 let start = g.start_point().unwrap_or_default();
-                match (taste, i.werkzeug.get()) {
-                    (gdk::BUTTON_MIDDLE, _) if strg_u.get() => {
-                        let v = i.versatz.get();
-                        i.versatz.set((v.0 + dx, v.1 + dy));
-                        a.queue_draw();
-                    }
-                    (t, w) if t == gdk::BUTTON_MIDDLE || t == gdk::BUTTON_PRIMARY && w == Werkzeug::Blaettern || t == gdk::BUTTON_PRIMARY && strg_u.get() && matches!(w, Werkzeug::Fenstern | Werkzeug::Verschieben) => {
+                match wz.get() {
+                    Zug::Blaettern => {
                         let summe = i.rad.get() + dy / ziehweg(i.anzahl() as f64, a.height() as f64);
                         i.rad.set(summe - summe.trunc());
                         a.blaettere(summe.trunc() as i64);
                     }
-                    (gdk::BUTTON_SECONDARY, _) => i.zoome((-dy / 150.0).exp(), start),
-                    (_, Werkzeug::Verschieben) => {
+                    Zug::Zoomen => i.zoome((-dy / 150.0).exp(), start),
+                    Zug::Verschieben => {
                         let v = i.versatz.get();
                         i.versatz.set((v.0 + dx, v.1 + dy));
                         a.queue_draw();
                     }
-                    (_, Werkzeug::Messen) => {
+                    Zug::Messen => {
                         if let (Some((s, _)), Some(e)) = (i.laufend.get(), i.ins_bild((start.0 + x, start.1 + y))) {
                             i.laufend.set(Some((s, e)));
                             a.queue_draw();
                         }
                     }
-                    (_, Werkzeug::Kugel) => i.kugel_gezogen((start.0 + x, start.1 + y)),
-                    (_, Werkzeug::Fenstern | Werkzeug::Blaettern) => {
-                        a.fenstere(dx, dy);
-                    }
+                    Zug::Kugel => i.kugel_gezogen((start.0 + x, start.1 + y)),
+                    Zug::Fenstern => a.fenstere(dx, dy),
+                    Zug::Werkzeug | Zug::Grundbild | Zug::Nichts => {}
                 }
             });
             let a = self.downgrade();
             z.connect_drag_end(move |_, dx, dy| {
                 let Some(a) = a.upgrade() else { return };
-                if taste == gdk::BUTTON_PRIMARY {
+                if zug.get() == Zug::Kugel {
                     a.imp().kugel_fertig();
                 }
-                if taste == gdk::BUTTON_PRIMARY
+                if zug.get() == Zug::Messen
                     && let Some((s, e)) = a.imp().laufend.take()
                 {
                     if dx.hypot(dy) > 3.0 {
                         a.fuege_messung_hinzu(s, e);
                     }
                     a.queue_draw();
+                }
+                if !weit.get() {
+                    belegung::klick(&a, taste, |um| a.blaettere(um));
                 }
             });
             self.add_controller(z);

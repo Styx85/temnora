@@ -40,13 +40,13 @@ impl Rolle {
 
     /// Fenster in HU; beim PET hängt es davon ab, ob es einen SUV gibt
     pub fn fenster(self) -> Option<Fenster> {
-        let (mitte, breite) = match self {
-            Rolle::Weichteil | Rolle::Fusion => (40.0, 400.0),
-            Rolle::Lunge => (-450.0, 1600.0),
-            Rolle::Knochen => (400.0, 1800.0),
+        let id = match self {
+            Rolle::Weichteil | Rolle::Fusion => "weichteil",
+            Rolle::Lunge => "lunge",
+            Rolle::Knochen => "knochen",
             Rolle::Pet | Rolle::Mip => return None,
         };
-        Some(Fenster { mitte, breite })
+        crate::belegung::mit(|b| b.ct.iter().find(|f| f.id == id).map(|f| f.fenster))
     }
 }
 

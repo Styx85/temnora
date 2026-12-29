@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 use tomela::ansicht::Zustand;
+use tomela::belegung;
 use tomela::gegenstelle::{Verhalten, starte};
 use tomela::hauptfenster::Hauptfenster;
 
@@ -704,6 +705,161 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     p.pruefe("Geschlossenes Fenster verschwindet selbst", bis(5.0, || fenster.upgrade().is_none()).await, &"noch da");
 }
 
+/// Sichtbare Zeile oder Taste mit diesem Text unter `w`
+fn suche<T: IsA<gtk::Widget>>(w: &gtk::Widget, passt: &dyn Fn(&T) -> bool) -> Option<T> {
+    if let Some(t) = w.downcast_ref::<T>().filter(|t| passt(t)) {
+        return Some(t.clone());
+    }
+    std::iter::successors(w.first_child(), |k| k.next_sibling()).find_map(|k| suche(&k, passt))
+}
+
+/// Eigene Tasten, Mausbelegung und Standardfenster
+async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<Pruefer>) {
+    let f = h.fenster().clone();
+    let a = h.ansicht().clone();
+    let z = || a.zustand();
+    let mut ordner = daten.into_os_string();
+    ordner.push("-petct");
+    h.lade(vec![PathBuf::from(ordner)]);
+    p.pruefe("PET und CT laden", bis(20.0, || h.serien().len() == 4 && z().gezeigt == Some(z().index)).await, &h.serien().len());
+    let ct = h.serien().iter().position(|s| s.modalitaet == "CT").expect("CT da");
+    let liste = suche::<gtk::ListBox>(f.upcast_ref(), &|_| true).expect("Serienliste");
+    liste.select_row(liste.row_at_index(ct as i32).as_ref());
+    warte(800).await;
+    let e = Eingabe::neu();
+    e.taste(gdk::Key::Shift_L).await;
+    warte(300).await;
+    let m = mitte(&a, &f);
+    e.klick(m.0, m.1).await;
+    let dialog = || f.visible_dialog().map(|d| d.upcast::<gtk::Widget>());
+    let zeile = |titel: &str| {
+        let t = titel.to_string();
+        dialog().and_then(|d| suche::<adw::ActionRow>(&d, &|r| r.title() == t.as_str())).unwrap_or_else(|| panic!("Zeile {titel}"))
+    };
+    let datei = glib::user_config_dir().join("tomela/belegung.ini");
+
+    e.mit_strg(gdk::Key::comma).await;
+    warte(600).await;
+    let d = dialog().and_then(|d| d.downcast::<adw::PreferencesDialog>().ok());
+    p.pruefe("Strg+Komma öffnet die Einstellungen", d.is_some(), &f.visible_dialog());
+    let Some(d) = d else { return };
+    foto(&f, bilder.as_ref(), "40-tasten.png");
+    for (seite, bild) in [("maus", "41-maus.png"), ("fenster", "42-fenster.png"), ("tasten", "43-tasten.png")] {
+        d.set_visible_page_name(seite);
+        warte(500).await;
+        foto(&f, bilder.as_ref(), bild);
+    }
+
+    // F gehört dem Einpassen; Umkehren soll es bekommen
+    let vor = z();
+    zeile("Umkehren").emit_by_name::<()>("activated", &[]);
+    warte(700).await;
+    let frage = dialog();
+    e.taste(gdk::Key::f).await;
+    foto(&f, bilder.as_ref(), "44-neue-taste.png");
+    let trotzdem = frage.as_ref().and_then(|d| suche::<gtk::Button>(d, &|b| b.label().as_deref() == Some("Trotzdem nehmen")));
+    p.pruefe("Belegte Taste wird gemeldet, nicht still überschrieben", trotzdem.as_ref().is_some_and(|b| b.is_visible()) && !datei.exists(), &datei.exists());
+    e.taste(gdk::Key::Tab).await;
+    p.pruefe("Feste Tasten werden abgelehnt", trotzdem.as_ref().is_some_and(|b| !b.is_visible()) && !datei.exists(), &datei.exists());
+    p.pruefe("Beim Aufnehmen löst keine Taste ihren Befehl aus", z().umkehren == vor.umkehren && z().versatz == vor.versatz, &z());
+    e.taste(gdk::Key::f).await;
+    trotzdem.iter().for_each(|b| b.emit_clicked());
+    warte(700).await;
+    let hat = |id: &str| belegung::mit(|b| b.befehle().into_iter().find(|x| x.id == id).map(|x| b.tasten(&x))).unwrap_or_default();
+    p.pruefe("Die Taste wechselt den Befehl", hat("umkehren") == ["i", "f"] && hat("einpassen").is_empty(), &(hat("umkehren"), hat("einpassen")));
+    p.pruefe("und steht in der Datei", std::fs::read_to_string(&datei).ok().and_then(|t| belegung::Belegung::aus_text(&t)) == Some(belegung::mit(|b| b.clone())), &datei);
+    // Eine freie Taste gilt sofort
+    zeile("Schichtdicke 5 mm").emit_by_name::<()>("activated", &[]);
+    warte(700).await;
+    e.taste_roh(gdk::Key::Alt_L, true);
+    warte(40).await;
+    e.taste(gdk::Key::_5).await;
+    e.taste_roh(gdk::Key::Alt_L, false);
+    warte(700).await;
+    p.pruefe("Freie Taste mit Alt wird übernommen", hat("mpr-dicke::5") == ["<Alt>5"], &hat("mpr-dicke::5"));
+
+    // Suchen darf nichts auslösen
+    let vor = z();
+    e.mit_strg(gdk::Key::f).await;
+    for k in [gdk::Key::f, gdk::Key::i, gdk::Key::_2] {
+        e.taste(k).await;
+    }
+    warte(400).await;
+    foto(&f, bilder.as_ref(), "45-suche.png");
+    p.pruefe("Tippen im Suchfeld ändert nichts am Bild", z().umkehren == vor.umkehren && z().fenster == vor.fenster, &(z().umkehren, z().fenster));
+    d.force_close();
+    warte(600).await;
+
+    e.klick(m.0, m.1).await;
+    let vor = z().umkehren;
+    e.taste(gdk::Key::f).await;
+    p.pruefe("F kehrt jetzt um", z().umkehren != vor, &z().umkehren);
+    e.taste(gdk::Key::i).await;
+    p.pruefe("I ebenfalls", z().umkehren == vor, &z().umkehren);
+
+    // Maus
+    belegung::aendere(|b| {
+        b.setze_ziehen(1, 0, belegung::Zug::Zoomen);
+        b.setze_ziehen(2, 0, belegung::Zug::Fenstern);
+        b.setze_rad(0, belegung::Rad::Zehner);
+        b.setze_klick("rechts", "umkehren");
+        b.setze_klick("doppelt", "blatt::-1000000");
+        b.plaetze.insert("vorgabe-8".into(), belegung::Platz { ct: Some("gehirn".into()), pet: None });
+        b.ct.iter_mut().filter(|f| f.id == "gehirn").for_each(|f| f.fenster.breite = 90.0);
+    })
+    .expect("gespeichert");
+    let vor = z();
+    e.ziehe(MITTE, m, (0.0, -60.0)).await;
+    p.pruefe("Mittlere Taste zoomt nach der Änderung", z().zoom > vor.zoom * 1.2 && z().index == vor.index, &(vor.zoom, z().zoom));
+    e.ziehe(RECHTS, m, (60.0, 0.0)).await;
+    p.pruefe("Rechte Taste fenstert, ohne den Klick auszulösen", z().fenster != vor.fenster && z().umkehren == vor.umkehren, &z());
+    e.zeige_auf(m.0, m.1).await;
+    e.knopf(RECHTS, true).await;
+    e.knopf(RECHTS, false).await;
+    p.pruefe("Rechtsklick kehrt um", z().umkehren != vor.umkehren, &z().umkehren);
+    let vor = z().index;
+    e.rad(1).await;
+    p.pruefe("Mausrad blättert in Zehnerschritten", z().index == vor + 10, &(vor, z().index));
+    e.doppelklick(m.0, m.1).await;
+    p.pruefe("Doppelklick springt zum ersten Bild", z().index == 0, &z().index);
+    e.taste(gdk::Key::_8).await;
+    p.pruefe("Taste 8 setzt das eigene Fenster", z().fenster_anzeige.is_some_and(|f| f.mitte == 40.0 && f.breite == 90.0), &z().fenster_anzeige);
+
+    belegung::aendere(|b| *b = belegung::Belegung::default()).expect("gespeichert");
+    let vor = z().umkehren;
+    e.taste(gdk::Key::f).await;
+    p.pruefe("Zurückgesetzt: F passt wieder ein", z().umkehren == vor && z().versatz == (0.0, 0.0), &z());
+
+    // Farbe im Einzelbild und in der MPR, mit eigener Startfarbe
+    use tomela::farbe::Farbe;
+    let pet = h.serien().iter().position(|s| s.modalitaet == "PT").expect("PET da");
+    belegung::aendere(|b| b.start.farbe_pet = Farbe::RegenbogenRot).expect("gespeichert");
+    liste.select_row(liste.row_at_index(pet as i32).as_ref());
+    warte(900).await;
+    let punkt = (m.0 - 60.0, m.1 + 40.0);
+    let bunt = |[r, g, b]: [i32; 3]| r.max(g).max(b) - r.min(g).min(b) > 40;
+    // SUV 1 von 0 bis 5: Stufe 51, also 1,2 Strecken weit: Violett mit 20 % Blau
+    let ist = farbpunkt(&f, punkt);
+    let nah = |a: [i32; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| (a - b as i32).abs() <= 6);
+    p.pruefe("PET beginnt in der eingestellten Farbe, richtig zum Messwert", nah(ist, Farbe::RegenbogenRot.rgb(51)) && z().farbe == Farbe::RegenbogenRot, &ist);
+    foto(&f, bilder.as_ref(), "46-pet-farbe.png");
+    e.klick(m.0, m.1).await;
+    e.taste(gdk::Key::i).await;
+    p.pruefe("Umkehren gilt auch für Farbe", nah(farbpunkt(&f, punkt), Farbe::RegenbogenRot.rgb(204)), &farbpunkt(&f, punkt));
+    e.taste(gdk::Key::i).await;
+    e.taste(gdk::Key::r).await;
+    warte(1500).await;
+    foto(&f, bilder.as_ref(), "47-mpr-farbe.png");
+    p.pruefe("MPR in derselben Farbe", bunt(farbpunkt(&f, (m.0 - 400.0, m.1 + 60.0))), &farbpunkt(&f, (m.0 - 400.0, m.1 + 60.0)));
+    WidgetExt::activate_action(&f, "win.farbtabelle", Some(&"grau".to_variant())).expect("Aktion");
+    warte(500).await;
+    p.pruefe("und wieder grau", !bunt(farbpunkt(&f, (m.0 - 400.0, m.1 + 60.0))), &farbpunkt(&f, (m.0 - 400.0, m.1 + 60.0)));
+    e.taste(gdk::Key::r).await;
+    liste.select_row(liste.row_at_index(ct as i32).as_ref());
+    warte(700).await;
+    p.pruefe("Das CT bleibt grau", !bunt(farbpunkt(&f, punkt)), &farbpunkt(&f, punkt));
+}
+
 /// Mehrere Felder im Gleichlauf: PET (3 mm), CT (5 mm), Lungenserie (1,5 mm, umgekehrte Folge) und ein fremdes Bezugssystem
 async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<Pruefer>) {
     let f = h.fenster().clone();
@@ -1280,7 +1436,7 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     let ohne_suv = z()[1].fenster;
     a.setze_eigene(tomela::eigene::Eigene { gewicht: Some(70.0), ..Default::default() });
     p.pruefe("Mit Gewicht: SUV und sein Fenster, nicht das alte in Bq/ml", bis(10.0, || r.fertig() && werte()[1] == "SUV 1,00").await && fe()[1] == Some((2.5, 5.0)), &(ohne_suv, z()));
-    aktion("win.fenster-pet", Some("7"));
+    aktion("win.fenster-pet", Some("0 7"));
     let mit = fe()[1];
     a.setze_eigene(Default::default());
     p.pruefe("Zurück: SUV-Fenster gilt nicht für Bq/ml", bis(10.0, || r.fertig() && werte()[1].contains("Bq/ml")).await && mit != Some((2.5, 5.0)) && fe()[1].is_some_and(|f| f.1 > 1000.0), &(mit, z()));
@@ -1324,6 +1480,7 @@ fn main() -> glib::ExitCode {
         glib::spawn_future_local(async move {
             match std::env::var("TOMELA_ABLAUF").as_deref() {
                 Ok("felder") => ablauf_felder(h, a[0].clone(), a.get(1).cloned(), q).await,
+                Ok("einstellungen") => ablauf_einstellungen(h, a[0].clone(), a.get(1).cloned(), q).await,
                 _ => ablauf(h, a[0].clone(), a.get(1).cloned(), q).await,
             }
             app.quit();
