@@ -1,3 +1,6 @@
+// Unter Windows kein zusätzliches Konsolenfenster öffnen
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use adw::prelude::*;
 use gtk::{gio, glib};
 use tomela::hauptfenster::{APP_ID, Hauptfenster};

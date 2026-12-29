@@ -2,4 +2,8 @@
 <gresources><gresource prefix="/io/github/Styx85/Tomela">
 <file>icons/scalable/actions/tomela-verschieben-symbolic.svg</file>
 <file>icons/scalable/actions/tomela-messen-symbolic.svg</file>
+<file>icons/scalable/actions/tomela-oeffnen-symbolic.svg</file>
+<file>icons/scalable/actions/tomela-leiste-symbolic.svg</file>
+<file>icons/scalable/actions/tomela-menue-symbolic.svg</file>
+<file>icons/scalable/actions/tomela-fenstern-symbolic.svg</file>
 </gresource></gresources>

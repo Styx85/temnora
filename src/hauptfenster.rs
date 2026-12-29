@@ -55,7 +55,7 @@ impl Hauptfenster {
         let balken = gtk::ProgressBar::builder().css_classes(["osd"]).visible(false).valign(gtk::Align::Start).build();
 
         let start = adw::StatusPage::builder()
-            .icon_name("folder-open-symbolic")
+            .icon_name("tomela-oeffnen-symbolic")
             .title("DICOM-Ordner öffnen")
             .description("Ordner oder Dateien hierher ziehen oder auf „Öffnen“ klicken.\nNicht zur Befundung bestimmt.")
             .child(
@@ -73,14 +73,14 @@ impl Hauptfenster {
 
         let kopf = adw::HeaderBar::builder().title_widget(&titel).build();
         let leiste = gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-symbolic")
+            .icon_name("tomela-leiste-symbolic")
             .tooltip_text("Serienliste (F9)")
             .active(true)
             .build();
         kopf.pack_start(&leiste);
         let gruppe = gtk::Box::builder().css_classes(["linked"]).build();
         for (name, tipp, bild) in [
-            ("fenstern", "Fenster einstellen (W)", "display-brightness-symbolic"),
+            ("fenstern", "Fenster einstellen (W)", "tomela-fenstern-symbolic"),
             ("verschieben", "Verschieben (V)", "tomela-verschieben-symbolic"),
             ("messen", "Strecke messen (M)", "tomela-messen-symbolic"),
         ] {
@@ -107,7 +107,7 @@ impl Hauptfenster {
         menue.append_section(None, &hilfe);
         kopf.pack_end(
             &gtk::MenuButton::builder()
-                .icon_name("open-menu-symbolic")
+                .icon_name("tomela-menue-symbolic")
                 .tooltip_text("Menü")
                 .menu_model(&menue)
                 .primary(true)
@@ -137,7 +137,7 @@ impl Hauptfenster {
         let seitenkopf = adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Serien", "")).build();
         seitenkopf.pack_start(
             &gtk::Button::builder()
-                .icon_name("folder-open-symbolic")
+                .icon_name("tomela-oeffnen-symbolic")
                 .tooltip_text("Ordner öffnen (Strg+O)")
                 .action_name("win.oeffnen")
                 .build(),

@@ -92,9 +92,9 @@ Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Archivbetrieb, Arbeitsliste
 - `ansicht.rs` Bildfläche, `hauptfenster.rs` Fenster, Liste, Aktionen
 
 ## Windows
-Noch nie unter Windows gebaut oder gestartet. GTK4 und libadwaita gibt es dort über MSYS2 oder gvsbuild. Offen:
-- `windows_subsystem = "windows"` in `main.rs`, sonst öffnet sich ein Konsolenfenster
-- Symbole: `folder-open`, `sidebar-show` und `open-menu` kommen aus dem Adwaita-Thema, also mitliefern oder selbst einbetten
+Noch nie unter Windows gebaut oder gestartet. GTK4 und libadwaita gibt es dort über MSYS2 oder gvsbuild.
+Vorbereitet (nur unter Linux geprüft): kein Konsolenfenster (`main.rs`), alle Symbole eingebettet (`tests/symbole.rs`). Offen:
+- Echter Bau und Start unter Windows
 - Paket mit allen GTK-Bibliotheken, App-Symbol und Dateizuordnung für `.dcm`
 - Pfade mit Umlauten, Netzlaufwerke und lange Pfade prüfen
 
