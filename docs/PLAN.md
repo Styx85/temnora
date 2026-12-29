@@ -12,7 +12,7 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 | 2 PACS | Studien suchen und laden: zuerst DICOMweb, dann klassisches DICOM; Zwischenspeicher | begonnen (DICOMweb) |
 | 3 Volumen, SUV, VOI | geprüftes Volumen aus Schichten, SUV nach Körpergewicht, Messen im Volumen | fertig bis auf Handprüfung und Vergleich mit einem etablierten Programm |
 | 3b Eigene PET-Angaben | Injektion, Nuklid, Gewicht, Größe, Aktivität je Serie ändern | fertig bis auf Handprüfung |
-| 4 MPR | axial, koronar, sagittal, schräg | drei Ebenen eingebaut, schräg offen |
+| 4 MPR | axial, koronar, sagittal, schräg | fertig bis auf Messen in der MPR und Handprüfung |
 | 5 PET/CT-Überlagerung | gekoppelte Felder (5a), Fusion, MIP, Farbtabellen (5b), Hängeprotokolle und mehrere Monitore (5c) | offen |
 | 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
 | 7 Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
@@ -133,8 +133,9 @@ es zusammengehört: injizierte Aktivität in MBq, Restaktivität der Spritze mit
 
 ### Schritt 4: MPR
 Stand: Drei gekoppelte Ebenen eingebaut (Taste R; `mpr.rs`, `mpransicht.rs`): Klick setzt den gemeinsamen Punkt, Linien
-sind ziehbar, dicke Schichten als Mittelwert, MIP oder MinIP, SUV-Faktor je Schicht vor dem Mischen. Offen: schräge
-Ebenen in der Oberfläche (der Rechenkern kann sie), Strecken und Messkugel in der MPR, Handprüfung.
+sind ziehbar, dicke Schichten als Mittelwert, MIP oder MinIP, SUV-Faktor je Schicht vor dem Mischen. Griffe an den
+Linien drehen die beiden anderen Ebenen, Umschalt+R stellt sie gerade. Offen: Strecken und Messkugel in der MPR,
+Handprüfung.
 Grenze: Schräg liegende Schnitte sind interpoliert (steht am Bild), kleine Spitzen können niedriger erscheinen; SUVmax misst
 die Messkugel an den Originalwerten. Am echten Fall gegen die Rekonstruktionen des Geräts geprüft:
 Seiten und Richtungen gleich, in der Bildebene kein Versatz über 0,25 mm. Quer zur Schicht liegt das Gerät rund 1 mm

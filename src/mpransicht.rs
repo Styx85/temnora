@@ -2,9 +2,9 @@
 //! nichts doppelt im Speicher liegt oder auseinanderläuft.
 use crate::ansicht::{Ansicht, Volumenstand, Werkzeug, komma, schrift, schriftzug, zahl};
 use crate::bild::Fenster;
-use crate::geometrie::{Lage, V3, skalar};
+use crate::geometrie::{Lage, V3, kreuz, skalar};
 use crate::modell::Serie;
-use crate::mpr::{Art, Ebene, Schnitt, achse, gerade, kreuzpunkt, raster, schneide};
+use crate::mpr::{Art, Ebene, Schnitt, achse, drehe_andere, echt, kreuzpunkt, raster, schneide, spanne};
 use crate::volumen::Volumen;
 use adw::subclass::prelude::*;
 use gtk::prelude::*;
@@ -21,6 +21,15 @@ const EBENEN: [Ebene; 3] = [Ebene::Axial, Ebene::Koronar, Ebene::Sagittal];
 const GEDULD: Duration = Duration::from_millis(150);
 /// Nähe zur Linie in Bildschirmpunkten, um sie zu greifen
 const GREIFEN: f64 = 6.0;
+/// Um diesen Griff herum dreht das Ziehen
+const GRIFF: f64 = 9.0;
+
+/// Bildrichtungen der drei Felder
+type Achsen = [[V3; 2]; 3];
+
+fn gerade_ebenen() -> Achsen {
+    EBENEN.map(Ebene::achsen)
+}
 
 fn name(e: Ebene) -> (&'static str, &'static str) {
     match e {
@@ -38,13 +47,9 @@ fn farbe(e: Ebene) -> gdk::RGBA {
     }
 }
 
-/// Welche Ebenen die senkrechte und die waagerechte Linie zeigen
-fn linien(e: Ebene) -> [Ebene; 2] {
-    match e {
-        Ebene::Axial => [Ebene::Sagittal, Ebene::Koronar],
-        Ebene::Koronar => [Ebene::Sagittal, Ebene::Axial],
-        Ebene::Sagittal => [Ebene::Koronar, Ebene::Axial],
-    }
+/// Felder, deren Ebenen in ungedrehter Lage als senkrechte und waagerechte Linie erscheinen
+fn linien(i: usize) -> [usize; 2] {
+    [[2, 1], [2, 0], [1, 0]][i]
 }
 
 struct Feld {
@@ -68,14 +73,14 @@ impl Default for Feld {
 #[derive(Clone, Copy)]
 enum Ziehen {
     Nichts,
-    /// Senkrechte, waagerechte Linie
-    Kreuz(bool, bool),
+    /// Diese der beiden `linien`
+    Kreuz([bool; 2]),
+    Drehen,
     Fenstern,
     Verschieben,
     Zoomen,
 }
 
-#[derive(Default)]
 pub struct Innen {
     quelle: glib::WeakRef<Ansicht>,
     an: Cell<bool>,
@@ -83,6 +88,7 @@ pub struct Innen {
     meldung: RefCell<Option<String>>,
     /// Gemeinsamer Punkt aller Ebenen im Patienten
     punkt: Cell<V3>,
+    achsen: Cell<Achsen>,
     dicke: Cell<f64>,
     art: Cell<Art>,
     /// Serie, zu der der Punkt gehört
@@ -93,6 +99,27 @@ pub struct Innen {
     maus: Cell<Option<Punkt>>,
     aktiv: Cell<usize>,
     rad: Cell<f64>,
+}
+
+impl Default for Innen {
+    fn default() -> Self {
+        Innen {
+            quelle: Default::default(),
+            an: Default::default(),
+            volumen: Default::default(),
+            meldung: Default::default(),
+            punkt: Default::default(),
+            achsen: Cell::new(gerade_ebenen()),
+            dicke: Default::default(),
+            art: Default::default(),
+            serie: Default::default(),
+            felder: Default::default(),
+            grau: Default::default(),
+            maus: Default::default(),
+            aktiv: Default::default(),
+            rad: Default::default(),
+        }
+    }
 }
 
 #[glib::object_subclass]
@@ -130,6 +157,8 @@ glib::wrapper! {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MprZustand {
     pub punkt: V3,
+    /// Bildrichtungen nach rechts und unten je Ebene
+    pub achsen: [[V3; 2]; 3],
     /// Alle Ebenen zeigen den gewählten Punkt
     pub fertig: bool,
     pub meldung: Option<String>,
@@ -177,7 +206,12 @@ impl Innen {
         let (x, y, w, h) = self.flaechen()[i];
         let (bw, bh) = (s.masse[0] as f64 * s.punkt[0], s.masse[1] as f64 * s.punkt[1]);
         let f = &self.felder[i];
-        let q = (w / bw).min(h / bh) * f.zoom.get();
+        // Am ungedrehten Bild gemessen, sonst änderte sich der Maßstab beim Drehen
+        let (gw, gh) = self.volumen.borrow().as_ref().map_or((bw, bh), |v| {
+            let [r, u] = EBENEN[i].achsen().map(|a| spanne(v, a));
+            (r.1 - r.0, u.1 - u.0)
+        });
+        let q = (w / gw).min(h / gh) * f.zoom.get();
         let (dx, dy) = f.versatz.get();
         (x + (w - bw * q) / 2.0 + dx, y + (h - bh * q) / 2.0 + dy, q)
     }
@@ -197,7 +231,7 @@ impl Innen {
     fn soll(&self, i: usize) -> Option<Schnitt> {
         let v = self.volumen.borrow();
         let v = v.as_ref()?;
-        let achsen = EBENEN[i].achsen();
+        let achsen = self.achsen.get()[i];
         Some(Schnitt { dicke: self.dicke.get(), art: self.art.get(), ..Schnitt::durch(v, achsen, self.punkt.get(), raster(v, achsen)) })
     }
 
@@ -261,7 +295,61 @@ impl Innen {
 
     fn setze_punkt(&self, p: V3) {
         let Some(v) = self.volumen.borrow().clone() else { return };
-        self.punkt.set(kreuzpunkt(&v, p));
+        self.punkt.set(kreuzpunkt(&v, p, &self.achsen.get()));
+        self.rechne_alle();
+        self.obj().queue_draw();
+    }
+
+    fn normale(&self, i: usize) -> V3 {
+        let [r, u] = self.achsen.get()[i];
+        kreuz(r, u)
+    }
+
+    /// Richtung auf dem Bildschirm, in der die Ebene `j` im Feld `i` als Linie erscheint
+    fn linie(&self, i: usize, j: usize) -> Punkt {
+        let (d, [r, u]) = (kreuz(self.normale(i), self.normale(j)), self.achsen.get()[i]);
+        (skalar(d, r), skalar(d, u))
+    }
+
+    fn kreuz_auf_flaeche(&self, i: usize) -> Option<Punkt> {
+        let bild = self.felder[i].bild.borrow();
+        Some(self.auf_flaeche(i, &bild.as_ref()?.0, self.punkt.get()))
+    }
+
+    /// Griffe zum Drehen, je zwei an beiden Linien
+    fn griffe(&self, i: usize) -> Option<[Punkt; 4]> {
+        let (x, y) = self.kreuz_auf_flaeche(i)?;
+        let (_, _, w, h) = self.flaechen()[i];
+        let weit = 0.36 * w.min(h);
+        Some(std::array::from_fn(|k| {
+            let (dx, dy) = self.linie(i, linien(i)[k / 2]);
+            let weit = if k % 2 == 0 { weit } else { -weit };
+            (x + dx * weit, y + dy * weit)
+        }))
+    }
+
+    /// Dreht die beiden anderen Ebenen um den Punkt, im Bild `i` im Uhrzeigersinn
+    fn drehe(&self, i: usize, winkel: f64) {
+        let mut a = self.achsen.get();
+        drehe_andere(&mut a, i, winkel);
+        let ort = |j: usize| self.soll(j).map(|s| self.auf_flaeche(j, &s, self.punkt.get()));
+        let vor: [_; 3] = std::array::from_fn(ort);
+        self.achsen.set(a);
+        // Neben der Aufnahme könnte eine gedrehte Ebene sie sonst ganz verfehlen
+        if let Some(v) = &*self.volumen.borrow() {
+            self.punkt.set(kreuzpunkt(v, self.punkt.get(), &a));
+        }
+        // Vergrößert soll der Punkt auf dem Bildschirm stehen bleiben, statt aus dem Bild zu wandern
+        for (j, vor) in vor.into_iter().enumerate() {
+            let f = &self.felder[j];
+            if j != i
+                && (f.zoom.get(), f.versatz.get()) != (1.0, (0.0, 0.0))
+                && let (Some(a), Some(b)) = (vor, ort(j))
+            {
+                let (x, y) = f.versatz.get();
+                f.versatz.set((x + a.0 - b.0, y + a.1 - b.1));
+            }
+        }
         self.rechne_alle();
         self.obj().queue_draw();
     }
@@ -269,8 +357,7 @@ impl Innen {
     /// Schiebt die Ebene senkrecht zu sich um ganze Schichten der Aufnahme weiter
     fn blaettere(&self, i: usize, um: f64) {
         let Some(v) = self.volumen.borrow().clone() else { return };
-        let [r, u] = EBENEN[i].achsen();
-        let n = crate::geometrie::kreuz(r, u);
+        let n = self.normale(i);
         let neigung = v.gitter.achsen.map(|a| skalar(a, n).abs());
         let a = (0..3).max_by(|a, b| neigung[*a].total_cmp(&neigung[*b])).unwrap_or(0);
         let p = self.punkt.get();
@@ -286,7 +373,7 @@ impl Innen {
         let v = v.as_ref()?;
         let (mut x, mut y) = self.im_bild(i, s, m);
         // Entlang der Aufnahme den Wert des nächsten echten Bildpunkts nennen, nicht einen dazwischen gerechneten
-        let echt = gerade(v, [s.rechts, s.unten]);
+        let echt = echt(v, s);
         if echt {
             let ([a, b], _) = s.punkt_von(v.gitter.ort(v.gitter.index(s.ort_von(x, y)).map(f64::round)));
             (x, y) = (a, b);
@@ -321,14 +408,15 @@ impl Innen {
             }
             if q.beschriftung() {
                 let mut links: Vec<String> = self.zeigertext().into_iter().collect();
-                let zusatz = q.fenster_zusatz();
+                // In eigener Zeile, sonst verdeckt es die Seitenangabe unten
+                let zusatz = q.fenster_zusatz().trim();
                 if let Some((f, _)) = self.grau.get() {
                     links.push(match q.hat_suv() {
-                        true => format!("SUV {} bis {}{zusatz}", zahl(f.mitte - f.breite / 2.0), zahl(f.mitte + f.breite / 2.0)),
-                        false => format!("Fenster {} / {}{zusatz}", zahl(f.mitte), zahl(f.breite)),
+                        true => format!("SUV {} bis {}\n{zusatz}", zahl(f.mitte - f.breite / 2.0), zahl(f.mitte + f.breite / 2.0)),
+                        false => format!("Fenster {} / {}\n{zusatz}", zahl(f.mitte), zahl(f.breite)),
                     });
                 }
-                schrift(&*o, s, ganz, &links.join("\n"), 0.0, 1.0, &weiss);
+                schrift(&*o, s, ganz, links.join("\n").trim_end(), 0.0, 1.0, &weiss);
             }
         }
         if let Some(m) = &*self.meldung.borrow() {
@@ -380,27 +468,53 @@ impl Innen {
         // Linien der beiden anderen Ebenen, in der Mitte offen, damit sie den Befund nicht verdecken
         let (x, y) = self.auf_flaeche(i, schnitt, self.punkt.get());
         let (fx, fy, fw, fh) = flaeche;
-        let [senkrecht, waagerecht] = linien(e).map(farbe);
-        let strich = |x0: f64, y0: f64, b: f64, h: f64, f: &gdk::RGBA| {
-            if b > 0.0 && h > 0.0 {
-                let f = gdk::RGBA::new(f.red(), f.green(), f.blue(), 0.7);
-                s.append_color(&f, &graphene::Rect::new(x0 as f32, y0 as f32, b as f32, h as f32));
+        const LUECKE: f32 = 14.0;
+        let weit = (fw + fh + x.abs() + y.abs()) as f32;
+        // Mit Kantenglättung: Ein schmales gedrehtes Rechteck kann zwischen zwei Pixelreihen ganz verschwinden
+        let strich = gsk::Stroke::new(1.5);
+        for j in linien(i) {
+            let f = farbe(EBENEN[j]);
+            let (dx, dy) = self.linie(i, j);
+            let (dx, dy) = (dx as f32, dy as f32);
+            let w = gsk::PathBuilder::new();
+            for r in [LUECKE, -LUECKE] {
+                w.move_to(x as f32 + dx * r, y as f32 + dy * r);
+                w.line_to(x as f32 + dx * weit * r.signum(), y as f32 + dy * weit * r.signum());
             }
-        };
-        const LUECKE: f64 = 14.0;
-        strich(x - 0.5, fy, 1.0, y - LUECKE - fy, &senkrecht);
-        strich(x - 0.5, y + LUECKE, 1.0, fy + fh - y - LUECKE, &senkrecht);
-        strich(fx, y - 0.5, x - LUECKE - fx, 1.0, &waagerecht);
-        strich(x + LUECKE, y - 0.5, fx + fw - x - LUECKE, 1.0, &waagerecht);
+            s.append_stroke(&w.to_path(), &strich, &gdk::RGBA::new(f.red(), f.green(), f.blue(), 0.7));
+        }
+        for (k, (gx, gy)) in self.griffe(i).into_iter().flatten().enumerate() {
+            const R: f32 = 4.0;
+            let kreis = gsk::RoundedRect::from_rect(graphene::Rect::new(gx as f32 - R, gy as f32 - R, 2.0 * R, 2.0 * R), R);
+            s.push_rounded_clip(&kreis);
+            s.append_color(&farbe(EBENEN[linien(i)[k / 2]]), kreis.bounds());
+            s.pop();
+        }
 
         // Die Ebene steht immer da, denn davon hängt ab, was links und rechts ist
-        let (titel, achse) = name(e);
-        let k = match e {
+        let (art, grad, umgekehrt) = Ebene::naechste([schnitt.rechts, schnitt.unten]);
+        let (titel, achse) = name(art);
+        let schraeg = [schnitt.rechts, schnitt.unten] != e.achsen();
+        let k = match art {
             Ebene::Axial => 2,
             Ebene::Koronar => 1,
             Ebene::Sagittal => 0,
         };
         let mut kopf = titel.to_string();
+        if schraeg {
+            kopf += &if grad < 0.5 { "\ngedreht".to_string() } else { format!("\nschräg {}°", komma(grad, 0)) };
+        }
+        // Gedreht kann ein Bild auch von der anderen Seite gezeigt sein oder auf dem Kopf stehen
+        if umgekehrt {
+            kopf += match art {
+                Ebene::Axial => "\nvon oben gesehen",
+                Ebene::Koronar => "\nvon hinten gesehen",
+                Ebene::Sagittal => "\nvon rechts gesehen",
+            };
+        }
+        if art != Ebene::Sagittal && schnitt.rechts[0] < -0.3 {
+            kopf += "\nSeiten getauscht: L ist links";
+        }
         if schnitt.dicke > 0.0 {
             let art = match schnitt.art {
                 Art::Mittel => "Mittel",
@@ -412,18 +526,18 @@ impl Innen {
                 kopf += " (Rand)";
             }
         }
-        if q.beschriftung() {
+        if q.beschriftung() && !schraeg {
             kopf += &format!("\n{achse} {} mm", komma(schnitt.ort[k], 1));
         }
         // Spitzen erscheinen dann etwas niedriger; das muss am Bild stehen, nicht nur am Zeiger
-        if self.volumen.borrow().as_ref().is_some_and(|v| !gerade(v, [schnitt.rechts, schnitt.unten])) {
+        if self.volumen.borrow().as_ref().is_some_and(|v| !echt(v, schnitt)) {
             kopf += "\ninterpoliert";
         }
         if warten {
             kopf += "\nrechnet …";
         }
         schrift(&*o, s, flaeche, &kopf, 0.0, 0.0, &farbe(e));
-        if q.beschriftung() {
+        if q.beschriftung() || schraeg {
             let gelb = gdk::RGBA::new(1.0, 0.85, 0.4, 1.0);
             let lage = Lage { ort: schnitt.ort, rechts: schnitt.rechts, unten: schnitt.unten };
             let [li, re, ob, un] = lage.raender();
@@ -431,7 +545,7 @@ impl Innen {
                 schrift(&*o, s, flaeche, &t, x, y, &gelb);
             }
             // Patient und Serie oben rechts in der letzten Fläche, umbrochen statt abgeschnitten
-            if i == 2 {
+            if i == 2 && q.beschriftung() {
                 let p = o.create_pango_layout(Some(&q.kopfzeilen().join("\n")));
                 p.set_alignment(gtk::pango::Alignment::Right);
                 p.set_width(((fw / 2.0 - 30.0).max(60.0) as i32) * gtk::pango::SCALE);
@@ -498,6 +612,9 @@ impl MprAnsicht {
                 let neu = q.gezeigte_serie();
                 let alt = i.serie.replace(neu.clone());
                 let bleibt = alt.zip(neu).is_some_and(|(a, b)| a.0.ptr_eq(&b.0) && a.1 == b.1);
+                if !bleibt {
+                    i.achsen.set(gerade_ebenen());
+                }
                 i.setze_punkt(if bleibt { i.punkt.get() } else { q.ort_der_mitte(&v) });
                 if !bleibt {
                     self.einpassen();
@@ -530,6 +647,18 @@ impl MprAnsicht {
         self.queue_draw();
     }
 
+    /// Stellt schräge Ebenen zurück auf axial, koronar und sagittal
+    pub fn stelle_gerade(&self) {
+        let i = self.imp();
+        i.achsen.set(gerade_ebenen());
+        i.setze_punkt(i.punkt.get());
+    }
+
+    /// Griffe zum Drehen in einer Ebene (0 axial, 1 koronar, 2 sagittal)
+    pub fn griffe(&self, ebene: usize) -> Option<[Punkt; 4]> {
+        self.imp().griffe(ebene)
+    }
+
     pub fn zustand(&self) -> MprZustand {
         let i = self.imp();
         let fertig = (0..3).all(|k| {
@@ -538,6 +667,7 @@ impl MprAnsicht {
         });
         MprZustand {
             punkt: i.punkt.get(),
+            achsen: i.achsen.get(),
             fertig,
             meldung: i.meldung.borrow().clone(),
             zeiger: i.zeigertext(),
@@ -608,37 +738,43 @@ impl MprAnsicht {
         for taste in [gdk::BUTTON_PRIMARY, gdk::BUTTON_MIDDLE, gdk::BUTTON_SECONDARY] {
             let z = gtk::GestureDrag::new();
             z.set_button(taste);
-            let stand = std::rc::Rc::new(Cell::new((0usize, Ziehen::Nichts, (0.0, 0.0))));
+            let stand = std::rc::Rc::new(Cell::new((0usize, Ziehen::Nichts, (0.0, 0.0), false)));
             let (a, st) = (self.downgrade(), stand.clone());
             z.connect_drag_begin(move |_, x, y| {
                 let Some(a) = a.upgrade() else { return };
                 a.grab_focus();
                 let i = a.imp();
-                let Some(f) = i.feld_bei((x, y)) else { return st.set((0, Ziehen::Nichts, (0.0, 0.0))) };
+                let Some(f) = i.feld_bei((x, y)) else { return st.set((0, Ziehen::Nichts, (0.0, 0.0), true)) };
                 let was = match taste {
                     gdk::BUTTON_SECONDARY => Ziehen::Zoomen,
                     gdk::BUTTON_MIDDLE => Ziehen::Verschieben,
                     _ => {
-                        let nah = i.felder[f].bild.borrow().as_ref().map_or((false, false), |(s, _)| {
-                            let (kx, ky) = i.auf_flaeche(f, s, i.punkt.get());
-                            ((x - kx).abs() <= GREIFEN, (y - ky).abs() <= GREIFEN)
+                        // Abstand zu jeder Linie, denn sie können schräg liegen
+                        let nah = i.kreuz_auf_flaeche(f).map_or([false; 2], |(kx, ky)| {
+                            linien(f).map(|j| {
+                                let (dx, dy) = i.linie(f, j);
+                                ((x - kx) * dy - (y - ky) * dx).abs() <= GREIFEN
+                            })
                         });
+                        let griff = i.griffe(f).is_some_and(|g| g.iter().any(|(gx, gy)| (x - gx).hypot(y - gy) <= GRIFF));
                         match i.quelle.upgrade().map(|q| q.werkzeug()) {
-                            _ if nah.0 || nah.1 => Ziehen::Kreuz(nah.0, nah.1),
+                            _ if griff => Ziehen::Drehen,
+                            _ if nah != [false; 2] => Ziehen::Kreuz(nah),
                             Some(Werkzeug::Verschieben) => Ziehen::Verschieben,
                             Some(Werkzeug::Fenstern) => Ziehen::Fenstern,
                             _ => Ziehen::Nichts,
                         }
                     }
                 };
-                st.set((f, was, (0.0, 0.0)));
+                st.set((f, was, (0.0, 0.0), false));
             });
             let (a, st) = (self.downgrade(), stand.clone());
             z.connect_drag_update(move |g, x, y| {
                 let Some(a) = a.upgrade() else { return };
                 let i = a.imp();
-                let (f, was, (vx, vy)) = st.get();
-                st.set((f, was, (x, y)));
+                let (f, was, (vx, vy), weit) = st.get();
+                let weit = weit || x.hypot(y) > 3.0;
+                st.set((f, was, (x, y), weit));
                 let (dx, dy) = (x - vx, y - vy);
                 let start = g.start_point().unwrap_or_default();
                 match was {
@@ -654,13 +790,22 @@ impl MprAnsicht {
                             q.fenstere(dx, dy);
                         }
                     }
-                    Ziehen::Kreuz(senkrecht, waagerecht) => i.punkt_nach(f, (start.0 + x, start.1 + y), senkrecht, waagerecht),
+                    // Bis hierher könnte es noch ein Klick sein
+                    Ziehen::Kreuz(_) if !weit => {}
+                    Ziehen::Kreuz(welche) => i.punkt_nach(f, (start.0 + x, start.1 + y), welche),
+                    Ziehen::Drehen => {
+                        let Some((kx, ky)) = i.kreuz_auf_flaeche(f) else { return };
+                        let winkel = |x: f64, y: f64| (start.1 + y - ky).atan2(start.0 + x - kx);
+                        i.drehe(f, winkel(x, y) - winkel(vx, vy));
+                    }
                 }
             });
-            let a = self.downgrade();
-            z.connect_drag_end(move |g, dx, dy| {
+            let (a, st) = (self.downgrade(), stand);
+            z.connect_drag_end(move |g, _, _| {
                 let Some(a) = a.upgrade() else { return };
-                if taste == gdk::BUTTON_PRIMARY && dx.hypot(dy) <= 3.0 {
+                let (_, was, _, weit) = st.get();
+                // Am Griff nie: Der Punkt spränge sonst beim feinen Drehen dorthin
+                if taste == gdk::BUTTON_PRIMARY && !weit && !matches!(was, Ziehen::Drehen) {
                     let p = g.start_point().unwrap_or_default();
                     if let Some(f) = a.imp().feld_bei(p) {
                         a.imp().klick(f, p);
@@ -693,12 +838,17 @@ impl Innen {
         self.setze_punkt(s.ort_von(x, y));
     }
 
-    /// Linien ziehen: Punkt in der Ebene versetzen, ihre Tiefe bleibt
-    fn punkt_nach(&self, i: usize, p: Punkt, waagerecht: bool, senkrecht: bool) {
+    /// Linien ziehen: Nur ihre Ebenen folgen dem Zeiger, jede senkrecht zu sich
+    fn punkt_nach(&self, i: usize, p: Punkt, welche: [bool; 2]) {
         let Some(s) = self.soll(i) else { return };
-        let ([x, y], _) = s.punkt_von(self.punkt.get());
-        let (nx, ny) = self.im_bild(i, &s, p);
-        self.setze_punkt(s.ort_von(if waagerecht { nx } else { x }, if senkrecht { ny } else { y }));
+        let (x, y) = self.im_bild(i, &s, p);
+        let (ziel, mut punkt) = (s.ort_von(x, y), self.punkt.get());
+        for (j, _) in linien(i).into_iter().zip(welche).filter(|x| x.1) {
+            let n = self.normale(j);
+            let d = skalar(ziel, n) - skalar(punkt, n);
+            punkt = std::array::from_fn(|k| punkt[k] + n[k] * d);
+        }
+        self.setze_punkt(punkt);
     }
 
     /// Die Stelle unter dem Zeiger bleibt stehen

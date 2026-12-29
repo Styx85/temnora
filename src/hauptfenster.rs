@@ -185,6 +185,7 @@ impl Hauptfenster {
         dick.append_section(None, &dicken);
         dick.append_section(None, &arten);
         menue.append_submenu(Some("Schichtdicke (MPR)"), &dick);
+        menue.append(Some("Ebenen gerade stellen (MPR)"), Some("win.mpr-gerade"));
         let hilfe = gio::Menu::new();
         hilfe.append(Some("Info zu Tomela"), Some("win.info"));
         menue.append_section(None, &hilfe);
@@ -349,6 +350,7 @@ impl Hauptfenster {
             h.0.ansicht.einpassen();
             h.0.mpr.einpassen();
         });
+        self.aktion(app, "mpr-gerade", &["<Shift>r"], |h| h.0.mpr.stelle_gerade());
         self.aktion(app, "umkehren", &["i"], |h| h.0.ansicht.umkehren());
         self.aktion(app, "messungen-loeschen", &["Delete"], |h| {
             // In der MPR sind die Messungen nicht zu sehen; nichts Verdecktes löschen

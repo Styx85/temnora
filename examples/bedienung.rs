@@ -472,6 +472,71 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     e.zeige_auf(o.0, o.1).await;
     p.pruefe("MIP 80 mm: SUV 6", zeigt("SUV 6,00"), &y().zeiger);
     foto(&f, bilder.as_ref(), "11-mip.png");
+    // Schräg: im koronaren Bild so drehen, dass die axiale Ebene durch beide Läsionen geht
+    for (a, w) in [("win.mpr-dicke", "0"), ("win.mpr-art", "mittel")] {
+        gtk::prelude::WidgetExt::activate_action(h.fenster(), a, Some(&w.to_variant())).expect("Aktion");
+    }
+    bis(5.0, || y().fertig).await;
+    let o = stelle(0, [-50.0, 2.0, 0.0]);
+    e.klick(o.0, o.1).await;
+    let o = stelle(1, [-50.0, 2.0, 0.0]);
+    e.klick(o.0, o.1).await;
+    bis(5.0, || y().fertig).await;
+    let vor = y();
+    p.pruefe("Kreuz auf der zweiten Läsion", nah3(vor.punkt, [-50.0, 2.0, 0.0]), &vor.punkt);
+    let im_fenster = |q: (f64, f64)| {
+        let o = r.compute_point(&f, &gtk::graphene::Point::new(q.0 as f32, q.1 as f32)).expect("im Fenster");
+        (o.x() as f64, o.y() as f64)
+    };
+    let griff = r.griffe(1).expect("Griffe").into_iter().map(im_fenster).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    let (kreuz, ziel) = (stelle(1, vor.punkt), stelle(1, [40.0, 2.0, 40.0]));
+    let (lang, w) = (griff.0 - kreuz.0, (ziel.1 - kreuz.1).atan2(ziel.0 - kreuz.0));
+    e.ziehe(LINKS, griff, (lang * w.cos() - lang, lang * w.sin())).await;
+    bis(5.0, || y().fertig).await;
+    let n = y();
+    let grad = n.achsen[0][0][2].atan2(n.achsen[0][0][0]).to_degrees();
+    p.pruefe("Griff dreht die axiale Ebene um 24 Grad", (grad - 24.0).abs() < 1.5, &(grad, n.achsen));
+    p.pruefe("Punkt und koronares Bild bleiben dabei stehen", n.punkt == vor.punkt && n.achsen[1] == vor.achsen[1], &n);
+    for (ort, soll) in [([40.0, 2.0, 40.0], "SUV 10,00 (interpoliert)"), ([-50.0, 2.0, 0.0], "SUV 6,00 (interpoliert)")] {
+        let o = stelle(0, ort);
+        e.zeige_auf(o.0, o.1).await;
+        p.pruefe(&format!("Schräge Ebene zeigt {soll}"), zeigt(soll), &y().zeiger);
+    }
+    foto(&f, bilder.as_ref(), "12-schraeg.png");
+    let griff = im_fenster(r.griffe(2).expect("Griffe")[0]);
+    let zwei = y();
+    e.ziehe(LINKS, griff, (2.0, 0.0)).await;
+    p.pruefe("Feines Drehen am Griff versetzt den Punkt nicht", y().punkt == zwei.punkt, &(zwei.punkt, y().punkt));
+    e.ziehe(LINKS, griff, (-2.0, 0.0)).await;
+    p.pruefe("Zurückgedreht", bis(5.0, || y().fertig).await && (0..3).all(|k| (y().achsen[0][1][k] - zwei.achsen[0][1][k]).abs() < 0.02), &y().achsen);
+    let o = stelle(0, [40.0, 2.0, 40.0]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(1).await;
+    let q = y().punkt;
+    let weg: Vec<f64> = (0..3).map(|k| q[k] - vor.punkt[k]).collect();
+    p.pruefe("Rad blättert senkrecht zur schrägen Ebene", (weg.iter().map(|x| x * x).sum::<f64>().sqrt() - 3.0).abs() < 1e-6 && (weg[0] / weg[2] + w.tan().abs()).abs() < 0.05, &weg);
+    gtk::prelude::WidgetExt::activate_action(h.fenster(), "win.mpr-gerade", None).expect("Aktion");
+    p.pruefe("Ebenen wieder gerade", bis(5.0, || y().fertig).await && y().achsen == vor.achsen, &y().achsen);
+    // Halb herum gedreht: Blick von hinten muss am Bild stehen
+    let k = stelle(0, y().punkt);
+    for _ in 0..2 {
+        let g = r.griffe(0).expect("Griffe").map(im_fenster).into_iter().max_by(|a, b| (a.0 - a.1).total_cmp(&(b.0 - b.1))).unwrap();
+        // Vierteldrehung im Uhrzeigersinn
+        let (dx, dy) = (g.0 - k.0, g.1 - k.1);
+        e.ziehe(LINKS, g, (-dy - dx, dx - dy)).await;
+    }
+    bis(5.0, || y().fertig).await;
+    p.pruefe("Halbe Drehung: Koronar von hinten", y().achsen[1][0][0] < -0.95, &y().achsen[1]);
+    foto(&f, bilder.as_ref(), "13-hinten.png");
+    gtk::prelude::WidgetExt::activate_action(h.fenster(), "win.mpr-gerade", None).expect("Aktion");
+    bis(5.0, || y().fertig).await;
+    let o = stelle(1, [-50.0, 2.0, 0.0]);
+    e.klick(o.0, o.1).await;
+    for (a, w) in [("win.mpr-dicke", "80"), ("win.mpr-art", "mip")] {
+        gtk::prelude::WidgetExt::activate_action(h.fenster(), a, Some(&w.to_variant())).expect("Aktion");
+    }
+    e.zeige_auf(o.0, o.1).await;
+    bis(10.0, || y().fertig).await;
     a.setze_eigene(tomela::eigene::Eigene { gewicht: Some(140.0), ..Default::default() });
     let vor = y().punkt;
     p.pruefe("Eigene Angaben gelten auch in der MPR", bis(10.0, || y().fertig && zeigt("SUV 12,00")).await && a.hinweise().iter().any(|h| h == tomela::ansicht::GEAENDERT), &y());

@@ -23,6 +23,15 @@ impl Ebene {
             Ebene::Sagittal => [[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],
         }
     }
+
+    /// Nächstliegende Ebene, ihr Winkel dazu in Grad und ob der Blick von der anderen Seite kommt als üblich
+    pub fn naechste(achsen: [V3; 2]) -> (Self, f64, bool) {
+        let n = kreuz(achsen[0], achsen[1]);
+        let k = (0..3).max_by(|a, b| n[*a].abs().total_cmp(&n[*b].abs())).unwrap_or(2);
+        let e = [Ebene::Sagittal, Ebene::Koronar, Ebene::Axial][k];
+        let [r, u] = e.achsen();
+        (e, n[k].abs().min(1.0).acos().to_degrees(), skalar(n, kreuz(r, u)) < 0.0)
+    }
 }
 
 /// Was entlang der Schichtdicke zusammengefasst wird
@@ -59,7 +68,7 @@ pub fn achse(v: &Volumen, r: V3) -> Option<usize> {
 }
 
 /// Ausdehnung des Volumens in einer Richtung, bis zum Rand der Bildpunkte und nicht nur bis zu ihrer Mitte
-fn spanne(v: &Volumen, r: V3) -> (f64, f64) {
+pub fn spanne(v: &Volumen, r: V3) -> (f64, f64) {
     let mut s = (f64::INFINITY, f64::NEG_INFINITY);
     for ecke in 0..8 {
         let i = std::array::from_fn(|k| if ecke >> k & 1 == 0 { -0.5 } else { v.masse[k] as f64 - 0.5 });
@@ -69,18 +78,51 @@ fn spanne(v: &Volumen, r: V3) -> (f64, f64) {
     s
 }
 
-/// Gemeinsamer Punkt der Ebenen. Bei gerader Aufnahme die nächste Bildpunktmitte: So zeigen die Ebenen echte Messwerte.
-/// Sonst genau dieser Ort, denn das Runden würde die anderen Ebenen seitlich verschieben. Er darf dann neben der
-/// Aufnahme liegen, solange jede Ebene sie noch erreicht; sonst endete das Blättern vor ihrem Rand.
-pub fn kreuzpunkt(v: &Volumen, p: V3) -> V3 {
-    if gerade(v, Ebene::Axial.achsen()) {
+/// Dreht einen Vektor um eine Achse der Länge 1. Positiv heißt im Bild mit dieser Normale: im Uhrzeigersinn
+fn drehe(r: V3, um: V3, winkel: f64) -> V3 {
+    let (s, c) = winkel.sin_cos();
+    let (q, l) = (kreuz(um, r), skalar(um, r));
+    std::array::from_fn(|k| r[k] * c + q[k] * s + um[k] * l * (1.0 - c))
+}
+
+/// Dreht die beiden anderen Ebenen um die Blickrichtung der Ebene `i`; ihr eigenes Bild bleibt stehen
+pub fn drehe_andere(achsen: &mut [[V3; 2]; 3], i: usize, winkel: f64) {
+    let n = kreuz(achsen[i][0], achsen[i][1]);
+    let norm = |v: V3| v.map(|x| x / skalar(v, v).sqrt());
+    for (j, a) in achsen.iter_mut().enumerate() {
+        if j != i {
+            let r = norm(drehe(a[0], n, winkel));
+            let u = drehe(a[1], n, winkel);
+            // Rundungsreste sammeln sich beim Ziehen, die Richtungen müssen senkrecht bleiben
+            let s = skalar(u, r);
+            *a = [r, norm(std::array::from_fn(|k| u[k] - s * r[k]))];
+        }
+    }
+}
+
+/// Gemeinsamer Punkt der drei zueinander senkrechten Ebenen. Liegen alle entlang der Aufnahme, die nächste
+/// Bildpunktmitte: So zeigen sie echte Messwerte. Sonst genau dieser Ort, denn das Runden würde die anderen Ebenen
+/// verschieben. Er darf dann neben der Aufnahme liegen, solange jede Ebene sie noch erreicht; sonst endete das Blättern
+/// vor ihrem Rand.
+pub fn kreuzpunkt(v: &Volumen, p: V3, achsen: &[[V3; 2]; 3]) -> V3 {
+    if achsen.iter().all(|a| gerade(v, *a)) {
         let i = v.gitter.index(p);
         return v.gitter.ort(std::array::from_fn(|k| i[k].round().clamp(0.0, v.masse[k] as f64 - 1.0)));
     }
-    std::array::from_fn(|k| {
-        let s = spanne(v, std::array::from_fn(|j| if j == k { 1.0 } else { 0.0 }));
-        p[k].clamp(s.0, s.1)
+    achsen.iter().fold(p, |p, a| {
+        let n = kreuz(a[0], a[1]);
+        let (s, d) = (spanne(v, n), skalar(p, n));
+        std::array::from_fn(|k| p[k] + n[k] * (d.clamp(s.0, s.1) - d))
     })
+}
+
+/// Zeigt der Schnitt in seiner Mitte echte Bildpunkte, ohne in der Ebene oder zwischen zwei Schichten zu mischen?
+pub fn echt(v: &Volumen, s: &Schnitt) -> bool {
+    gerade(v, [s.rechts, s.unten])
+        && achse(v, s.normale()).is_some_and(|a| {
+            let i = v.gitter.index(s.ort)[a];
+            (i - i.round()).abs() <= 0.02
+        })
 }
 
 /// Liegen beide Bildrichtungen, und damit auch die Tiefe, entlang der Aufnahme?
@@ -450,13 +492,78 @@ mod tests {
         for k in 0..3 {
             let achse = std::array::from_fn(|j| if j == k { 1.0 } else { 0.0 });
             let (a, b) = spanne(&v, achse);
-            let start = kreuzpunkt(&v, v.gitter.ort([20.0, 20.0, 10.0]));
+            let e = [Ebene::Axial, Ebene::Koronar, Ebene::Sagittal].map(Ebene::achsen);
+            let start = kreuzpunkt(&v, v.gitter.ort([20.0, 20.0, 10.0]), &e);
             for (weit, ziel) in [(-1e4, a), (1e4, b)] {
                 let mut p = start;
                 p[k] += weit;
-                let q = kreuzpunkt(&v, p);
+                let q = kreuzpunkt(&v, p, &e);
                 assert!((0..3).all(|j| (q[j] - if j == k { ziel } else { start[j] }).abs() < 1e-9), "{k} {q:?}");
             }
+        }
+    }
+
+    #[test]
+    fn ebenen_drehen() {
+        let mut e = [Ebene::Axial, Ebene::Koronar, Ebene::Sagittal].map(Ebene::achsen);
+        // Im axialen Bild 30° im Uhrzeigersinn: rechts im Bild (Patient links) wandert nach unten (hinten)
+        drehe_andere(&mut e, 0, 30f64.to_radians());
+        let (s, c) = (0.5, 0.75f64.sqrt());
+        let nah = |a: V3, b: V3| assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-12), "{a:?} {b:?}");
+        nah(e[0][0], [1.0, 0.0, 0.0]);
+        nah(e[1][0], [c, s, 0.0]);
+        nah(e[1][1], [0.0, 0.0, -1.0]);
+        nah(e[2][0], [-s, c, 0.0]);
+        let (name, grad, umgekehrt) = Ebene::naechste(e[1]);
+        assert!(name == Ebene::Koronar && (grad - 30.0).abs() < 1e-9 && !umgekehrt);
+        let mut hinten = [Ebene::Axial, Ebene::Koronar, Ebene::Sagittal].map(Ebene::achsen);
+        drehe_andere(&mut hinten, 0, 170f64.to_radians());
+        let (name, grad, umgekehrt) = Ebene::naechste(hinten[1]);
+        assert!(name == Ebene::Koronar && (grad - 10.0).abs() < 1e-9 && umgekehrt);
+        assert!(!Ebene::naechste(hinten[0]).2 && Ebene::naechste(hinten[2]).2);
+        // Viele kleine Drehungen: alles bleibt senkrecht, der Drehsinn der Bilder erhalten
+        for k in 0..5000 {
+            drehe_andere(&mut e, k % 3, 0.013 * (k % 7) as f64);
+        }
+        let n = e.map(|a| kreuz(a[0], a[1]));
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            assert!(skalar(n[a], n[b]).abs() < 1e-9);
+        }
+        for a in e {
+            assert!(skalar(a[0], a[1]).abs() < 1e-12 && (skalar(a[0], a[0]) - 1.0).abs() < 1e-12);
+        }
+        // Reihenfolge der Normalen: gespiegelt würde das Vorzeichen wechseln
+        let anfang = [Ebene::Axial, Ebene::Koronar, Ebene::Sagittal].map(|e| kreuz(e.achsen()[0], e.achsen()[1]));
+        let spat = |n: [V3; 3]| skalar(kreuz(n[0], n[1]), n[2]);
+        assert!((spat(n) - spat(anfang)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn schraege_ebene_trifft_beide_ziele() {
+        // Linearer Verlauf: Auch schräg stimmt jeder Wert mit seinem Ort überein
+        let v = volumen([40, 40, 20], axial(), |p| 3.0 * p[0] - 2.0 * p[1] + 0.5 * p[2]);
+        let mut e = [Ebene::Axial, Ebene::Koronar, Ebene::Sagittal].map(Ebene::achsen);
+        drehe_andere(&mut e, 1, -0.4);
+        drehe_andere(&mut e, 2, 0.3);
+        let mitte = v.gitter.ort([20.0, 20.0, 10.0]);
+        for a in e {
+            let s = Schnitt::durch(&v, a, kreuzpunkt(&v, mitte, &e), raster(&v, a));
+            assert!(!echt(&v, &s) && s.punkt_von(mitte).1.abs() < 1e-9);
+            let b = schnitt(&v, None, &s);
+            let mut da = 0;
+            for y in 0..s.masse[1] {
+                for x in 0..s.masse[0] {
+                    let p = s.ort_von(x as f64, y as f64);
+                    let i = v.gitter.index(p);
+                    // Der äußere halbe Bildpunkt wiederholt den Randwert
+                    if (0..3).all(|k| i[k] >= 0.0 && i[k] <= v.masse[k] as f64 - 1.0) {
+                        let soll = 3.0 * p[0] - 2.0 * p[1] + 0.5 * p[2];
+                        assert!((b[y * s.masse[0] + x] as f64 - soll).abs() < 1e-2);
+                        da += 1;
+                    }
+                }
+            }
+            assert!(da > 300, "{da}");
         }
     }
 
