@@ -323,30 +323,165 @@ fn kontrasttabelle_in_sonderfaellen() {
 
     // Unbrauchbare Tabelle: Hinweis und Fenster aus dem Inhalt statt schwarzem Bild
     let b = veraendert("voi_dunkel", |o| voi(o, reihe(0, 16, (0..1024).collect(), None)));
-    assert!(b.voi.is_none() && b.hinweis.is_some());
+    assert!(b.voi.is_none() && b.hinweise.len() == 1);
     assert!(b.grau(None, false).unwrap()[1023] > 250);
 }
 
+fn feld(o: &mut dicom_object::DefaultDicomObject, tag: dicom_core::Tag, vr: dicom_core::VR, v: &str) {
+    o.put(dicom_core::DataElement::new(tag, vr, v));
+}
+
 #[test]
-fn unklare_umrechnung_wird_abgelehnt() {
+fn unklare_umrechnung() {
     use dicom_core::{DataElement, VR};
     use dicom_dictionary_std::tags as t;
-    for (i, f) in [
-        (|o| cs(o, t::PIXEL_INTENSITY_RELATIONSHIP, "LOG")) as fn(&mut dicom_object::DefaultDicomObject),
-        |o| {
-            o.put(DataElement::new(t::RESCALE_SLOPE, VR::DS, "2"));
-        },
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let p = ordner(&format!("unklar{i}"));
-        let d = schreibe(&p, &CT, 32, 1, rumpf).unwrap().remove(0);
+    let p = ordner("unklar");
+    let d = schreibe(&p, &CT, 32, 1, rumpf).unwrap().remove(0);
+    let bild = |f: &dyn Fn(&mut dicom_object::DefaultDicomObject)| {
         let mut o = dicom_object::open_file(&d).unwrap();
-        rampe(&mut o);
-        o.put(DataElement::new(t::MODALITY_LUT_SEQUENCE, VR::SQ, reihe(0, 16, vec![1, 2], None)));
-        assert!(Bild::lade(&o, 0).is_ok());
         f(&mut o);
-        assert!(Bild::lade(&o, 0).is_err());
+        Bild::lade(&o, 0)
+    };
+    let tab = |o: &mut dicom_object::DefaultDicomObject| {
+        rampe(o);
+        o.put(DataElement::new(t::MODALITY_LUT_SEQUENCE, VR::SQ, reihe(0, 16, vec![7, 9], Some("US"))));
+    };
+    assert_eq!(bild(&tab).unwrap().messwert(1.0, 0.0), Some(9.0));
+    assert!(bild(&|o| { tab(o); feld(o, t::RESCALE_SLOPE, VR::DS, "2"); }).is_err(), "Tabelle und Formel");
+    // Angiographie: gespeicherte Werte zeigen und das im Bild vermerken
+    let xa = bild(&|o| { tab(o); cs(o, t::PIXEL_INTENSITY_RELATIONSHIP, "LOG"); }).unwrap();
+    assert_eq!((xa.messwert(1.0, 0.0), xa.einheit.as_str(), xa.hinweise.len()), (Some(1.0), "", 1));
+    assert!(bild(&|o| feld(o, t::RESCALE_SLOPE, VR::DS, "0")).is_err());
+    assert!(bild(&|o| feld(o, t::RESCALE_SLOPE, VR::DS, "eins")).is_err());
+    // PET: Einheit nur mit Umrechnung
+    let pet = |o: &mut dicom_object::DefaultDicomObject| {
+        cs(o, t::MODALITY, "PT");
+        cs(o, t::UNITS, "BQML");
+    };
+    assert_eq!(bild(&pet).unwrap().einheit, "Bq/ml");
+    assert_eq!(bild(&|o| { pet(o); o.remove_element(t::RESCALE_SLOPE); }).unwrap().einheit, "");
+}
+
+#[test]
+fn hinweise_seitenverhaeltnis_und_tiere() {
+    use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
+    use dicom_dictionary_std::tags as t;
+    let b = veraendert("hinweise", |o| {
+        o.put(DataElement::new(Tag(0x6000, 0x3000), VR::OW, PrimitiveValue::U16(vec![0; 64].into())));
+        cs(o, t::SHUTTER_SHAPE, "RECTANGULAR");
+        cs(o, t::ANATOMICAL_ORIENTATION_TYPE, "QUADRUPED");
+    });
+    assert_eq!(b.hinweise.len(), 2);
+    assert_eq!(b.raender(), None);
+    let b = veraendert("aspekt", |o| {
+        o.remove_element(t::PIXEL_SPACING);
+        feld(o, t::PIXEL_ASPECT_RATIO, VR::IS, "4\\3");
+    });
+    assert!((b.seitenverhaeltnis() - 4.0 / 3.0).abs() < 1e-12);
+    assert_eq!(b.strecke((0.0, 0.0), (0.0, 3.0)), (4.0, "Bildpunktbreiten"));
+    assert!(b.hinweise.is_empty());
+}
+
+#[test]
+fn berechnetes_fenster_nutzt_die_ganze_spanne() {
+    use dicom_core::VR;
+    use dicom_dictionary_std::tags as t;
+    // Werte 0 bis 10,23
+    let b = veraendert("klein", |o| {
+        rampe(o);
+        feld(o, t::RESCALE_SLOPE, VR::DS, "0.01");
+        feld(o, t::RESCALE_INTERCEPT, VR::DS, "0");
+    });
+    let f = Fenster { mitte: 1.0, breite: 2.0 };
+    let g = b.grau(Some(f), false).unwrap();
+    // 0 schwarz, 1,00 mittelgrau, 1,50 noch nicht weiß, 2,00 weiß
+    assert_eq!([0, 100, 150, 200].map(|i| g[i]), [0, 128, 191, 255]);
+}
+
+/// Verpackt einen Datenstrom als komprimierte DICOM-Datei
+fn verpackt(name: &str, ts: &str, strom: Vec<u8>, art: &str, farben: u16, (bits, groesse): (u16, u16)) -> anyhow::Result<Bild> {
+    use dicom_core::{DataElement, VR, value::PixelFragmentSequence};
+    use dicom_dictionary_std::tags as t;
+    let d = schreibe(&ordner(name), &CT, groesse, 1, rumpf)?.remove(0);
+    let mut o = dicom_object::open_file(&d)?;
+    o.meta_mut().transfer_syntax = ts.into();
+    cs(&mut o, t::PHOTOMETRIC_INTERPRETATION, art);
+    feld(&mut o, t::RESCALE_INTERCEPT, VR::DS, "0");
+    let belegt = if bits > 8 { 16 } else { 8 };
+    for (x, v) in [(t::SAMPLES_PER_PIXEL, farben), (t::PLANAR_CONFIGURATION, 0), (t::BITS_ALLOCATED, belegt), (t::BITS_STORED, bits), (t::HIGH_BIT, bits - 1), (t::PIXEL_REPRESENTATION, 0)] {
+        us(&mut o, x, vec![v]);
     }
+    let mut strom = strom;
+    if strom.len() % 2 == 1 {
+        strom.push(0);
+    }
+    o.put(DataElement::new(t::PIXEL_DATA, VR::OB, PixelFragmentSequence::new_fragments(vec![strom])));
+    // Über die Platte, damit auch das Lesen der Datei geprüft ist
+    o.write_to_file(&d)?;
+    Bild::lade(&dicom_object::open_file(&d)?, 0)
+}
+
+#[test]
+fn jpeg_farben_aus_echtem_datenstrom() {
+    use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
+    const TS: &str = "1.2.840.10008.1.2.4.50";
+    let kodiere = |punkt: [u8; 3], art| {
+        let mut d = Vec::new();
+        let mut e = Encoder::new(&mut d, 100);
+        e.set_sampling_factor(SamplingFactor::F_1_1);
+        e.encode(&punkt.repeat(16 * 16), 16, 16, art).unwrap();
+        d
+    };
+    // JFIF-Marke entfernen und auf Wunsch eine Adobe-Marke einsetzen
+    let ohne_jfif = |d: Vec<u8>, adobe: Option<u8>| {
+        assert_eq!(d[2..4], [0xFF, 0xE0]);
+        let ab = 4 + u16::from_be_bytes([d[4], d[5]]) as usize;
+        let mut n = vec![0xFF, 0xD8];
+        if let Some(a) = adobe {
+            n.extend([0xFF, 0xEE, 0, 14]);
+            n.extend(b"Adobe\0\x64\0\0\0\0");
+            n.push(a);
+        }
+        n.extend(&d[ab..]);
+        n
+    };
+    let nah = |b: &Bild, soll: [u8; 3]| {
+        let tomela::bild::Pixel::Rgb(v) = &b.pixel else { panic!("kein Farbbild") };
+        assert!(v[..3].iter().zip(soll).all(|(a, b)| a.abs_diff(b) <= 3), "{:?} statt {soll:?}", &v[..3]);
+    };
+    let rot = [200, 30, 40];
+    // Üblich: YCbCr im Datenstrom, gleich wie die Datei es nennt
+    for art in ["YBR_FULL_422", "RGB"] {
+        let b = verpackt(&format!("jpeg_{art}"), TS, kodiere(rot, ColorType::Rgb), art, 3, (8, 16)).unwrap();
+        nah(&b, rot);
+        assert!(b.hinweise.is_empty());
+    }
+    // Echtes RGB mit Adobe-Marke 0: keine zweite Umrechnung
+    let roh = kodiere(rot, ColorType::Ycbcr);
+    let b = verpackt("jpeg_rgb", TS, ohne_jfif(roh.clone(), Some(0)), "RGB", 3, (8, 16)).unwrap();
+    nah(&b, rot);
+    assert!(b.hinweise.is_empty());
+    // Ohne jede Marke und „RGB“: nicht entscheidbar, also Hinweis im Bild
+    assert_eq!(verpackt("jpeg_unklar", TS, ohne_jfif(roh, None), "RGB", 3, (8, 16)).unwrap().hinweise.len(), 1);
+    // Bildmaße der Datei weichen vom Datenstrom ab
+    assert!(verpackt("jpeg_masse", TS, kodiere(rot, ColorType::Rgb), "RGB", 3, (8, 32)).is_err());
+    // Graustufen
+    let mut d = Vec::new();
+    Encoder::new(&mut d, 100).encode(&[77; 256], 16, 16, ColorType::Luma).unwrap();
+    let b = verpackt("jpeg_grau", TS, d, "MONOCHROME2", 1, (8, 16)).unwrap();
+    assert!((b.messwert(3.0, 3.0).unwrap() - 77.0).abs() <= 1.0);
+}
+
+#[test]
+fn jpegls_aus_echtem_datenstrom() {
+    use charls::{CharLS, FrameInfo};
+    let werte: Vec<u16> = (0..256).map(|i| i * 16).collect();
+    let bytes: Vec<u8> = werte.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let info = |b| FrameInfo { width: 16, height: 16, bits_per_sample: b, component_count: 1 };
+    let d = CharLS::default().encode(info(12), 0, &bytes).unwrap();
+    const TS: &str = "1.2.840.10008.1.2.4.80";
+    let b = verpackt("ls12", TS, d.clone(), "MONOCHROME2", 1, (12, 16)).unwrap();
+    assert_eq!(b.messwert(5.0, 3.0), Some(53.0 * 16.0));
+    assert!(verpackt("ls_bits", TS, d.clone(), "MONOCHROME2", 1, (8, 16)).is_err(), "12 Bit in 8-Bit-Bild");
+    assert!(verpackt("ls_masse", TS, d, "MONOCHROME2", 1, (12, 8)).is_err(), "Datenstrom größer als die Datei angibt");
 }

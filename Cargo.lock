@@ -2111,6 +2111,8 @@ dependencies = [
  "dicom-pixeldata",
  "glib-build-tools",
  "gtk4",
+ "jpeg-decoder",
+ "jpeg-encoder",
  "libadwaita",
  "walkdir",
 ]

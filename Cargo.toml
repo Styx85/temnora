@@ -23,10 +23,12 @@ dicom-object = "0.10"
 # JPEG 2000 (openjp2) und JPEG-LS (charls) kommen in PACS-Exporten häufig vor
 dicom-pixeldata = { version = "0.10", features = ["openjp2", "charls"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+jpeg-decoder = "0.3"
 walkdir = "3"
 
 [dev-dependencies]
 charls = "0.4"
+jpeg-encoder = "0.7"
 
 [build-dependencies]
 glib-build-tools = "0.22"

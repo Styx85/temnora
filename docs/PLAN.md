@@ -86,6 +86,7 @@ Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Archivbetrieb, Arbeitsliste
 - `modell.rs` Dateien lesen, Serien bilden, sortieren (nur Kopfdaten)
 - `geometrie.rs` Lage im Patienten, Seitenangaben
 - `bild.rs` Bildpunkte, Messwerte, Fensterung, Strecken
+- `datenstrom.rs` Kopfdaten komprimierter Bilder gegen die DICOM-Felder prüfen
 - `tabelle.rs` Umrechnungs- und Kontrasttabellen, Farbpaletten
 - `lader.rs` Vorausladen in Arbeitsfäden, Speicher begrenzt auf 1,5 GB
 - `ansicht.rs` Bildfläche, `hauptfenster.rs` Fenster, Liste, Aktionen
@@ -102,10 +103,11 @@ Noch nie unter Windows gebaut oder gestartet. GTK4 und libadwaita gibt es dort �
 
 ## Bekannte Lücken
 - Abgelehnt mit Meldung: segmentierte Farbpaletten, YBR mit mehr als 8 Bit, YBR 4:2:0, Graustufenbilder mit Farbüberlagerung,
-  JPEG mit 12 Bit, Röntgen/Angiographie mit Tabelle zur Strahlintensität (LOG, DISP), 32 Bit in Big Endian
-- Unbrauchbare Kontrasttabelle: Fenster aus dem Bildinhalt, mit Hinweis im Bild
-- Overlays (Gruppe 60xx) und Bildschirmmasken (Shutter) werden nicht angezeigt
+  JPEG mit 12 Bit, 32 Bit in Big Endian, abweichende Bildmaße im Datenstrom,
+  verlustfreies JPEG mit Neustartmarken, JPEG 2000 mit widersprüchlichen Angaben zu Vorzeichen oder Farbe
+- Nur mit Hinweis im Bild: Overlays (Gruppe 60xx) und Blendenmasken (Shutter) fehlen, unbrauchbare Kontrasttabelle,
+  unklare Farben in JPEG, Tabelle zur Strahlintensität (LOG, DISP) nicht angewandt
 - Gibt eine Datei mehrere Fenster oder Kontrasttabellen vor, gilt die erste; Fenster geht vor Tabelle
-- JPEG-Farbbilder: Ob RGB oder YBR vorliegt, entscheidet der Dekoder anhand des Datenstroms, nicht die Angabe der Datei
-- Komprimierte Formate noch nicht mit echten Dateien geprüft
+- JPEG, JPEG-LS: mit selbst erzeugten Datenströmen geprüft; JPEG 2000, HTJ2K, RLE und JPEG verlustfrei noch gar nicht,
+  echte Klinikdateien bei keinem Verfahren
 - Nur deutsch

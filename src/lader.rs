@@ -195,7 +195,8 @@ fn raeume(z: &mut Zustand, grenze: usize) {
             z.bytes -= b.bytes();
         }
         if rang(&k) != usize::MAX {
-            z.grenzrang = Some(rang(&k));
+            // Nie wieder ansteigen lassen, sonst lädt und verwirft der Lader dasselbe Bild
+            z.grenzrang = Some(z.grenzrang.map_or(rang(&k), |g| g.min(rang(&k))));
         }
     }
 }

@@ -34,7 +34,7 @@ pub struct Innen {
     textur: RefCell<Option<gdk::Texture>>,
     /// Vom Benutzer eingestelltes Fenster, gilt für die ganze Serie
     eigenes: Cell<Option<Fenster>>,
-    /// Aus dem ersten Bild der Serie berechnet, falls die Datei keins vorgibt
+    /// Aus dem Bildinhalt berechnet, falls die Datei keins vorgibt; bei Schichten für die ganze Serie gleich
     berechnet: Cell<Option<Fenster>>,
     umkehren: Cell<bool>,
     zoom: Cell<f64>,
@@ -200,7 +200,8 @@ impl Innen {
         match self.lader().hole(k) {
             Some(Ok(b)) => {
                 let grau = !matches!(b.pixel, crate::bild::Pixel::Rgb(_));
-                if grau && b.fenster.is_none() && b.voi.is_none() && self.berechnet.get().is_none() {
+                if grau && b.fenster.is_none() && b.voi.is_none() && (b.lage.is_none() || self.berechnet.get().is_none()) {
+                    // Aufnahmen ohne Lage (Röntgen) sind voneinander unabhängig: je Bild neu rechnen
                     self.berechnet.set(Some(b.fenster_aus_inhalt()));
                 }
                 self.bild.replace(Some(b));
@@ -269,6 +270,12 @@ impl Innen {
         if let Some(e) = &*self.fehler.borrow() {
             self.text(s, e, 0.5, 0.5, &gdk::RGBA::new(1.0, 0.6, 0.5, 1.0));
         }
+        // Einschränkungen stehen immer im Bild, auch ohne Beschriftung
+        if let Some(b) = self.bild.borrow().as_ref()
+            && !b.hinweise.is_empty()
+        {
+            self.text(s, &b.hinweise.join("\n"), 0.5, 0.93, &gdk::RGBA::new(1.0, 0.7, 0.3, 1.0));
+        }
         if self.beschriftung.get() && self.serie.get().is_some() {
             self.zeichne_texte(s);
         }
@@ -326,10 +333,13 @@ impl Innen {
         }
         match self.fenster() {
             _ if matches!(b.pixel, crate::bild::Pixel::Rgb(_)) => {}
-            Some(f) => links.push(format!("Fenster {} / {}", zahl(f.mitte), zahl(f.breite))),
+            Some(f) => {
+                let zusatz = if self.eigenes.get().is_none() && b.fenster.is_none() { " (berechnet)" } else { "" };
+                links.push(format!("Fenster {} / {}{zusatz}", zahl(f.mitte), zahl(f.breite)));
+            }
             None => links.push("Kontrast nach Datei".into()),
         }
-        links.extend(b.hinweis.map(String::from));
+
         self.text(s, &links.join("\n"), 0.0, 1.0, &weiss);
         if let Some([li, re, ob, un]) = b.raender() {
             self.text(s, &li, 0.0, 0.5, &gelb);
@@ -391,7 +401,12 @@ fn komma(v: f64, stellen: usize) -> String {
 }
 
 fn zahl(v: f64) -> String {
-    komma(v, if v.abs() >= 100.0 || v == v.round() { 0 } else if v.abs() >= 1.0 { 1 } else { 3 })
+    let b = v.abs();
+    if b < 1e-6 && b > 0.0 {
+        return format!("{v:.2e}").replace('.', ",");
+    }
+    // Unter 1 drei gültige Stellen, damit kleine Messwerte nicht als 0 erscheinen
+    komma(v, if b >= 100.0 || v == v.round() { 0 } else if b >= 1.0 { 1 } else { (2.0 - b.log10().floor()) as usize })
 }
 
 impl Ansicht {
@@ -607,8 +622,10 @@ impl Ansicht {
                         // Waagerecht Breite (Kontrast), senkrecht Mitte (Helligkeit: nach oben heller)
                         let f = i.fenster().or_else(|| i.bild.borrow().as_ref()?.fenster_aus_tabelle());
                         if let Some(f) = f {
+                            let dunkelt = i.bild.borrow().as_ref().is_some_and(|b| b.dunkelt(i.umkehren.get()));
+                            let richtung = if dunkelt { -1.0 } else { 1.0 };
                             let breite = (f.breite * (dx / 250.0).exp()).clamp(1e-6, 1e9);
-                            a.setze_fenster(Some(Fenster { breite, mitte: f.mitte + dy * f.breite / 400.0 }));
+                            a.setze_fenster(Some(Fenster { breite, mitte: f.mitte + dy * f.breite / 400.0 * richtung }));
                         }
                     }
                 }
@@ -627,5 +644,16 @@ impl Ansicht {
             });
             self.add_controller(z);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zahlen_mit_gueltigen_stellen() {
+        assert_eq!([0.00085, 0.0004, 0.5, 1.25, 7.0, 0.0, -1000.0, 123.4].map(zahl), ["0,000850", "0,000400", "0,500", "1,2", "7", "0", "-1000", "123"]);
+        assert_eq!(zahl(1.5e-9), "1,50e-9");
     }
 }

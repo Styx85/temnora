@@ -1,11 +1,13 @@
 //! Ein Einzelbild: Bildpunkte entpacken, in Messwerte umrechnen, fenstern, messen.
+use crate::datenstrom::{Kopf, einzelbild};
 use crate::geometrie::Lage;
 use crate::tabelle::{Palette, Tabelle};
 use crate::tags;
 use anyhow::{Context, Result, bail, ensure};
 use dicom_dictionary_std::tags as t;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use dicom_object::DefaultDicomObject;
 use dicom_pixeldata::{PhotometricInterpretation, PixelDecoder, PixelRepresentation, PlanarConfiguration};
+use jpeg_decoder::ColorTransform;
 use std::borrow::Cow;
 
 pub enum Pixel {
@@ -49,6 +51,7 @@ struct Quelle<'a> {
     vorzeichen: bool,
     planar: PlanarConfiguration,
     art: PhotometricInterpretation,
+    hinweis: Option<&'static str>,
 }
 
 pub struct Bild {
@@ -58,10 +61,14 @@ pub struct Bild {
     umrechnung: Umrechnung,
     /// Kontrasttabelle aus der Datei; nur gesetzt, wenn diese kein Fenster vorgibt
     pub voi: Option<Tabelle>,
-    /// Einschränkung, die im Bild stehen muss
-    pub hinweis: Option<&'static str>,
+    /// Einschränkungen, die immer im Bild stehen müssen
+    pub hinweise: Vec<&'static str>,
     /// Patientenrichtung an den Bildrändern ohne räumliche Lage (Röntgen): links, rechts, oben, unten
     pub randangabe: Option<[String; 4]>,
+    /// Bei vierbeinigen Tieren bedeuten die Richtungsbuchstaben etwas anderes
+    tier: bool,
+    /// Punkthöhe zu Punktbreite, wenn die Datei nur dieses Verhältnis nennt
+    verhaeltnis: Option<f64>,
     /// Fenster aus der Datei, falls vorhanden
     pub fenster: Option<Fenster>,
     pub kennlinie: Kennlinie,
@@ -87,79 +94,43 @@ fn wert(roh: u32, schieben: u32, bits: u32, vorzeichen: bool) -> i64 {
     }
 }
 
-/// Farbformat der entpackten Daten. Die Bibliothek meldet nach jedem Dekoder „RGB“, auch wenn
-/// dieser nur entpackt hat; dann zählt die Angabe der Datei.
-fn farbformat(ts: &str, datei: &str, gemeldet: &PhotometricInterpretation) -> Result<PhotometricInterpretation> {
-    let ts = ts.trim_end_matches('\0');
-    let aus_datei = || match datei {
+const JPEG: [&str; 4] = ["1.2.840.10008.1.2.4.50", "1.2.840.10008.1.2.4.51", "1.2.840.10008.1.2.4.57", "1.2.840.10008.1.2.4.70"];
+const JPEG_LS: [&str; 2] = ["1.2.840.10008.1.2.4.80", "1.2.840.10008.1.2.4.81"];
+const JPEG_2000: [&str; 7] = [
+    "1.2.840.10008.1.2.4.90",
+    "1.2.840.10008.1.2.4.91",
+    "1.2.840.10008.1.2.4.92",
+    "1.2.840.10008.1.2.4.93",
+    "1.2.840.10008.1.2.4.201",
+    "1.2.840.10008.1.2.4.202",
+    "1.2.840.10008.1.2.4.203",
+];
+/// Verfahren, die Bytes nur verpacken: RLE, „Encapsulated Uncompressed“, „Deflated Image Frame“
+const VERPACKT: [&str; 3] = ["1.2.840.10008.1.2.5", "1.2.840.10008.1.2.1.98", "1.2.840.10008.1.2.8.1"];
+
+/// Farbformat nach dem Entpacken komprimierter Bilder (außer verlustbehaftetem JPEG). Die Bibliothek meldet
+/// immer „RGB“, auch wenn sie nur entpackt hat; deshalb zählt die Angabe der Datei.
+fn farbformat(ts: &str, datei: &str) -> Result<PhotometricInterpretation> {
+    match datei {
         "RGB" => Ok(PhotometricInterpretation::Rgb),
-        // Nur JPEG 2000 macht diese Umrechnung beim Entpacken selbst rückgängig
-        "YBR_RCT" | "YBR_ICT" if matches!(&ts[..ts.len() - 1], "1.2.840.10008.1.2.4.9" | "1.2.840.10008.1.2.4.20") => {
-            Ok(PhotometricInterpretation::Rgb)
-        }
         "YBR_FULL" => Ok(PhotometricInterpretation::YbrFull),
+        // Nur JPEG 2000 macht diese Umrechnung beim Entpacken selbst rückgängig
+        "YBR_RCT" | "YBR_ICT" if JPEG_2000.contains(&ts) => Ok(PhotometricInterpretation::Rgb),
         x => bail!("Farbformat {x} wird in dieser Kompression nicht unterstützt"),
-    };
-    match ts {
-        // RLE, JPEG verlustfrei, JPEG 2000
-        "1.2.840.10008.1.2.5" | "1.2.840.10008.1.2.4.57" | "1.2.840.10008.1.2.4.70" | "1.2.840.10008.1.2.4.90"
-        | "1.2.840.10008.1.2.4.91" => aus_datei(),
-        // JPEG-LS und HTJ2K: entpackt wird nur, was in der Datei steht
-        "1.2.840.10008.1.2.4.80" | "1.2.840.10008.1.2.4.81" | "1.2.840.10008.1.2.4.201" | "1.2.840.10008.1.2.4.202"
-        | "1.2.840.10008.1.2.4.203" => aus_datei(),
-        _ => Ok(gemeldet.clone()),
     }
 }
 
-/// Bittiefe aus dem JPEG-Datenstrom (SOF-Kennung)
-fn jpeg_bittiefe(d: &[u8]) -> Option<u8> {
-    let mut i = 2;
-    if d.get(..2)? != [0xFF, 0xD8] {
-        return None;
-    }
-    loop {
-        if *d.get(i)? != 0xFF {
-            return None;
-        }
-        let m = *d.get(i + 1)?;
-        match m {
-            0xFF => i += 1, // Füllbyte
-            0xF7 => return d.get(i + 4).copied(), // JPEG-LS
-            0xC0..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) => return d.get(i + 4).copied(),
-            0xDA | 0xD9 => return None,
-            _ => i += 2 + u16::from_be_bytes([*d.get(i + 2)?, *d.get(i + 3)?]) as usize,
-        }
-    }
-}
-
-/// Ein 8-Bit-JPEG in einem 16-Bit-Bild füllt nur den halben Puffer: lieber ablehnen als falsch zeigen.
-fn pruefe_jpeg(o: &InMemDicomObject, belegt: u16) -> Result<()> {
-    let teile = o.get(t::PIXEL_DATA).and_then(|e| e.fragments()).unwrap_or(&[]);
-    for t in teile {
-        if let Some(b) = jpeg_bittiefe(t) {
-            ensure!((b > 8) == (belegt > 8), "Datenstrom mit {b} Bit passt nicht zu {belegt} Bit je Bildpunkt");
-        }
-    }
-    Ok(())
-}
-
-/// Legt der JPEG-LS-Datenstrom die Farben nacheinander ab (ILV 0) statt je Bildpunkt?
-fn jpegls_flaechenweise(d: &[u8]) -> Option<bool> {
-    let mut i = 2;
-    if d.get(..2)? != [0xFF, 0xD8] {
-        return None;
-    }
-    loop {
-        if *d.get(i)? != 0xFF {
-            return None;
-        }
-        match *d.get(i + 1)? {
-            0xFF => i += 1,
-            // SOS: Länge, Zahl der Farben im Durchgang, je Farbe 2 Byte, NEAR, ILV
-            0xDA => return d.get(i + 6 + 2 * *d.get(i + 4)? as usize).map(|ilv| *ilv == 0),
-            0xD9 => return None,
-            _ => i += 2 + u16::from_be_bytes([*d.get(i + 2)?, *d.get(i + 3)?]) as usize,
-        }
+/// Welche Farben enthält ein verlustbehaftetes JPEG? Der Datenstrom geht vor, denn viele Dateien tragen
+/// fälschlich „RGB“. Zweiter Wert: Die Angaben reichen nicht aus oder widersprechen sich.
+fn jpeg_farben(k: &Kopf, datei: &str) -> (ColorTransform, bool) {
+    use ColorTransform::{RGB, YCbCr};
+    let datei_ybr = datei.starts_with("YBR");
+    let rgb_belegt = k.adobe == Some(0) || k.kennungen == b"RGB";
+    match (k.adobe, k.kennungen.as_slice()) {
+        (Some(0), _) | (None, b"RGB") if !k.jfif => (RGB, datei_ybr || k.grob),
+        (Some(1), _) => (YCbCr, false),
+        _ if k.jfif || datei_ybr || k.grob => (YCbCr, k.jfif && rgb_belegt),
+        _ => (YCbCr, true),
     }
 }
 
@@ -197,23 +168,23 @@ fn quelle(o: &DefaultDicomObject, rahmen: u32) -> Result<Quelle<'_>> {
             vorzeichen: false,
             planar: PlanarConfiguration::Standard,
             art: PhotometricInterpretation::YbrFull,
+            hinweis: None,
         });
     }
-    let d = o.decode_pixel_data_frame(rahmen).context("Bild lässt sich nicht entpacken")?;
-    let farben = d.samples_per_pixel() as usize;
-    let mut planar = d.planar_configuration();
-    let mut art = d.photometric_interpretation().clone();
-    if farben == 3 {
-        art = farbformat(&ts, &datei, &art)?;
-        if matches!(ts.as_str(), "1.2.840.10008.1.2.4.80" | "1.2.840.10008.1.2.4.81") {
-            let ilv: Vec<bool> = punkte.fragments().unwrap_or(&[]).iter().filter_map(|f| jpegls_flaechenweise(f)).collect();
-            ensure!(!ilv.is_empty() && ilv.iter().all(|x| *x == ilv[0]), "Anordnung der Farben in JPEG-LS unklar");
-            planar = if ilv[0] { PlanarConfiguration::PixelFirst } else { PlanarConfiguration::Standard };
-        }
+    if komprimiert && !VERPACKT.contains(&ts.as_str()) {
+        return komprimierte_quelle(o, rahmen, &ts, &datei);
     }
-    pruefe_jpeg(o, d.bits_allocated())?;
+    let d = o.decode_pixel_data_frame(rahmen).context("Bild lässt sich nicht entpacken")?;
     // Bei Big Endian blieben die beiden Hälften von 32-Bit-Werten vertauscht
     ensure!(ts != "1.2.840.10008.1.2.2" || d.bits_allocated() <= 16, "32 Bit in Big Endian werden nicht unterstützt");
+    let farben = d.samples_per_pixel() as usize;
+    let art = if komprimiert && farben == 3 { farbformat(&ts, &datei)? } else { d.photometric_interpretation().clone() };
+    // RLE liefert die Farben je Bildpunkt; die beiden anderen lassen die Anordnung der Datei
+    let planar = if komprimiert && ts != VERPACKT[0] && tags::ganz(o, t::PLANAR_CONFIGURATION) == Some(1) {
+        PlanarConfiguration::PixelFirst
+    } else {
+        d.planar_configuration()
+    };
     Ok(Quelle {
         breite: d.columns() as usize,
         hoehe: d.rows() as usize,
@@ -224,8 +195,88 @@ fn quelle(o: &DefaultDicomObject, rahmen: u32) -> Result<Quelle<'_>> {
         vorzeichen: d.pixel_representation() == PixelRepresentation::Signed,
         planar,
         art,
+        hinweis: None,
         daten: d.into_data().into(),
     })
+}
+
+fn komprimierte_quelle<'a>(o: &'a DefaultDicomObject, rahmen: u32, ts: &str, datei: &str) -> Result<Quelle<'a>> {
+    let feld = |x, name| tags::ganz(o, x).filter(|v| (0..=65535).contains(v)).with_context(|| format!("{name} fehlt"));
+    let (breite, hoehe) = (feld(t::COLUMNS, "Breite")? as usize, feld(t::ROWS, "Höhe")? as usize);
+    let farben = feld(t::SAMPLES_PER_PIXEL, "Zahl der Farben")? as usize;
+    let mut belegt = feld(t::BITS_ALLOCATED, "Bittiefe")? as u32;
+    let bits = feld(t::BITS_STORED, "Bittiefe")? as u32;
+    let hoch = feld(t::HIGH_BIT, "Bittiefe")? as u32;
+    let vorzeichen = feld(t::PIXEL_REPRESENTATION, "Vorzeichenangabe")? == 1;
+    ensure!(matches!(belegt, 8 | 16), "{belegt} Bit je Bildpunkt werden in dieser Kompression nicht unterstützt");
+
+    let strom = einzelbild(o, rahmen)?;
+    let k = Kopf::lies(&strom).context("Komprimierte Bilddaten nicht lesbar")?;
+    ensure!(
+        (k.breite, k.hoehe, k.farben) == (breite, hoehe, farben),
+        "Bildmaße im Datenstrom ({} × {}, {} Farben) passen nicht zur Datei ({breite} × {hoehe}, {farben})",
+        k.breite,
+        k.hoehe,
+        k.farben
+    );
+    ensure!(k.bits <= belegt, "Datenstrom mit {} Bit passt nicht zu {belegt} Bit je Bildpunkt", k.bits);
+
+    let mut art = match datei {
+        "MONOCHROME1" => PhotometricInterpretation::Monochrome1,
+        "MONOCHROME2" => PhotometricInterpretation::Monochrome2,
+        "PALETTE COLOR" => PhotometricInterpretation::PaletteColor,
+        x if farben == 1 => bail!("Farbformat {x} wird nicht unterstützt"),
+        _ => PhotometricInterpretation::Rgb,
+    };
+    let mut planar = PlanarConfiguration::Standard;
+    let mut hinweis = None;
+    let daten = if JPEG.contains(&ts) {
+        let mut dek = jpeg_decoder::Decoder::new(&*strom);
+        if farben == 3 && matches!(ts, "1.2.840.10008.1.2.4.50" | "1.2.840.10008.1.2.4.51") {
+            ensure!(!datei.starts_with("YBR_PARTIAL"), "Farbformat {datei} wird nicht unterstützt");
+            let (umrechnung, unklar) = jpeg_farben(&k, datei);
+            dek.set_color_transform(umrechnung);
+            hinweis = unklar.then_some("Farben unsicher: Angaben der Datei sind unklar");
+        } else if farben == 3 {
+            art = farbformat(ts, datei)?;
+        }
+        // Beides rechnet der Dekoder bei verlustfreiem JPEG falsch, ohne einen Fehler zu melden
+        let verlustfrei = matches!(ts, "1.2.840.10008.1.2.4.57" | "1.2.840.10008.1.2.4.70");
+        ensure!(!verlustfrei || !(k.neustart || k.gekappt), "Verlustfreies JPEG mit Neustartmarken wird nicht unterstützt");
+        let d = dek.decode().context("Bild lässt sich nicht entpacken")?;
+        if belegt == 16 && k.bits <= 8 {
+            // 8-Bit-Datenstrom für ein Bild, das auch nur 8 Bit nutzt
+            ensure!(bits <= 8 && hoch < 8, "Datenstrom mit {} Bit passt nicht zu {bits} genutzten Bit", k.bits);
+            belegt = 8;
+        }
+        d
+    } else {
+        ensure!(JPEG_LS.contains(&ts) || JPEG_2000.contains(&ts), "Kompression {ts} wird nicht unterstützt");
+        ensure!((k.bits > 8) == (belegt > 8) || JPEG_2000.contains(&ts), "Datenstrom mit {} Bit passt nicht zu {belegt} Bit je Bildpunkt", k.bits);
+        if farben == 3 {
+            art = farbformat(ts, datei)?;
+        }
+        if let (Some(vz), Some(umgerechnet)) = (k.vorzeichen, k.umgerechnet) {
+            ensure!(vz == vorzeichen, "Vorzeichenangabe im Datenstrom passt nicht zur Datei");
+            ensure!(!k.grob, "Gröber abgetastete Farben in JPEG 2000 werden nicht unterstützt");
+            // Der Dekoder macht genau das rückgängig, was im Datenstrom steht
+            let passt = match datei {
+                "YBR_RCT" | "YBR_ICT" => umgerechnet,
+                "YBR_FULL" => !umgerechnet,
+                _ => true,
+            };
+            ensure!(farben != 3 || passt, "Farbangaben im Datenstrom passen nicht zur Datei ({datei})");
+        }
+        if JPEG_LS.contains(&ts) && farben == 3 {
+            planar = match k.flaechenweise.context("Anordnung der Farben in JPEG-LS unklar")? {
+                true => PlanarConfiguration::PixelFirst,
+                false => PlanarConfiguration::Standard,
+            };
+        }
+        o.decode_pixel_data_frame(rahmen).context("Bild lässt sich nicht entpacken")?.into_data()
+    };
+    ensure!(daten.len() == breite * hoehe * farben * (belegt as usize / 8), "Entpackte Bilddaten haben die falsche Länge");
+    Ok(Quelle { breite, hoehe, farben, belegt, bits, hoch, vorzeichen, planar, art, hinweis, daten: daten.into() })
 }
 
 impl Bild {
@@ -274,24 +325,28 @@ impl Bild {
         };
 
         let um = tags::gruppe(o, rahmen, t::PIXEL_VALUE_TRANSFORMATION_SEQUENCE);
-        let reihe = tags::erstes(o, t::MODALITY_LUT_SEQUENCE, 0);
+        let grau = !matches!(pixel, Pixel::Rgb(_));
+        let mut hinweise: Vec<&'static str> = q.hinweis.into_iter().collect();
+        let (steigung, achse) = if grau {
+            (tags::zahl_streng(um, t::RESCALE_SLOPE)?, tags::zahl_streng(um, t::RESCALE_INTERCEPT)?)
+        } else {
+            (None, None)
+        };
+        ensure!(steigung != Some(0.0), "Umrechnung in Messwerte ist ungültig (Steigung 0)");
+        // Einheiten nur, wenn die Umrechnung wirklich in der Datei steht
+        let umgerechnet = steigung.is_some() && achse.is_some();
+        let mut reihe = tags::erstes(o, t::MODALITY_LUT_SEQUENCE, 0).filter(|_| grau);
+        if reihe.is_some() && matches!(tags::text(o, t::PIXEL_INTENSITY_RELATIONSHIP).as_deref(), Some("LOG" | "DISP")) {
+            // Hier führt die Tabelle zurück zur Strahlintensität (PS3.3 C.8.7.1.1.2), nicht zum Anzeigewert
+            reihe = None;
+            hinweise.push("Werte ohne Umrechnung in Strahlintensität");
+        }
         let umrechnung = if let Some(r) = reihe {
             // Die Norm erlaubt nur eines von beiden (PS3.3 C.11.1); welches gilt, wäre geraten
-            ensure!(
-                tags::zahl(um, t::RESCALE_SLOPE).is_none() && tags::zahl(um, t::RESCALE_INTERCEPT).is_none(),
-                "Umrechnung doppelt angegeben (Tabelle und Formel)"
-            );
-            // Bei LOG und DISP führt die Tabelle zurück zur Strahlintensität (PS3.3 C.8.7.1.1.2), nicht zum Anzeigewert
-            ensure!(
-                !matches!(tags::text(o, t::PIXEL_INTENSITY_RELATIONSHIP).as_deref(), Some("LOG" | "DISP")),
-                "Röntgenbild mit Tabelle zur Strahlintensität wird noch nicht unterstützt"
-            );
+            ensure!(steigung.is_none() && achse.is_none(), "Umrechnung doppelt angegeben (Tabelle und Formel)");
             Umrechnung::Tabelle(Tabelle::lies(r, t::LUT_DESCRIPTOR, t::LUT_DATA, roh_bereich).context("Umrechnungstabelle")?)
         } else {
-            Umrechnung::Gerade {
-                steigung: tags::zahl(um, t::RESCALE_SLOPE).filter(|s| *s != 0.0).unwrap_or(1.0),
-                achse: tags::zahl(um, t::RESCALE_INTERCEPT).unwrap_or(0.0),
-            }
+            Umrechnung::Gerade { steigung: steigung.unwrap_or(1.0), achse: achse.unwrap_or(0.0) }
         };
 
         let voi = tags::gruppe(o, rahmen, t::FRAME_VOILUT_SEQUENCE);
@@ -301,7 +356,6 @@ impl Bild {
         };
         let voi_reihe = tags::erstes(voi, t::VOILUT_SEQUENCE, 0);
         // Eine unbrauchbare Kontrasttabelle verhindert das Bild nicht: Es gilt dann ein Fenster aus dem Inhalt, mit Hinweis
-        let mut hinweis = None;
         let voi_tabelle = match voi_reihe {
             Some(r) if fenster.is_none() && !matches!(pixel, Pixel::Rgb(_)) => {
                 let eingang = match &umrechnung {
@@ -313,7 +367,7 @@ impl Bild {
                 };
                 let l = Tabelle::lies(r, t::LUT_DESCRIPTOR, t::LUT_DATA, eingang).ok().filter(|l| !l.zu_dunkel());
                 if l.is_none() {
-                    hinweis = Some("Kontrasttabelle der Datei unbrauchbar");
+                    hinweise.push("Kontrasttabelle der Datei unbrauchbar");
                 }
                 l
             }
@@ -324,6 +378,14 @@ impl Bild {
             Some("SIGMOID") => Kennlinie::Sigmoid,
             _ => Kennlinie::Linear,
         };
+
+        // Beides kann Wichtiges enthalten (Seitenmarken, ausgeblendete Bereiche) und wird noch nicht gezeigt
+        if o.iter().any(|e| (0x6000..=0x601E).contains(&e.header().tag.0) && matches!(e.header().tag.1, 0x3000 | 0x0010 | 0x0102)) {
+            hinweise.push("Eingeblendete Grafik (Overlay) wird nicht gezeigt");
+        }
+        if o.get(t::SHUTTER_SHAPE).is_some() {
+            hinweise.push("Blendenmaske (Shutter) wird nicht angewandt");
+        }
 
         let paar = |v: Vec<f64>| (v.len() == 2 && v[0] > 0.0 && v[1] > 0.0).then(|| (v[0], v[1]));
         let im_patient = paar(tags::zahlen(tags::gruppe(o, rahmen, t::PIXEL_MEASURES_SEQUENCE), t::PIXEL_SPACING));
@@ -337,22 +399,24 @@ impl Bild {
         });
         let einheit = match modalitaet.as_str() {
             _ if tabelleneinheit.is_some() => tabelleneinheit.unwrap_or_default(),
-            // HU nur, wenn die Umrechnung wirklich in der Datei steht
-            "CT" if tags::zahl(um, t::RESCALE_SLOPE).is_some() && tags::zahl(um, t::RESCALE_INTERCEPT).is_some() => {
+            "CT" if umgerechnet => {
                 match tags::text(um, t::RESCALE_TYPE).as_deref() {
                     None | Some("HU") => "HU".into(),
                     Some("US") => String::new(),
                     Some(x) => x.into(),
                 }
             }
-            "PT" => tags::text(o, t::UNITS).map(|u| if u == "BQML" { "Bq/ml".into() } else { u }).unwrap_or_default(),
+            "PT" if umgerechnet => tags::text(o, t::UNITS).map(|u| if u == "BQML" { "Bq/ml".into() } else { u }).unwrap_or_default(),
             _ => String::new(),
         };
         // Bei Röntgenaufnahmen gilt der Abstand am Detektor, außer er wurde ausdrücklich kalibriert
         let projektion = matches!(modalitaet.as_str(), "CR" | "DX" | "MG" | "XA" | "RF" | "IO" | "PX" | "RG");
         let kalibriert = im_patient.is_some()
             && (tags::text(o, t::PIXEL_SPACING_CALIBRATION_TYPE).is_some()
-                || detektor.is_some_and(|d| Some(d) != im_patient));
+                || detektor.zip(im_patient).is_some_and(|(d, p)| {
+                    let anders = |a: f64, b: f64| (a - b).abs() > b * 1e-3;
+                    anders(d.0, p.0) || anders(d.1, p.1)
+                }));
         let am_detektor = lage.is_none() && (projektion || detektor.is_some()) && !kalibriert;
         Ok(Bild {
             breite,
@@ -360,11 +424,10 @@ impl Bild {
             pixel,
             umrechnung,
             voi: voi_tabelle,
-            hinweis,
-            randangabe: tags::text(o, t::PATIENT_ORIENTATION).filter(|_| {
-                // Bei Tieren bedeuten die Buchstaben etwas anderes
-                tags::text(o, t::ANATOMICAL_ORIENTATION_TYPE).is_none_or(|a| a == "BIPED")
-            }).and_then(|r| randangabe(&r)),
+            hinweise,
+            randangabe: tags::text(o, t::PATIENT_ORIENTATION).and_then(|r| randangabe(&r)),
+            tier: tags::text(o, t::ANATOMICAL_ORIENTATION_TYPE).is_some_and(|a| a != "BIPED"),
+            verhaeltnis: paar(tags::zahlen(o, t::PIXEL_ASPECT_RATIO)).map(|(h, b)| h / b),
             fenster,
             kennlinie,
             negativ: q.art == PhotometricInterpretation::Monochrome1,
@@ -385,7 +448,16 @@ impl Bild {
 
     /// Beschriftung der Bildränder: links, rechts, oben, unten
     pub fn raender(&self) -> Option<[String; 4]> {
+        if self.tier {
+            return None;
+        }
         self.lage.map(|l| l.raender()).or_else(|| self.randangabe.clone())
+    }
+
+    /// Werden größere Messwerte mit einem Fenster dunkler gezeigt? Beim Wechsel von einer fallenden Tabelle zum
+    /// eigenen Fenster darf das Bild nicht ins Negativ kippen.
+    pub fn dunkelt(&self, umkehren: bool) -> bool {
+        (self.negativ != umkehren) != self.voi.as_ref().is_some_and(|t| t.faellt())
     }
 
     /// Fenster, das der Kontrasttabelle der Datei ungefähr entspricht; Ausgangspunkt für eigenes Fenstern
@@ -451,13 +523,17 @@ impl Bild {
         }
         let voi = if f.is_none() { self.voi.as_ref() } else { None };
         let f = f.or(self.fenster).unwrap_or_else(|| if voi.is_some() { LEER } else { self.fenster_aus_inhalt() });
-        // Beim Wechsel von einer fallenden Tabelle zum eigenen Fenster darf das Bild nicht ins Negativ kippen
-        let gedreht = voi.is_none() && self.voi.as_ref().is_some_and(|t| t.faellt());
-        let neg = (self.negativ != umkehren) != gedreht;
+        // Die Formel LINEAR rechnet in ganzen Stufen (PS3.3 C.11.2.1.2.1) und gilt nur für das Fenster der Datei.
+        // Berechnete und eigene Fenster meinen genau die angezeigte Spanne.
+        let kennlinie = match self.kennlinie {
+            Kennlinie::Linear if Some(f) != self.fenster => Kennlinie::LinearExakt,
+            k => k,
+        };
+        let neg = if voi.is_some() { self.negativ != umkehren } else { self.dunkelt(umkehren) };
         let stufe = |roh: i64| {
             let g = match voi {
                 Some(t) => t.anteil(self.um(roh).round() as i64),
-                None => helligkeit(self.um(roh), f, self.kennlinie),
+                None => helligkeit(self.um(roh), f, kennlinie),
             };
             let g = (g * 255.0).round() as u8;
             if neg { 255 - g } else { g }
@@ -478,7 +554,7 @@ impl Bild {
 
     /// Verhältnis Punkthöhe zu Punktbreite, damit das Bild nicht verzerrt erscheint
     pub fn seitenverhaeltnis(&self) -> f64 {
-        self.abstand.map_or(1.0, |(z, s)| z / s)
+        self.abstand.map(|(z, s)| z / s).or(self.verhaeltnis).unwrap_or(1.0)
     }
 
     /// Strecke zwischen zwei Bildkoordinaten: (Länge, Einheit)
@@ -486,6 +562,7 @@ impl Bild {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         match self.abstand {
             Some((z, s)) => ((dx * s).hypot(dy * z), if self.am_detektor { "mm (Detektor)" } else { "mm" }),
+            None if self.seitenverhaeltnis() != 1.0 => (dx.hypot(dy * self.seitenverhaeltnis()), "Bildpunktbreiten"),
             None => (dx.hypot(dy), "Bildpunkte"),
         }
     }
@@ -496,6 +573,10 @@ pub fn helligkeit(x: f64, f: Fenster, k: Kennlinie) -> f64 {
     let (c, w) = (f.mitte, f.breite);
     let y = match k {
         Kennlinie::Linear if w > 1.0 => (x - (c - 0.5)) / (w - 1.0) + 0.5,
+        // Breite 1 ist eine reine Schwelle
+        Kennlinie::Linear if w == 1.0 => {
+            if x > c - 0.5 { 1.0 } else { 0.0 }
+        }
         Kennlinie::Linear | Kennlinie::LinearExakt => (x - c) / w + 0.5,
         Kennlinie::Sigmoid => 1.0 / (1.0 + (-4.0 * (x - c) / w).exp()),
     };
@@ -584,23 +665,40 @@ mod tests {
     #[test]
     fn farbformat_nach_kompression() {
         use PhotometricInterpretation::{Rgb, YbrFull};
-        let f = |ts: &str, d: &str| farbformat(ts, d, &Rgb);
-        assert_eq!(f("1.2.840.10008.1.2.5", "YBR_FULL").unwrap(), YbrFull);
-        assert_eq!(f("1.2.840.10008.1.2.4.70\0", "RGB").unwrap(), Rgb);
-        assert_eq!(f("1.2.840.10008.1.2.4.50", "YBR_FULL_422").unwrap(), Rgb); // JPEG wandelt selbst um
-        assert_eq!(f("1.2.840.10008.1.2.4.90", "YBR_RCT").unwrap(), Rgb);
-        assert_eq!(f("1.2.840.10008.1.2.4.80", "RGB").unwrap(), Rgb);
-        assert_eq!(f("1.2.840.10008.1.2.4.201", "YBR_FULL").unwrap(), YbrFull);
-        assert!(f("1.2.840.10008.1.2.4.80", "YBR_FULL_422").is_err());
-        assert_eq!(f("1.2.840.10008.1.2.4.203", "YBR_ICT").unwrap(), Rgb);
-        for ts in ["1.2.840.10008.1.2.5", "1.2.840.10008.1.2.4.70", "1.2.840.10008.1.2.4.80"] {
-            assert!(f(ts, "YBR_RCT").is_err());
+        let f = |ts: &str, d: &str| farbformat(&format!("1.2.840.10008.1.2.{ts}"), d);
+        assert_eq!(f("5", "YBR_FULL").unwrap(), YbrFull);
+        assert_eq!(f("1.98", "YBR_FULL").unwrap(), YbrFull);
+        assert_eq!(f("4.70", "RGB").unwrap(), Rgb);
+        for ts in ["4.90", "4.93", "4.203"] {
+            assert_eq!(f(ts, "YBR_RCT").unwrap(), Rgb);
+            assert_eq!(f(ts, "YBR_FULL").unwrap(), YbrFull);
         }
+        for ts in ["5", "4.70", "4.80"] {
+            assert!(f(ts, "YBR_RCT").is_err() && f(ts, "YBR_FULL_422").is_err());
+        }
+    }
+
+    #[test]
+    fn farben_in_jpeg() {
+        use ColorTransform::{RGB, YCbCr};
+        let k = |adobe, jfif, grob, kennungen: &[u8]| Kopf { adobe, jfif, grob, kennungen: kennungen.to_vec(), ..Kopf::default() };
+        let n = [1u8, 2, 3];
+        assert_eq!(jpeg_farben(&k(Some(0), false, false, &n), "RGB"), (RGB, false));
+        assert_eq!(jpeg_farben(&k(None, false, false, b"RGB"), "RGB"), (RGB, false));
+        assert_eq!(jpeg_farben(&k(Some(0), false, false, &n), "YBR_FULL_422"), (RGB, true));
+        assert_eq!(jpeg_farben(&k(Some(1), false, false, &n), "RGB"), (YCbCr, false));
+        assert_eq!(jpeg_farben(&k(None, true, false, &n), "RGB"), (YCbCr, false));
+        assert_eq!(jpeg_farben(&k(None, false, true, &n), "RGB"), (YCbCr, false));
+        assert_eq!(jpeg_farben(&k(None, false, false, &n), "YBR_FULL_422"), (YCbCr, false));
+        assert_eq!(jpeg_farben(&k(None, false, false, &n), "RGB"), (YCbCr, true));
+        // JFIF und RGB-Belege widersprechen sich
+        assert_eq!(jpeg_farben(&k(Some(0), true, false, &n), "RGB"), (YCbCr, true));
+        assert_eq!(jpeg_farben(&k(None, true, false, b"RGB"), "RGB"), (YCbCr, true));
     }
 
     fn q<'a>(d: &'a [u8], art: PhotometricInterpretation, planar: PlanarConfiguration, belegt: u32, bits: u32) -> Quelle<'a> {
         let vorzeichen = false;
-        Quelle { breite: 1, hoehe: 1, daten: d.into(), farben: 3, belegt, bits, hoch: bits - 1, vorzeichen, planar, art }
+        Quelle { breite: 1, hoehe: 1, daten: d.into(), farben: 3, belegt, bits, hoch: bits - 1, vorzeichen, planar, art, hinweis: None }
     }
 
     #[test]
@@ -647,7 +745,7 @@ mod tests {
             let mut c = CharLS::default();
             c.set_interleave_mode(art).unwrap();
             let d = c.encode(info(), 0, ein).unwrap();
-            assert_eq!(jpegls_flaechenweise(&d), Some(flach), "{art:?}");
+            assert_eq!(Kopf::lies(&d).unwrap().flaechenweise, Some(flach), "{art:?}");
             // Der Dekoder liefert dieselbe Anordnung zurück
             assert_eq!(&CharLS::default().decode(&d).unwrap(), ein, "{art:?}");
         }
@@ -667,18 +765,6 @@ mod tests {
     }
 
     #[test]
-    fn bittiefe_aus_jpeg() {
-        let mut d = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 9, 9, 0xFF, 0xC3, 0, 11, 12];
-        assert_eq!(jpeg_bittiefe(&d), Some(12));
-        d[12] = 8;
-        assert_eq!(jpeg_bittiefe(&d), Some(8));
-        d[9] = 0xF7; // JPEG-LS
-        assert_eq!(jpeg_bittiefe(&d), Some(8));
-        assert_eq!(jpeg_bittiefe(&[1, 2, 3]), None);
-        assert_eq!(jpeg_bittiefe(&d[..9]), None);
-    }
-
-    #[test]
     fn fensterformel_nach_norm() {
         // Beispiel aus PS3.3 C.11.2.1.2: c=2048, w=4096 → 0 schwarz, 4095 weiß
         let f = Fenster { mitte: 2048.0, breite: 4096.0 };
@@ -688,7 +774,8 @@ mod tests {
         assert_eq!(helligkeit(0.0, e, Kennlinie::LinearExakt), 0.5);
         assert_eq!(helligkeit(0.0, e, Kennlinie::Sigmoid), 0.5);
         assert_eq!(helligkeit(-50.0, e, Kennlinie::LinearExakt), 0.0);
-        // Breite 1 darf nicht durch null teilen
-        assert!(helligkeit(5.0, Fenster { mitte: 5.0, breite: 1.0 }, Kennlinie::Linear).is_finite());
+        // Breite 1 ist eine Schwelle: ab der Mitte weiß
+        let eins = Fenster { mitte: 5.0, breite: 1.0 };
+        assert_eq!([4.0, 5.0, 6.0].map(|x| helligkeit(x, eins, Kennlinie::Linear)), [0.0, 1.0, 1.0]);
     }
 }

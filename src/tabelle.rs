@@ -55,9 +55,9 @@ impl Tabelle {
         self.werte[self.werte.len() - 1] < self.werte[0]
     }
 
-    /// Bleibt weit unter der angegebenen Bittiefe: Das Bild wäre fast schwarz, die Angabe stimmt wohl nicht.
+    /// Nutzt nicht einmal die halbe Skala: Das Bild wäre zu dunkel, die angegebene Bittiefe stimmt wohl nicht.
     pub fn zu_dunkel(&self) -> bool {
-        self.werte.iter().all(|w| (*w as u32) < (1u32 << self.bits) / 8)
+        self.werte.iter().all(|w| (*w as u32) < (1u32 << self.bits) / 2)
     }
 
     /// Eingangsbereich (von, bis), in dem sich die Ausgabe im Wesentlichen ändert (2 bis 98 Prozent der Spanne)
@@ -154,7 +154,7 @@ mod tests {
     fn werte_ueber_der_bittiefe_und_zu_dunkel() {
         assert!(lies(&objekt(VR::US, [2, 0, 12], PrimitiveValue::U16(vec![0, 5000].into())), OHNE).is_err());
         let l = |w: Vec<u16>| lies(&objekt(VR::US, [2, 0, 16], PrimitiveValue::U16(w.into())), OHNE).unwrap();
-        assert!(l(vec![0, 4095]).zu_dunkel() && !l(vec![0, 65535]).zu_dunkel());
+        assert!(l(vec![0, 16383]).zu_dunkel() && !l(vec![0, 65535]).zu_dunkel());
         assert!(l(vec![9, 0]).faellt() && !l(vec![0, 9]).faellt());
     }
 
