@@ -1,0 +1,330 @@
+//! Messkugeln in der Bildfläche: setzen, verschieben, rechnen lassen und anzeigen.
+//! Kugeln liegen im Patienten und erscheinen deshalb in jeder Schicht, die sie schneiden.
+use super::*;
+use crate::geometrie::{V3, skalar};
+use crate::voi::{Abgrenzung, Kugel, Messung, messe};
+use crate::volumen::Volumen;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub type Ergebnis = Result<Messung, String>;
+
+#[derive(Default)]
+enum Laden {
+    #[default]
+    Nicht,
+    Laeuft,
+    Fertig(Arc<Volumen>),
+    Fehler(String),
+}
+
+#[derive(Clone, Copy)]
+enum Griff {
+    /// Halbmesser der Kugel mit dieser Nummer ändern
+    Groesse(usize),
+    /// Verschieben, mit dem Abstand vom Zeiger zur Mitte
+    Mitte(usize, V3),
+}
+
+pub struct Stand {
+    je_serie: RefCell<HashMap<usize, Vec<Kugel>>>,
+    /// Ergebnisse mit den Kugeln und der Abgrenzung, zu denen sie gehören
+    ergebnisse: RefCell<Vec<(Kugel, Abgrenzung, Ergebnis)>>,
+    laden: RefCell<Laden>,
+    abbruch: RefCell<Arc<AtomicBool>>,
+    art: Cell<Abgrenzung>,
+    rechnet: Cell<bool>,
+    griff: Cell<Option<Griff>>,
+}
+
+impl Default for Stand {
+    fn default() -> Self {
+        Stand {
+            je_serie: RefCell::default(),
+            ergebnisse: RefCell::default(),
+            laden: RefCell::default(),
+            abbruch: RefCell::default(),
+            art: Cell::new(Abgrenzung::Alles),
+            rechnet: Cell::default(),
+            griff: Cell::default(),
+        }
+    }
+}
+
+/// Lage des gezeigten Bildes: Umrechnung zwischen Bildkoordinaten und Patient
+struct Ebene {
+    lage: crate::geometrie::Lage,
+    /// Abstand der Spalten und der Zeilen in mm
+    schritt: (f64, f64),
+}
+
+impl Ebene {
+    fn von(b: &Bild) -> Option<Self> {
+        let (zeilen, spalten) = b.abstand.filter(|_| !b.am_detektor)?;
+        Some(Ebene { lage: b.lage?, schritt: (spalten, zeilen) })
+    }
+
+    /// Bildkoordinate 0,5 ist die Mitte des ersten Bildpunkts, dort liegt der Ort des Bildes
+    fn ort(&self, p: Punkt) -> V3 {
+        let (x, y) = ((p.0 - 0.5) * self.schritt.0, (p.1 - 0.5) * self.schritt.1);
+        std::array::from_fn(|i| self.lage.ort[i] + self.lage.rechts[i] * x + self.lage.unten[i] * y)
+    }
+
+    /// Bildkoordinate und Abstand von der Ebene in mm
+    fn punkt(&self, o: V3) -> (Punkt, f64) {
+        let d: V3 = std::array::from_fn(|i| o[i] - self.lage.ort[i]);
+        let x = skalar(d, self.lage.rechts) / self.schritt.0 + 0.5;
+        let y = skalar(d, self.lage.unten) / self.schritt.1 + 0.5;
+        ((x, y), skalar(d, self.lage.normale()))
+    }
+}
+
+fn abstand(a: V3, b: V3) -> f64 {
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+}
+
+/// Halbmesser des Kreises, in dem die Kugel die Ebene schneidet
+fn schnitt(k: &Kugel, tiefe: f64) -> Option<f64> {
+    let q = k.radius * k.radius - tiefe * tiefe;
+    (q > 0.0).then(|| q.sqrt())
+}
+
+fn beschreibe(m: &Messung, einheit: &str, art: Abgrenzung) -> String {
+    let mut z = Vec::new();
+    if m.suv {
+        z.push(format!("SUVmax {}", komma(m.max, 2)));
+        z.push(format!("SUVmean {}", komma(m.mittel, 2)));
+        z.push(match &m.peak {
+            Ok(p) if p.am_rand => format!("SUVpeak {} (am Rand heißer)", komma(p.wert, 2)),
+            Ok(p) => format!("SUVpeak {}", komma(p.wert, 2)),
+            Err(e) => format!("SUVpeak: {e}"),
+        });
+    } else {
+        z.push(format!("Max {} · Min {} {einheit}", zahl(m.max), zahl(m.min)));
+        z.push(format!("Mittel {} {einheit}", zahl(m.mittel)));
+    }
+    z.push(format!("Volumen {} ml", komma(m.ml, if m.ml < 10.0 { 2 } else { 1 })));
+    if let Some(t) = m.tlg {
+        z.push(format!("TLG {}", komma(t, 1)));
+    }
+    match art {
+        Abgrenzung::Alles => {}
+        Abgrenzung::Anteil(a) => z.push(format!("ab {} % vom Maximum", zahl(a * 100.0))),
+        Abgrenzung::Suv(s) => z.push(format!("ab SUV {}", zahl(s))),
+    }
+    if m.gebiete > 1 {
+        z.push(format!("{} getrennte Gebiete zusammen", m.gebiete));
+    }
+    if m.punkte < 50 {
+        z.push(format!("Volumen ungenau: nur {} Bildpunkte", m.punkte));
+    }
+    if m.abgeschnitten {
+        z.push("Kugel ragt aus den Bildern heraus".into());
+    }
+    if m.ohne_wert > 0 {
+        z.push("Teile der Kugel ohne Messwerte".into());
+    }
+    z.join("\n")
+}
+
+impl Innen {
+    fn kugeln_hier(&self) -> Vec<Kugel> {
+        self.serie.get().and_then(|s| self.kugeln.je_serie.borrow().get(&s).cloned()).unwrap_or_default()
+    }
+
+    pub(super) fn kugel_ergebnisse(&self) -> Vec<(Kugel, Option<Ergebnis>)> {
+        let (e, art) = (self.kugeln.ergebnisse.borrow(), self.kugeln.art.get());
+        let suche = |k: &Kugel| e.iter().find(|x| x.0 == *k && x.1 == art).map(|x| x.2.clone());
+        self.kugeln_hier().into_iter().map(|k| (k, suche(&k))).collect()
+    }
+
+    /// Beim Wechsel der Serie: Speicher freigeben, laufendes Laden beenden
+    pub(super) fn kugeln_serie_gewechselt(&self) {
+        let k = &self.kugeln;
+        k.abbruch.replace(Arc::default()).store(true, Ordering::Relaxed);
+        k.laden.replace(Laden::Nicht);
+        k.ergebnisse.borrow_mut().clear();
+        k.griff.set(None);
+        if !self.kugeln_hier().is_empty() {
+            self.lade_volumen();
+        }
+    }
+
+    pub(super) fn kugeln_vergessen(&self) {
+        self.kugeln.je_serie.borrow_mut().clear();
+        self.kugeln_serie_gewechselt();
+    }
+
+    pub(super) fn loesche_kugeln(&self) {
+        let bild = self.bild.borrow();
+        let (Some(e), Some(s)) = (bild.as_deref().and_then(Ebene::von), self.serie.get()) else { return };
+        if let Some(k) = self.kugeln.je_serie.borrow_mut().get_mut(&s) {
+            k.retain(|k| schnitt(k, e.punkt(k.mitte).1).is_none());
+        }
+        self.kugeln.griff.set(None);
+    }
+
+    pub(super) fn setze_abgrenzung(&self, a: Abgrenzung) {
+        self.kugeln.art.set(a);
+        self.miss_kugeln();
+    }
+
+    fn lade_volumen(&self) {
+        let k = &self.kugeln;
+        let Some(serie) = self.serie.get().and_then(|s| self.serien.borrow().get(s).cloned()) else { return };
+        k.laden.replace(Laden::Laeuft);
+        let abbruch = Arc::new(AtomicBool::new(false));
+        k.abbruch.replace(abbruch.clone()).store(true, Ordering::Relaxed);
+        let schwach = self.obj().downgrade();
+        let fertig = abbruch.clone();
+        glib::spawn_future_local(async move {
+            let r = gio::spawn_blocking(move || Volumen::lade(&serie, &abbruch, |_, _| {})).await;
+            let Some(a) = schwach.upgrade().filter(|_| !fertig.load(Ordering::Relaxed)) else { return };
+            let i = a.imp();
+            i.kugeln.laden.replace(match r {
+                Ok(Ok(v)) => Laden::Fertig(Arc::new(v)),
+                Ok(Err(e)) => Laden::Fehler(format!("{e:#}")),
+                Err(_) => Laden::Fehler("Bilddaten beschädigt".into()),
+            });
+            i.miss_kugeln();
+        });
+    }
+
+    /// Rechnet neben der Oberfläche; Ergebnisse überholter Kugeln werden nie angezeigt
+    fn miss_kugeln(&self) {
+        self.obj().queue_draw();
+        let kugeln = self.kugeln_hier();
+        if kugeln.is_empty() || self.kugeln.rechnet.get() {
+            return;
+        }
+        let v = match &*self.kugeln.laden.borrow() {
+            Laden::Fertig(v) => v.clone(),
+            Laden::Nicht => return drop(glib::idle_add_local_once(glib::clone!(#[weak(rename_to = a)] self.obj(), move || {
+                if matches!(*a.imp().kugeln.laden.borrow(), Laden::Nicht) {
+                    a.imp().lade_volumen();
+                }
+            }))),
+            _ => return,
+        };
+        let art = self.kugeln.art.get();
+        self.kugeln.rechnet.set(true);
+        let (schwach, w) = (self.obj().downgrade(), v.clone());
+        glib::spawn_future_local(async move {
+            let gemessen = kugeln.clone();
+            let r = gio::spawn_blocking(move || kugeln.into_iter().map(|k| (k, art, messe(&w, k, art))).collect::<Vec<_>>()).await;
+            let Some(a) = schwach.upgrade() else { return };
+            let i = a.imp();
+            i.kugeln.rechnet.set(false);
+            let gleich = matches!(&*i.kugeln.laden.borrow(), Laden::Fertig(x) if Arc::ptr_eq(x, &v));
+            if gleich {
+                i.kugeln.ergebnisse.replace(
+                    r.unwrap_or_else(|_| gemessen.iter().map(|k| (*k, art, Err("Messung fehlgeschlagen".into()))).collect()),
+                );
+            }
+            // Inzwischen geändert: noch einmal
+            if !gleich || i.kugeln_hier() != gemessen || i.kugeln.art.get() != art {
+                i.miss_kugeln();
+            }
+            a.queue_draw();
+        });
+    }
+
+    /// Drücken: Rand einer Kugel greifen, sonst ihr Inneres, sonst eine neue anlegen
+    pub(super) fn kugel_beginnt(&self, p: Punkt) {
+        let bild = self.bild.borrow();
+        let (Some(s), Some(q), Some((.., sx, _))) = (self.serie.get(), self.ins_bild(p), self.abbildung()) else { return };
+        let Some(e) = bild.as_deref().and_then(Ebene::von) else { return };
+        let ort = e.ort(q);
+        let je_mm = sx / e.schritt.0;
+        let mut alle = self.kugeln.je_serie.borrow_mut();
+        let k = alle.entry(s).or_default();
+        // Abstand vom Zeiger zur Mitte in der Bildebene, von oben liegender zu unten liegender Kugel
+        let treffer = k.iter().enumerate().rev().find_map(|(i, k)| {
+            let tiefe = e.punkt(k.mitte).1;
+            let r = schnitt(k, tiefe)?;
+            let d = (abstand(ort, k.mitte).powi(2) - tiefe * tiefe).max(0.0).sqrt();
+            let rand = (d - r).abs() * je_mm <= 6.0 && r * je_mm > 12.0;
+            if rand {
+                Some(Griff::Groesse(i))
+            } else {
+                (d < r).then(|| Griff::Mitte(i, std::array::from_fn(|a| k.mitte[a] - ort[a])))
+            }
+        });
+        self.kugeln.griff.set(Some(treffer.unwrap_or_else(|| {
+            k.push(Kugel { mitte: ort, radius: 0.0 });
+            Griff::Groesse(k.len() - 1)
+        })));
+    }
+
+    pub(super) fn kugel_gezogen(&self, p: Punkt) {
+        let bild = self.bild.borrow();
+        let (Some(s), Some(q), Some(g)) = (self.serie.get(), self.ins_bild(p), self.kugeln.griff.get()) else { return };
+        let Some(e) = bild.as_deref().and_then(Ebene::von) else { return };
+        let ort = e.ort(q);
+        if let Some(k) = self.kugeln.je_serie.borrow_mut().get_mut(&s) {
+            match g {
+                Griff::Groesse(i) => k[i].radius = abstand(ort, k[i].mitte),
+                Griff::Mitte(i, d) => k[i].mitte = std::array::from_fn(|a| ort[a] + d[a]),
+            }
+        }
+        self.obj().queue_draw();
+    }
+
+    pub(super) fn kugel_fertig(&self) {
+        if self.kugeln.griff.take().is_none() {
+            return;
+        }
+        if let Some(k) = self.serie.get().and_then(|s| self.kugeln.je_serie.borrow_mut().get_mut(&s).map(std::mem::take)) {
+            // Ein Klick ohne Ziehen ist keine Kugel
+            let k = k.into_iter().filter(|k| k.radius >= 1.0).collect();
+            self.kugeln.je_serie.borrow_mut().insert(self.serie.get().unwrap_or(0), k);
+        }
+        self.miss_kugeln();
+    }
+
+    /// Warum das Werkzeug hier nicht geht; steht im Bild
+    pub(super) fn kugel_hinweis(&self) -> Option<String> {
+        if self.werkzeug.get() != Werkzeug::Kugel && self.kugeln_hier().is_empty() {
+            return None;
+        }
+        let bild = self.bild.borrow();
+        if Ebene::von(bild.as_deref()?).is_none() {
+            return Some("Messkugel geht hier nicht: Lage oder Abstand der Bildpunkte fehlt".into());
+        }
+        match &*self.kugeln.laden.borrow() {
+            Laden::Fehler(e) => Some(format!("Messkugel geht hier nicht: {e}")),
+            _ => None,
+        }
+    }
+
+    pub(super) fn zeichne_kugeln(&self, s: &gtk::Snapshot, b: &Bild, (l, o, sx, sy): (f64, f64, f64, f64)) {
+        let Some(e) = Ebene::von(b) else { return };
+        let farbe = gdk::RGBA::new(0.3, 0.8, 1.0, 1.0);
+        let laedt = matches!(&*self.kugeln.laden.borrow(), Laden::Laeuft | Laden::Nicht);
+        let fehler = matches!(&*self.kugeln.laden.borrow(), Laden::Fehler(_));
+        for (k, erg) in self.kugel_ergebnisse() {
+            let ((x, y), tiefe) = e.punkt(k.mitte);
+            let Some(r) = schnitt(&k, tiefe) else { continue };
+            let (x, y, r) = ((l + x * sx) as f32, (o + y * sy) as f32, (r / e.schritt.0 * sx) as f32);
+            let pfad = gsk::PathBuilder::new();
+            pfad.add_circle(&graphene::Point::new(x, y), r);
+            let pfad = pfad.to_path();
+            s.append_stroke(&pfad, &gsk::Stroke::new(3.5), &gdk::RGBA::new(0.0, 0.0, 0.0, 0.6));
+            s.append_stroke(&pfad, &gsk::Stroke::new(1.5), &farbe);
+            let text = match erg {
+                _ if self.kugeln.griff.get().is_some() => format!("Ø {} mm", komma(2.0 * k.radius, 1)),
+                Some(Ok(m)) => beschreibe(&m, &b.einheit, self.kugeln.art.get()),
+                Some(Err(e)) => e,
+                None if fehler => continue,
+                None if laedt => "Bilder werden geladen …".into(),
+                None => "misst …".into(),
+            };
+            let p = self.obj().create_pango_layout(Some(&text));
+            // Neben die Kugel, aber nie aus der Fläche hinaus
+            let (tw, th) = p.pixel_size();
+            let (w, h) = (self.obj().width() as f32, self.obj().height() as f32);
+            let tx = if x + r + 10.0 + tw as f32 <= w { x + r + 10.0 } else { x - r - 10.0 - tw as f32 };
+            let ty = (y - th as f32 / 2.0).min(h - th as f32 - 4.0).max(4.0);
+            self.layout(s, &p, tx.max(4.0), ty, &farbe);
+        }
+    }
+}

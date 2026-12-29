@@ -9,9 +9,11 @@ pub mod hauptfenster;
 pub mod lader;
 pub mod modell;
 pub mod pacs;
+pub mod suv;
 pub mod tabelle;
 pub mod tags;
 #[doc(hidden)]
 pub mod testdaten;
+pub mod voi;
 pub mod volumen;
 pub mod zwischenspeicher;

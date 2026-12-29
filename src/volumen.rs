@@ -25,6 +25,8 @@ pub struct Volumen {
     pub bezug: String,
     /// Zu jeder Schicht die Nummer des Bildes in der Serie
     pub bilder: Vec<usize>,
+    /// Nur bei PET: Faktor von Messwert zu SUVbw je Schicht oder warum es keinen SUV gibt
+    pub suv: Option<Result<Vec<f64>, String>>,
 }
 
 /// Lage des Volumens im Patienten. Indizes zählen ab der Mitte des ersten Bildpunkts.
@@ -210,6 +212,7 @@ impl Volumen {
             einheit: art.einheit,
             gitter: Gitter { ort: lagen[folge[0]].ort, achsen, schritt: [ab.1, ab.0, abstand] },
             bezug: art.bezug,
+            suv: serie.suv().map(|r| r.map(|f| folge.iter().map(|i| f[*i]).collect())),
             bilder: folge,
         })
     }
@@ -217,7 +220,7 @@ impl Volumen {
     /// Messwert eines Punkts; None außerhalb und wo die Datei keinen Wert hat
     pub fn wert(&self, i: [usize; 3]) -> Option<f64> {
         let [b, h, t] = self.masse;
-        (i[0] < b && i[1] < h && i[2] < t).then(|| self.werte[(i[2] * h + i[1]) * b + i[0]] as f64).filter(|w| !w.is_nan())
+        (i[0] < b && i[1] < h && i[2] < t).then(|| self.werte[(i[2] * h + i[1]) * b + i[0]] as f64).filter(|w| w.is_finite())
     }
 }
 

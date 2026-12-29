@@ -226,3 +226,48 @@ impl Raster<'_> {
         Ok(pfade)
     }
 }
+
+/// Angaben einer PET-Aufnahme ohne Zerfallskorrektur: 370 MBq F-18 um 12:00, 70 kg, Aufnahme `minuten` später über 180 s
+pub fn pet_ohne_korrektur(o: &mut InMemDicomObject, minuten: u32) {
+    s(o, t::PATIENT_WEIGHT, VR::DS, "70");
+    s(o, t::UNITS, VR::CS, "BQML");
+    s(o, t::CORRECTED_IMAGE, VR::CS, "DCAL\\ATTN\\SCAT");
+    s(o, t::DECAY_CORRECTION, VR::CS, "NONE");
+    s(o, t::SERIES_DATE, VR::DA, "20261229");
+    s(o, t::SERIES_TIME, VR::TM, "130000");
+    s(o, t::ACQUISITION_DATE, VR::DA, "20261229");
+    s(o, t::ACQUISITION_TIME, VR::TM, &format!("{:02}{:02}00", 12 + minuten / 60, minuten % 60));
+    s(o, t::ACTUAL_FRAME_DURATION, VR::IS, "180000");
+    let mut r = InMemDicomObject::new_empty();
+    s(&mut r, t::RADIONUCLIDE_TOTAL_DOSE, VR::DS, "370000000");
+    s(&mut r, t::RADIONUCLIDE_HALF_LIFE, VR::DS, "6586.2");
+    s(&mut r, t::RADIOPHARMACEUTICAL_START_DATE_TIME, VR::DT, "20261229120000");
+    let folge = dicom_core::value::DataSetSequence::from(vec![r]);
+    o.put(DataElement::new(t::RADIOPHARMACEUTICAL_INFORMATION_SEQUENCE, VR::SQ, folge));
+}
+
+/// Künstliches PET ohne Zerfallskorrektur aus zwei Betten (60 und 80 min nach Injektion, je 180 s). Im Körper SUV 1,
+/// eine Läsion mit SUV 10 (Halbmesser 15 mm) bei (40; 0; 40) und eine mit SUV 6 (12 mm) über der Bettgrenze bei (-50; 0; 0).
+pub fn pet(ordner: &Path, serie: u32) -> Result<Vec<PathBuf>> {
+    let r = Raster {
+        serie,
+        modalitaet: "PT",
+        masse: [100, 100, 61],
+        ort: [-198.0, -198.0, -90.0],
+        achsen: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        schritt: [4.0, 4.0, 3.0],
+    };
+    let nah = |p: [f64; 3], m: [f64; 3], r: f64| (0..3).map(|i| (p[i] - m[i]).powi(2)).sum::<f64>() <= r * r;
+    // Aktivität bei SUV 1, unabhängig vom SUV-Rechenteil bestimmt (siehe tests/voi.rs)
+    let eins = |z: f64| if z < -0.5 { 3584.713075720293 } else { 3159.4173050228164 };
+    let suv = |p: [f64; 3]| match p {
+        p if nah(p, [40.0, 0.0, 40.0], 15.0) => 10.0,
+        p if nah(p, [-50.0, 0.0, 0.0], 12.0) => 6.0,
+        [x, y, _] if (x / 160.0).powi(2) + (y / 110.0).powi(2) <= 1.0 => 1.0,
+        _ => 0.0,
+    };
+    r.schreibe(ordner, |k| 1.0 + 0.01 * k as f64, |p| suv(p) * eins(p[2]), |k, o| {
+        s(o, t::SERIES_DESCRIPTION, VR::LO, "PET Phantom");
+        pet_ohne_korrektur(o, if k < 30 { 60 } else { 80 });
+    })
+}

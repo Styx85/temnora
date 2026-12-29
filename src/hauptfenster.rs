@@ -3,6 +3,7 @@ use crate::ansicht::{Ansicht, Werkzeug};
 use crate::bild::Fenster;
 use crate::modell::{self, Serie};
 use crate::pacs::Pacs;
+use crate::voi::Abgrenzung;
 use crate::zwischenspeicher::Ordner;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -21,6 +22,20 @@ const VORGABEN: [(&str, &str, f64, f64); 5] = [
     ("knochen", "Knochen", 500.0, 2000.0),
     ("gehirn", "Gehirn", 40.0, 80.0),
     ("mediastinum", "Mediastinum", 50.0, 350.0),
+];
+
+/// Übliche PET-Fenster: von 0 bis zu diesem SUV
+const PET_VORGABEN: [f64; 5] = [5.0, 7.0, 10.0, 15.0, 20.0];
+
+/// Was in der Messkugel zählt
+const ABGRENZUNGEN: [(&str, &str, Abgrenzung); 7] = [
+    ("alles", "Alles in der Kugel", Abgrenzung::Alles),
+    ("40", "Ab 40 % vom Maximum", Abgrenzung::Anteil(0.40)),
+    ("41", "Ab 41 % vom Maximum", Abgrenzung::Anteil(0.41)),
+    ("50", "Ab 50 % vom Maximum", Abgrenzung::Anteil(0.50)),
+    ("suv2.5", "Ab SUV 2,5", Abgrenzung::Suv(2.5)),
+    ("suv3", "Ab SUV 3", Abgrenzung::Suv(3.0)),
+    ("suv4", "Ab SUV 4", Abgrenzung::Suv(4.0)),
 ];
 
 enum Meldung {
@@ -106,6 +121,7 @@ impl Hauptfenster {
             ("fenstern", "Fenster einstellen (W)", "tomela-fenstern-symbolic"),
             ("verschieben", "Verschieben (V)", "tomela-verschieben-symbolic"),
             ("messen", "Strecke messen (M)", "tomela-messen-symbolic"),
+            ("kugel", "Messkugel (K): von der Mitte nach außen ziehen", "tomela-kugel-symbolic"),
         ] {
             let k = gtk::ToggleButton::builder().icon_name(bild).tooltip_text(tipp).build();
             k.set_detailed_action_name(&format!("win.werkzeug::{name}"));
@@ -126,6 +142,11 @@ impl Hauptfenster {
         ans.append(Some("Beschriftung"), Some("win.beschriftung"));
         ans.append(Some("Patientendaten im Bild"), Some("win.patient"));
         menue.append_section(None, &ans);
+        let kug = gio::Menu::new();
+        for (id, name, _) in ABGRENZUNGEN {
+            kug.append(Some(name), Some(&format!("win.abgrenzung::{id}")));
+        }
+        menue.append_submenu(Some("Messkugel"), &kug);
         let hilfe = gio::Menu::new();
         hilfe.append(Some("Info zu Tomela"), Some("win.info"));
         menue.append_section(None, &hilfe);
@@ -146,6 +167,11 @@ impl Hauptfenster {
             f_ct.append(Some(&format!("{name} ({})", i + 1)), Some(&format!("win.fenster-ct::{id}")));
         }
         f_menue.append_section(Some("CT"), &f_ct);
+        let f_pet = gio::Menu::new();
+        for (i, bis) in PET_VORGABEN.iter().enumerate() {
+            f_pet.append(Some(&format!("SUV 0 bis {bis} ({})", i + 1)), Some(&format!("win.fenster-pet::{i}")));
+        }
+        f_menue.append_section(Some("PET"), &f_pet);
         kopf.pack_end(
             &gtk::MenuButton::builder().label("Fenster").tooltip_text("Fenster-Vorgaben").menu_model(&f_menue).build(),
         );
@@ -291,12 +317,13 @@ impl Hauptfenster {
             a.set_state(p);
             s.setze_werkzeug(match p.str() {
                 Some("messen") => Werkzeug::Messen,
+                Some("kugel") => Werkzeug::Kugel,
                 Some("verschieben") => Werkzeug::Verschieben,
                 _ => Werkzeug::Fenstern,
             });
         });
         self.0.fenster.add_action(&w);
-        for (n, t) in [("fenstern", "w"), ("verschieben", "v"), ("messen", "m")] {
+        for (n, t) in [("fenstern", "w"), ("verschieben", "v"), ("messen", "m"), ("kugel", "k")] {
             app.set_accels_for_action(&format!("win.werkzeug::{n}"), &[t]);
         }
 
@@ -310,9 +337,38 @@ impl Hauptfenster {
             }
         });
         self.0.fenster.add_action(&ct);
+        let pet = gio::SimpleAction::new("fenster-pet", Some(glib::VariantTy::STRING));
+        pet.set_enabled(false);
+        let s = self.0.ansicht.downgrade();
+        pet.connect_activate(move |_, p| {
+            let bis = p.and_then(|p| p.str()?.parse::<usize>().ok()).and_then(|i| PET_VORGABEN.get(i));
+            if let (Some(bis), Some(s)) = (bis, s.upgrade()) {
+                s.setze_fenster(Some(Fenster { mitte: bis / 2.0, breite: *bis }));
+            }
+        });
+        self.0.fenster.add_action(&pet);
+        // Die Ziffern gelten für das, was gerade zu sehen ist
         for (i, v) in VORGABEN.iter().enumerate() {
-            app.set_accels_for_action(&format!("win.fenster-ct::{}", v.0), &[&(i + 1).to_string()]);
+            let (ct, pet) = (ct.downgrade(), pet.downgrade());
+            self.aktion(app, &format!("vorgabe-{}", i + 1), &[&(i + 1).to_string()], move |_| {
+                if let (Some(ct), Some(pet)) = (ct.upgrade(), pet.upgrade()) {
+                    // Eine gesperrte Aktion tut nichts
+                    ct.activate(Some(&v.0.to_variant()));
+                    pet.activate(Some(&i.to_string().to_variant()));
+                }
+            });
         }
+
+        let abg = gio::SimpleAction::new_stateful("abgrenzung", Some(glib::VariantTy::STRING), &ABGRENZUNGEN[0].0.to_variant());
+        let s = self.0.ansicht.downgrade();
+        abg.connect_activate(move |a, p| {
+            let (Some(p), Some(s)) = (p, s.upgrade()) else { return };
+            if let Some(x) = ABGRENZUNGEN.iter().find(|x| Some(x.0) == p.str()) {
+                a.set_state(p);
+                s.setze_abgrenzung(x.2);
+            }
+        });
+        self.0.fenster.add_action(&abg);
 
         let t = Rc::downgrade(&self.0);
         self.0.liste.connect_row_selected(move |_, z| {
@@ -323,6 +379,7 @@ impl Hauptfenster {
             t.titel.set_title(if s.name.is_empty() { "Ohne Bezeichnung" } else { &s.name });
             t.titel.set_subtitle(&s.studie);
             ct.set_enabled(s.modalitaet == "CT");
+            pet.set_enabled(matches!(s.suv(), Some(Ok(_))));
             t.ansicht.zeige_serie(i);
         });
 

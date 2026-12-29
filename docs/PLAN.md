@@ -10,7 +10,7 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 |---|---|---|
 | 1 Ansehen | Ordner öffnen, Serienliste, Blättern, Fenster, Zoom, Strecken | fertig |
 | 2 PACS | Studien suchen und laden: zuerst DICOMweb, dann klassisches DICOM; Zwischenspeicher | begonnen (DICOMweb) |
-| 3 Volumen, SUV, VOI | geprüftes Volumen aus Schichten, SUV nach Körpergewicht, Messen im Volumen | begonnen (Volumen fertig, noch ohne Oberfläche) |
+| 3 Volumen, SUV, VOI | geprüftes Volumen aus Schichten, SUV nach Körpergewicht, Messen im Volumen | fertig bis auf Handprüfung und Vergleich mit einem etablierten Programm |
 | 4 MPR | axial, koronar, sagittal, schräg | offen |
 | 5 PET/CT-Überlagerung | Fusion, MIP, Farbtabellen | offen |
 | 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
@@ -28,8 +28,8 @@ dann MPR, Fusion, MIP. Erreicht, wenn alles davon geht:
 - [ ] MPR axial, koronar, sagittal
 - [ ] Fusion mit Farbtabelle und Deckkraft; nur bei gleicher Frame of Reference UID, sonst deutlicher Hinweis
 - [ ] Drehbare PET-MIP
-- [ ] SUV mit allen Pflichttests, auch Decay Correction NONE über mehrere Betten
-- [ ] VOI (Kugel, Isokontur, feste Schwelle) mit SUVmax, SUVmean, SUVpeak, Volumen und TLG
+- [x] SUV mit allen Pflichttests, auch Decay Correction NONE über mehrere Betten
+- [x] VOI (Kugel, Isokontur, feste Schwelle) mit SUVmax, SUVmean, SUVpeak, Volumen und TLG
 - [ ] Klick auf MIP oder Schicht springt in allen Ansichten an dieselbe Stelle
 
 **Abnahme:**
@@ -72,7 +72,46 @@ Auf Wunsch weit nach vorne gezogen. Reihenfolge fest, jeder Teil setzt den vorig
 3. **VOI im Volumen:** frei setzbare Kugel; darin wahlweise alles, eine Isokontur (z. B. 41 % vom Maximum) oder eine
    feste SUV-Schwelle. Ausgabe: SUVmax, SUVmean, SUVpeak, Volumen in ml, TLG
 
+Stand: alle drei Teile eingebaut (`tests/volumen.rs`, `tests/suv.rs`, `tests/voi.rs`, `tests/bedienung.sh`).
+
+Festgelegt, weil die Vorgaben es offen ließen:
+- PET mit SUV beginnt mit SUV 0 bis 5, viel Aktivität dunkel; Tasten 1 bis 5 für andere Fenster, 0 für die Datei
+- Bezugszeitpunkt bei START wird aus Zerfallsfaktor und Frame Reference Time bestimmt; widersprechen sie sich um
+  mehr als 1 % im SUV, gibt es keinen. Begründung und Quellen stehen in `suv.rs`
+- Ein Bildpunkt gehört zur Kugel, wenn seine Mitte darin liegt. Kleine Kugeln weichen deshalb von 4/3·π·r³ ab
+- SUVpeak: Die Mitte der 1-cm³-Kugel wird im abgegrenzten Gebiet in Schritten bis 1 mm gesucht, nicht nur auf
+  Bildpunktmitten. Kein Punkt außerhalb der gesetzten Kugel zählt mit; ist es am Rand heißer, steht das dabei.
+  Es ist SUVbw, also kein PERCIST-Wert (dort SUL)
+- Eine Isokontur nimmt alles über der Schwelle in der Kugel. Getrennte Gebiete werden gezählt und genannt
+
+Offen:
+- Von Hand prüfen: Kugel setzen, am Rand vergrößern, im Inneren verschieben, Menü „Messkugel“, Lesbarkeit
+- Echte PET-Dateien von Siemens, GE und Philips; Vergleich mit einem etablierten Programm
+- SUV aus Mehrbilddateien (Enhanced PET); bisher mit Begründung abgelehnt
+- SUV: Fehlen bei einer Teilserie die Frame Reference Times und trifft die Series Time zufällig die falsche Deutung
+  des Zerfallsfaktors, bleibt bei Aufnahmen ab 10 min ein Fehler von 3 bis 6 % unbemerkt
+- Schwelle frei eingeben; eingeschlossene Bildpunkte im Bild zeigen; Fläche in einer Schicht
+
 „VOI“ meint hier das Messvolumen (volume of interest), nicht die VOI-Tabellen der Norm (Kontrast).
+
+### Schritt 3b: Angaben zur PET-Serie ändern (vor MPR)
+Wunsch: „man sollte injectionszeitpunkt und nuklid sowie größe und gewicht für die serie editieren können“
+
+Änderbar je Serie: Injektion (Datum und Uhrzeit), Nuklid (Halbwertszeit aus belegter Tabelle), Größe, Gewicht. Dazu, weil
+es zusammengehört: injizierte Aktivität in MBq, Restaktivität der Spritze mit Messzeit, Geschlecht (nur für SUL).
+- Die Datei bleibt unverändert. Eigene Werte liegen getrennt und lassen sich einzeln auf den Dateiwert zurücksetzen
+- Der Dialog zeigt Dateiwert und eigenen Wert nebeneinander, dazu vorab den alten und neuen SUV-Faktor
+- Gilt ein eigener Wert, steht an jedem SUV dauerhaft „SUV mit geänderten Angaben“, auch in späteren Ausgaben
+- Messungen, VOI und Isokonturen rechnen sofort neu. Größe ändert SUVbw nicht, nur SUL und BSA; das steht im Dialog
+- Ablehnen oder deutlich warnen: Injektion nach der Aufnahme, unglaubwürdige Aktivität je kg, Gewicht oder Größe
+  außerhalb sinnvoller Grenzen. Die Zeitzone klar benennen
+- Anderes Nuklid: Hat das Gerät schon mit einer anderen Halbwertszeit korrigiert (START, ADMIN), diese Korrektur
+  nachweisbar herausrechnen und neu anwenden, sonst ablehnen. Auch der Positronenanteil steckt in der Kalibrierung:
+  Radionuclide Positron Fraction (0018,1076). Im Standard nachlesen; nie still falsch rechnen
+- Damit lösbar: Cu-64 mit ADMIN ohne Injektionsdatum, fehlendes Gewicht, unklare Zeitzone
+- Eigene Werte sind Patientendaten: nur für die laufende Sitzung merken, dauerhaft erst mit einer Datenbank
+- Tests mit unabhängigen Prüfwerten, darunter falsches Gewicht, Injektion am Vortag, F-18 fälschlich als Ga-68 bei START
+  über zwei Betten. Danach Gegenprüfung
 
 ### Schritt 4: MPR
 - Dicke Schichten mit MIP, MinIP oder Mittelwert; Schnittpunkt zwischen den Ansichten gekoppelt
@@ -123,6 +162,13 @@ Zusätzlich zum Abschnitt „Import und Senden“: ZIP auch mit Kennwort.
 Vom Nutzer gewünscht („die ganzen hilfen gehören glaube ich rein“; „Nierenfunktion, Schilddrüse und MIBI nach vorne
 ziehen“). Anregung für den Umfang: SekhmetX und LIFEx. Die Stufen ändern die Reihenfolge der Schritte 1 bis 10 nicht.
 
+**Entwurfsregel: Auswertungen nie fest an Tracer oder Organ binden** („nuk ist flexibel“)
+- Freie Bausteine, die mit jedem Tracer gehen: ROI/VOI mit wählbarem Untergrund, Verhältnis zweier Regionen
+  (Herd/Untergrund, links/rechts), Zeit-Aktivitäts-Kurve, geometrisches Mittel anterior/posterior, Zerfallskorrektur
+  mit dem Nuklid aus der Datei, Washout zwischen zwei Zeitpunkten, Ausrichten und Subtrahieren
+- Nierenfunktion, Schilddrüse, MIBI usw. sind Vorlagen: Sie belegen Bausteine vor und prüfen eigene Voraussetzungen
+- Eine freie Auswertung ohne Vorlage ist immer möglich; sie zeigt nur Messwerte, keine Referenzbereiche
+
 **Stufe A, mit dem Zwischenziel PET/CT**
 - Mehrere Herde beschriften, einzeln an- und abwählen (physiologische Aufnahme ausschließen)
 - Gesamt-MTV und TLG, beide auch je kg; Dmax (größter Abstand zweier Herde); Ausgabe als CSV
@@ -132,14 +178,24 @@ ziehen“). Anregung für den Umfang: SekhmetX und LIFEx. Die Stufen ändern die
 - Planare und dynamische NM-Dateien richtig lesen: Mehrbilddateien, Zuordnung über Frame Increment Pointer und
   Energie-, Detektor-, Phasen- und Zeitvektoren, Bilddauer je Phase
 - Zählraten statt Rohzählungen, ROI mit Untergrund, Zeit-Aktivitäts-Kurve, geometrisches Mittel aus anterior und posterior
+- Planare Ganzkörperaufnahmen (MIBI-Tumorsuche, Skelett, Iod): anterior und posterior nebeneinander, posterior auf
+  Wunsch gespiegelt, gemeinsame Fensterung, Herde beschriften, Verhältnis Herd zu Untergrund, Vergleich früh/spät und
+  im Verlauf
+- SPECT/CT über dieselbe Fusion wie PET/CT
 
 **Stufe B2, Rechner Nuklearmedizin (Reihenfolge fest)**
 1. Nierenfunktion: Nephrogramm je Seite, seitengetrennte Funktion mit wählbarem Verfahren (Integral, Patlak-Rutland),
    Tmax, T1/2, Restaktivität, Zeitpunkt der Furosemidgabe
 2. Schilddrüse: Uptake (TcTU) mit Spritzenmessung vor und nach Injektion, Paravasat, Zerfallskorrektur und
    Empfindlichkeit der Kamera; ROI für Knoten
-3. MIBI Nebenschilddrüse: früh und spät ausrichten, Verhältnis Herd zu Schilddrüse, Washout zerfallskorrigiert,
-   Subtraktion mit Pertechnetat. Ob auch Myokard gemeint ist, ist noch offen
+3. MIBI Schilddrüse und Nebenschilddrüse. Gemeinsam gebaut: Ausrichtung früh/spät, ROI mit Untergrund,
+   zerfallskorrigierter Washout
+   - Schilddrüse, hypofunktionelle Knoten: ROI über Knoten, gesundem Gewebe und Untergrund, visueller Vergleich mit dem
+     Pertechnetat-Szintigramm, Washout-Index. Formel (Untergrundabzug, Zerfallskorrektur, Vorzeichen), Zeitpunkte und
+     Grenzwert aus Leitlinie und Originalarbeit belegen. Unterscheiden sich die Verfahren, ist es wählbar und steht
+     neben dem Ergebnis. Keine Aussage zur Dignität
+   - Nebenschilddrüse: Verhältnis Herd zu Schilddrüse, Washout, Subtraktion mit Pertechnetat
+   - Prüfwerte: künstliche Aufnahmen mit bekanntem Washout, auch ganz ohne: nach Zerfallskorrektur 0 %
 4. Danach: Magenentleerung, HIDA, DMSA, Speicheldrüsen
 
 **Stufe B3**
@@ -154,6 +210,9 @@ ziehen“). Anregung für den Umfang: SekhmetX und LIFEx. Die Stufen ändern die
 - Radiomics nur nach IBSI, und nur wenn die öffentlichen IBSI-Referenzwerte getroffen werden
 - BI-RADS, LI-RADS, TI-RADS: zuerst Nutzungsbedingungen des ACR klären
 - Film-Editor, PDF in DICOM
+
+**Nach Stufe C, eigenes Paket: Myokardszintigrafie**
+- Polarplot, EKG-getriggerte Auswertung, Belastung und Ruhe im Vergleich; noch nicht ausgearbeitet
 
 **Regeln für jeden Rechner**
 - Eigenes Modul, erst bei Nutzung geladen
@@ -291,6 +350,9 @@ nach Prüfung der jeweiligen Datei und mit Quellenangabe. Die Namen Horos und Os
 Das erwartete Ergebnis wird unabhängig berechnet, nie mit der eigenen Formel.
 
 **SUV, VOI und PET (Schritt 3; Nr. 9 erst in Schritt 5)**
+
+Stand: 1 bis 8 und 14 bis 20 geprüft, jeweils in `tests/suv.rs`, `tests/voi.rs` oder `tests/volumen.rs`.
+
 1. Decay Correction START, ADMIN und NONE getrennt. NONE darf nicht mit der vollen Injektionsdosis rechnen
    (F-18, 60 min: sonst rund 32 % zu niedrig)
 2. Nachbearbeitete Serie, deren Series Time nach der Acquisition Time liegt: richtiger Bezugszeitpunkt oder Ablehnung
@@ -315,7 +377,7 @@ Weitere (Nummern 10 bis 13 stehen unter „Allgemein“):
 17. Unklarer UTC-Versatz, NONE in Mehrbilddatei ohne eigene Zeiten: kein SUV, mit Begründung
 18. Kugelvolumen gegen 4/3·π·r³, auch bei nicht kubischen Voxeln
 19. Isokontur und feste Schwelle an einer künstlichen Läsion; nichts außerhalb der Kugel zählt mit
-20. Volumen: fehlende, doppelte, ungleich entfernte oder verkippte Schicht wird abgelehnt (geprüft). Fehlt die erste
+20. Volumen: fehlende, doppelte, ungleich entfernte oder verkippte Schicht wird abgelehnt. Fehlt die erste
     oder letzte Schicht, ist das nicht erkennbar
 
 **Allgemein**
@@ -323,7 +385,7 @@ Weitere (Nummern 10 bis 13 stehen unter „Allgemein“):
 | Nr. | Regel | Stand |
 |---|---|---|
 | 10 | VOI-Tabellen verändern nur die Anzeige, nie Messwerte | geprüft (`kontrasttabelle_gilt_bis_zum_eigenen_fenster`) |
-| 11 | Füllwerte (Pixel Padding) zählen nicht in Mittelwert und Minimum | geprüft im Volumen, auch Pixel Padding Range Limit (`tests/volumen.rs`); für VOI und Fläche dort erneut prüfen |
+| 11 | Füllwerte (Pixel Padding) zählen nicht in Mittelwert und Minimum | geprüft im Volumen, auch Pixel Padding Range Limit und in der VOI (`fuellwerte_zaehlen_nicht`); für die Flächenmessung dort erneut prüfen |
 | 12 | Pixelabstand nie ersetzen oder schätzen, auch bei sehr länglichen Pixeln oder unter 0,1 mm | geprüft (`laengliche_und_sehr_kleine_punkte`) |
 | 13 | „HU“ nur mit Rescale und passendem Rescale Type | geprüft (`einheiten_nur_mit_grundlage`) |
 
@@ -344,11 +406,12 @@ Immer selbst schreiben: SUV, SUVpeak, MTV/TLG, Fusion.
 - `datenstrom.rs` Kopfdaten komprimierter Bilder gegen die DICOM-Felder prüfen
 - `tabelle.rs` Umrechnungs- und Kontrasttabellen, Farbpaletten
 - `volumen.rs` Schichten zu einem geprüften Volumen zusammensetzen
+- `suv.rs` Faktor von Messwert zu SUVbw je Bild, `voi.rs` Messen in der Kugel
 - `lader.rs` Vorausladen in Arbeitsfäden, Speicher begrenzt auf 1,5 GB
 - `dicomweb.rs` Suchen und Laden aus dem PACS (nur lesend), `pacs.rs` der Dialog dazu
 - `zwischenspeicher.rs` Bilder aus dem PACS, beim Schließen gelöscht
 - `gegenstelle.rs` nachgebauter Server, nur für Tests
-- `ansicht.rs` Bildfläche, `hauptfenster.rs` Fenster, Liste, Aktionen
+- `ansicht.rs` Bildfläche, `ansicht/kugeln.rs` Messkugeln darin, `hauptfenster.rs` Fenster, Liste, Aktionen
 
 ## Stand PACS
 - Fertig: Studie nach Name, Patienten-ID oder Datum suchen, ganze Studie laden und anzeigen, nur lesend

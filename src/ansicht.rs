@@ -4,10 +4,12 @@ use crate::lader::{Lader, Schluessel};
 use crate::modell::Serie;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gtk::{gdk, glib, graphene, gsk, pango};
+use gtk::{gdk, gio, glib, graphene, gsk, pango};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+mod kugeln;
 
 type Punkt = (f64, f64);
 
@@ -17,10 +19,13 @@ pub enum Werkzeug {
     Fenstern,
     Verschieben,
     Messen,
+    Kugel,
 }
 
 /// Obergrenze für entpackte Bilder im Speicher
 const SPEICHER: usize = 1500 << 20;
+/// Anfangsfenster für PET in SUV
+const PET_FENSTER: Fenster = Fenster { mitte: 2.5, breite: 5.0 };
 
 pub struct Innen {
     lader: OnceCell<Lader>,
@@ -34,7 +39,7 @@ pub struct Innen {
     /// Gilt für alles Geladene, z. B. fehlende Bilder; steht immer im Bild
     warnung: RefCell<Option<String>>,
     textur: RefCell<Option<gdk::Texture>>,
-    /// Vom Benutzer eingestelltes Fenster, gilt für die ganze Serie
+    /// Vom Benutzer eingestelltes Fenster, gilt für die ganze Serie; in SUV, wenn es einen gibt, sonst in Messwerten
     eigenes: Cell<Option<Fenster>>,
     /// Aus dem Bildinhalt berechnet, falls die Datei keins vorgibt; bei Schichten für die ganze Serie gleich
     berechnet: Cell<Option<Fenster>>,
@@ -50,6 +55,9 @@ pub struct Innen {
     vorschau_offen: RefCell<HashSet<usize>>,
     bei_vorschau: RefCell<Option<Box<dyn Fn(usize, gdk::Texture)>>>,
     rad: Cell<f64>,
+    /// Nur bei PET: Faktor zu SUVbw je Bild der Serie oder warum es keinen gibt
+    suv: RefCell<Option<Result<Vec<f64>, String>>>,
+    kugeln: kugeln::Stand,
 }
 
 impl Default for Innen {
@@ -78,6 +86,8 @@ impl Default for Innen {
             vorschau_offen: RefCell::default(),
             bei_vorschau: RefCell::default(),
             rad: Cell::default(),
+            suv: RefCell::default(),
+            kugeln: Default::default(),
         }
     }
 }
@@ -224,7 +234,18 @@ impl Innen {
         self.obj().queue_draw();
     }
 
-    /// None: Farbbild, oder es gilt die Kontrasttabelle der Datei
+    /// Faktor von Messwert zu SUV für das gezeigte Bild
+    fn suv_faktor(&self) -> Option<f64> {
+        let (_, i) = self.gezeigt.get()?;
+        self.suv.borrow().as_ref()?.as_ref().ok()?.get(i).copied()
+    }
+
+    /// Fenster in der angezeigten Größe: SUV, wenn es einen gibt
+    fn fenster_anzeige(&self) -> Option<Fenster> {
+        self.fenster().map(|f| skaliere(f, self.suv_faktor().unwrap_or(1.0)))
+    }
+
+    /// Fenster in Messwerten. None: Farbbild, oder es gilt die Kontrasttabelle der Datei
     fn fenster(&self) -> Option<Fenster> {
         let b = self.bild.borrow();
         let b = b.as_ref()?;
@@ -232,7 +253,8 @@ impl Innen {
             return None;
         }
         let berechnet = if b.voi.is_some() { None } else { self.berechnet.get() };
-        self.eigenes.get().or(b.fenster).or(berechnet)
+        let eigenes = self.eigenes.get().map(|f| skaliere(f, 1.0 / self.suv_faktor().unwrap_or(1.0)));
+        eigenes.or(b.fenster).or(berechnet)
     }
 
     /// Umrechnung Bild → Fläche: (links, oben, Skala x, Skala y)
@@ -269,6 +291,7 @@ impl Innen {
             let filter = if sx > 8.0 { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
             s.append_scaled_texture(&t, filter, &r);
             self.zeichne_messungen(s, b, (l, ob, sx, sy));
+            self.zeichne_kugeln(s, b, (l, ob, sx, sy));
         }
         if let Some(e) = &*self.fehler.borrow() {
             self.text(s, e, 0.5, 0.5, &gdk::RGBA::new(1.0, 0.6, 0.5, 1.0));
@@ -276,6 +299,10 @@ impl Innen {
         // Einschränkungen stehen immer im Bild, auch ohne Beschriftung
         let mut zeilen: Vec<String> = self.warnung.borrow().iter().cloned().collect();
         zeilen.extend(self.bild.borrow().iter().flat_map(|b| b.hinweise.iter().map(|h| h.to_string())));
+        if let Some(Err(e)) = &*self.suv.borrow() {
+            zeilen.push(format!("Kein SUV: {e}"));
+        }
+        zeilen.extend(self.kugel_hinweis());
         if !zeilen.is_empty() {
             self.text(s, &zeilen.join("\n"), 0.5, 0.93, &gdk::RGBA::new(1.0, 0.7, 0.3, 1.0));
         }
@@ -297,12 +324,26 @@ impl Innen {
     }
 
     fn layout(&self, s: &gtk::Snapshot, p: &pango::Layout, x: f32, y: f32, farbe: &gdk::RGBA) {
+        // Dunkler Grund, damit die Schrift auch auf hellem PET lesbar ist; auf Schwarz unsichtbar
+        let (tw, th) = p.pixel_size();
+        if tw > 0 {
+            let grund = graphene::Rect::new(x.round() - 4.0, y.round() - 2.0, tw as f32 + 8.0, th as f32 + 4.0);
+            s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.6), &grund);
+        }
         for (d, f) in [(1.0, &gdk::RGBA::BLACK), (0.0, farbe)] {
             s.save();
             s.translate(&graphene::Point::new((x + d).round(), (y + d).round()));
             s.append_layout(p, f);
             s.restore();
         }
+    }
+
+    /// Stelle und Messwert unter dem Mauszeiger
+    fn zeigertext(&self, b: &Bild) -> Option<String> {
+        let (x, y) = self.maus.get().and_then(|m| self.ins_bild(m))?;
+        let v = b.messwert(x, y)?;
+        let suv = self.suv_faktor().map(|f| format!("SUV {} · ", komma(v * f, 2))).unwrap_or_default();
+        Some(format!("x {} · y {} · {suv}{} {}", x as i64, y as i64, zahl(v), b.einheit))
     }
 
     fn zeichne_texte(&self, s: &gtk::Snapshot) {
@@ -329,16 +370,15 @@ impl Innen {
         let bild = self.bild.borrow();
         let Some(b) = bild.as_ref() else { return };
         let mut links = Vec::new();
-        if let Some((x, y)) = self.maus.get().and_then(|m| self.ins_bild(m))
-            && let Some(v) = b.messwert(x, y)
-        {
-            links.push(format!("x {} · y {} · {} {}", x as i64, y as i64, zahl(v), b.einheit));
-        }
-        match self.fenster() {
+        links.extend(self.zeigertext(b));
+        match self.fenster_anzeige() {
             _ if matches!(b.pixel, crate::bild::Pixel::Rgb(_)) => {}
             Some(f) => {
                 let zusatz = if self.eigenes.get().is_none() && b.fenster.is_none() { " (berechnet)" } else { "" };
-                links.push(format!("Fenster {} / {}{zusatz}", zahl(f.mitte), zahl(f.breite)));
+                links.push(match self.suv_faktor() {
+                    Some(_) => format!("SUV {} bis {}{zusatz}", zahl(f.mitte - f.breite / 2.0), zahl(f.mitte + f.breite / 2.0)),
+                    None => format!("Fenster {} / {}{zusatz}", zahl(f.mitte), zahl(f.breite)),
+                });
             }
             None => links.push("Kontrast nach Datei".into()),
         }
@@ -398,6 +438,10 @@ impl Innen {
     }
 }
 
+fn skaliere(f: Fenster, q: f64) -> Fenster {
+    Fenster { mitte: f.mitte * q, breite: f.breite * q }
+}
+
 /// Zahl mit deutschem Komma
 fn komma(v: f64, stellen: usize) -> String {
     format!("{v:.stellen$}").replace('.', ",")
@@ -427,6 +471,10 @@ pub struct Zustand {
     pub messungen: Vec<(f64, &'static str)>,
     pub fehler: Option<String>,
     pub warnung: Option<String>,
+    /// Fenster, wie es im Bild steht: in SUV, wenn es einen gibt
+    pub fenster_anzeige: Option<Fenster>,
+    pub zeiger: Option<String>,
+    pub kugeln: Vec<(crate::voi::Kugel, Option<kugeln::Ergebnis>)>,
 }
 
 impl Ansicht {
@@ -446,6 +494,9 @@ impl Ansicht {
             messungen: bild.as_ref().map(|b| m.into_iter().flatten().map(|(a, e)| b.strecke(*a, *e)).collect()).unwrap_or_default(),
             fehler: i.fehler.borrow().clone(),
             warnung: i.warnung.borrow().clone(),
+            fenster_anzeige: i.fenster_anzeige(),
+            zeiger: bild.as_ref().and_then(|b| i.zeigertext(b)),
+            kugeln: i.kugel_ergebnisse(),
         }
     }
 
@@ -471,6 +522,8 @@ impl Ansicht {
         i.bild.replace(None);
         i.fehler.replace(None);
         i.gezeigt.set(None);
+        i.suv.replace(None);
+        i.kugeln_vergessen();
         i.wuensche();
         self.queue_draw();
     }
@@ -486,15 +539,20 @@ impl Ansicht {
         }
         i.serie.set(Some(serie));
         i.index.set(i.vorschau_bild(serie));
-        i.eigenes.set(None);
+        let suv = i.serien.borrow().get(serie).and_then(|s| s.suv());
+        // PET mit SUV beginnt einheitlich und wie in der Nuklearmedizin üblich: viel Aktivität dunkel
+        let pet = matches!(suv, Some(Ok(_)));
+        i.suv.replace(suv);
+        i.eigenes.set(pet.then_some(PET_FENSTER));
         i.berechnet.set(None);
-        i.umkehren.set(false);
+        i.umkehren.set(pet);
         i.laufend.set(None);
         // Altes Bild nicht unter der neuen Beschriftung stehen lassen
         i.bild.replace(None);
         i.fehler.replace(None);
         i.gezeigt.set(None);
         self.einpassen();
+        i.kugeln_serie_gewechselt();
         i.wuensche();
         i.uebernehme();
     }
@@ -516,11 +574,17 @@ impl Ansicht {
         self.set_cursor_from_name(Some(match w {
             Werkzeug::Fenstern => "default",
             Werkzeug::Verschieben => "grab",
-            Werkzeug::Messen => "crosshair",
+            Werkzeug::Messen | Werkzeug::Kugel => "crosshair",
         }));
+        self.queue_draw();
     }
 
-    /// None stellt das Fenster aus der Datei wieder her
+    /// Gilt für alle Messkugeln
+    pub fn setze_abgrenzung(&self, a: crate::voi::Abgrenzung) {
+        self.imp().setze_abgrenzung(a);
+    }
+
+    /// In SUV, wenn es einen gibt. None stellt das Fenster aus der Datei wieder her
     pub fn setze_fenster(&self, f: Option<Fenster>) {
         let i = self.imp();
         i.eigenes.set(f);
@@ -545,6 +609,7 @@ impl Ansicht {
         let i = self.imp();
         if let Some(k) = i.gezeigt.get() {
             i.messungen.borrow_mut().remove(&k);
+            i.loesche_kugeln();
         }
         self.queue_draw();
     }
@@ -629,7 +694,7 @@ impl Ansicht {
         doppelt.connect_pressed(move |_, n, _, _| {
             let Some(a) = a.upgrade() else { return };
             a.grab_focus();
-            if n == 2 && a.imp().werkzeug.get() != Werkzeug::Messen {
+            if n == 2 && !matches!(a.imp().werkzeug.get(), Werkzeug::Messen | Werkzeug::Kugel) {
                 a.einpassen();
             }
         });
@@ -647,6 +712,9 @@ impl Ansicht {
                 let i = a.imp();
                 if taste == gdk::BUTTON_PRIMARY && i.werkzeug.get() == Werkzeug::Messen {
                     i.laufend.set(i.ins_bild((x, y)).map(|p| (p, p)));
+                }
+                if taste == gdk::BUTTON_PRIMARY && i.werkzeug.get() == Werkzeug::Kugel {
+                    i.kugel_beginnt((x, y));
                 }
             });
             let (a, l) = (self.downgrade(), letzte);
@@ -669,9 +737,13 @@ impl Ansicht {
                             a.queue_draw();
                         }
                     }
+                    (_, Werkzeug::Kugel) => i.kugel_gezogen((start.0 + x, start.1 + y)),
                     (_, Werkzeug::Fenstern) => {
                         // Waagerecht Breite (Kontrast), senkrecht Mitte (Helligkeit: nach oben heller)
-                        let f = i.fenster().or_else(|| i.bild.borrow().as_ref()?.fenster_aus_tabelle());
+                        let f = i.fenster_anzeige().or_else(|| {
+                            let f = i.bild.borrow().as_ref()?.fenster_aus_tabelle()?;
+                            Some(skaliere(f, i.suv_faktor().unwrap_or(1.0)))
+                        });
                         if let Some(f) = f {
                             let dunkelt = i.bild.borrow().as_ref().is_some_and(|b| b.dunkelt(i.umkehren.get()));
                             let richtung = if dunkelt { -1.0 } else { 1.0 };
@@ -684,6 +756,9 @@ impl Ansicht {
             let a = self.downgrade();
             z.connect_drag_end(move |_, dx, dy| {
                 let Some(a) = a.upgrade() else { return };
+                if taste == gdk::BUTTON_PRIMARY {
+                    a.imp().kugel_fertig();
+                }
                 if taste == gdk::BUTTON_PRIMARY
                     && let Some((s, e)) = a.imp().laufend.take()
                 {

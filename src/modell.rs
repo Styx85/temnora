@@ -1,5 +1,6 @@
 //! Dateien einlesen und zu Serien ordnen. Liest nur die Kopfdaten, keine Bildpunkte.
 use crate::geometrie::{Lage, skalar};
+use crate::suv::{self, Angaben};
 use crate::tags;
 use dicom_dictionary_std::tags as t;
 use dicom_object::{InMemDicomObject, OpenFileOptions};
@@ -15,6 +16,8 @@ pub struct BildRef {
     pub rahmen: u32,
     pub nummer: Option<i64>,
     pub lage: Option<Lage>,
+    /// Nur bei PET: Angaben für den SUV oder warum er nicht geht
+    pub pet: Option<Arc<Result<Angaben, String>>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -30,6 +33,18 @@ pub struct Serie {
     pub nummer: Option<i64>,
     pub name: String,
     pub bilder: Vec<BildRef>,
+}
+
+impl Serie {
+    /// Faktor von Messwert zu SUVbw für jedes Bild. None: keine PET-Serie; Err: warum es keinen SUV gibt
+    pub fn suv(&self) -> Option<Result<Vec<f64>, String>> {
+        let a: Vec<_> = self.bilder.iter().filter_map(|b| b.pet.as_deref()).collect();
+        match a.len() {
+            0 => None,
+            n if n < self.bilder.len() => Some(Err("Nicht alle Bilder der Serie sind PET-Bilder".into())),
+            _ => Some(suv::faktoren(a)),
+        }
+    }
 }
 
 /// Sieht die Datei nach DICOM aus? Vermeidet, fremde Dateien zu zerlegen.
@@ -62,8 +77,9 @@ fn serie_aus(p: &Path, o: &InMemDicomObject) -> Option<Serie> {
     let pfad = Arc::new(p.to_path_buf());
     let nummer = tags::ganz(o, t::INSTANCE_NUMBER);
     let anzahl = tags::ganz(o, t::NUMBER_OF_FRAMES).unwrap_or(1).clamp(1, 100_000) as u32;
+    let pet = Angaben::lies(o).map(Arc::new);
     let bilder = (0..anzahl)
-        .map(|rahmen| BildRef { pfad: pfad.clone(), rahmen, nummer, lage: Lage::lies(o, rahmen) })
+        .map(|rahmen| BildRef { pfad: pfad.clone(), rahmen, nummer, lage: Lage::lies(o, rahmen), pet: pet.clone() })
         .collect();
     Some(Serie {
         uid: feld(t::SERIES_INSTANCE_UID),
@@ -218,6 +234,7 @@ mod tests {
             rahmen: 0,
             nummer: Some(nummer),
             lage: Some(Lage { ort: [0.0, 0.0, z], rechts: [1.0, 0.0, 0.0], unten: [0.0, 1.0, 0.0] }),
+            pet: None,
         }
     }
     fn nummern(b: &[BildRef]) -> Vec<i64> {

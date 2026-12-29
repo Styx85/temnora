@@ -285,9 +285,69 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     warte(600).await;
     foto(&f, bilder.as_ref(), "4-aus-pacs.png");
     let vorher = h.serien();
-    h.lade(vec![daten]);
+    h.lade(vec![daten.clone()]);
     bis(20.0, || !std::sync::Arc::ptr_eq(&vorher, &h.serien())).await;
     p.pruefe("Zwischenspeicher nach Wechsel leer", bis(3.0, || cache_ordner() == 0).await, &cache_ordner());
+
+    // PET: Bett 1 bis Bild 30, die Läsion mit SUV 6 liegt über der Bettgrenze bei Bild 31
+    let vorher = h.serien();
+    let mut pet = daten.into_os_string();
+    pet.push("-pet");
+    h.lade(vec![pet.into()]);
+    bis(20.0, || !std::sync::Arc::ptr_eq(&vorher, &h.serien()) && geladen()).await;
+    warte(300).await;
+    let w = |z: Zustand| z.fenster_anzeige.map_or((f64::NAN, f64::NAN), |f| (f.mitte, f.breite));
+    let nah = |a: f64, b: f64| (a - b).abs() <= 0.002 * b.abs();
+    p.pruefe("PET beginnt mit SUV 0 bis 5, dunkel für viel", nah(w(z()).0, 2.5) && nah(w(z()).1, 5.0) && z().umkehren, &z());
+    p.pruefe("Mittleres Bild ist 31 von 61", z().index == 30, &z().index);
+    // Bildkoordinate eines Orts: (Ort + 198) / 4 + 0,5
+    let ort = |x: f64, y: f64| auf(((x + 198.0) / 4.0 + 0.5, (y + 198.0) / 4.0 + 0.5));
+    let o = ort(-50.0, 0.0);
+    e.zeige_auf(o.0, o.1).await;
+    warte(100).await;
+    p.pruefe("Zeiger in Bett 2: SUV 6,00", z().zeiger.is_some_and(|t| t.contains("SUV 6,00")), &z().zeiger);
+    let roh = z().fenster.map(|f| f.breite);
+    e.rad(-1).await;
+    bis(3.0, geladen).await;
+    p.pruefe("Zeiger in Bett 1: SUV 6,00", z().zeiger.is_some_and(|t| t.contains("SUV 6,00")), &z().zeiger);
+    let r2 = z().fenster.map(|f| f.breite);
+    let q = r2.zip(roh).map_or(0.0, |(a, b)| a / b);
+    p.pruefe("Gleiches SUV-Fenster, je Bett andere Messwerte", nah(q, 3584.713 / 3159.417), &q);
+    e.rad(1).await;
+    e.taste(gdk::Key::_3).await;
+    p.pruefe("Taste 3: SUV 0 bis 10", nah(w(z()).1, 10.0), &w(z()));
+    e.ziehe(LINKS, m, (100.0, 0.0)).await;
+    p.pruefe("Fenster ziehen in SUV", w(z()).1 > 12.0 && nah(w(z()).0, 5.0), &w(z()));
+    e.taste(gdk::Key::_1).await;
+
+    e.taste(gdk::Key::k).await;
+    let rand = ort(-28.0, 0.0);
+    e.ziehe(LINKS, o, (rand.0 - o.0, rand.1 - o.1)).await;
+    let fertig = || !z().kugeln.is_empty() && z().kugeln.iter().all(|k| k.1.is_some());
+    p.pruefe("Kugel gesetzt und gemessen", bis(20.0, fertig).await && z().kugeln.len() == 1, &z().kugeln);
+    let messung = || z().kugeln.first().and_then(|k| k.1.clone()).and_then(|m| m.ok());
+    let k = z().kugeln[0].0;
+    let lage = (0..3).all(|i| (k.mitte[i] - [-50.0, 0.0, 0.0][i]).abs() < 1.0) && (k.radius - 22.0).abs() < 1.0;
+    p.pruefe("Kugel um (-50; 0; 0) mit 22 mm", lage, &k);
+    p.pruefe("SUVmax und SUVpeak 6", messung().is_some_and(|m| nah(m.max, 6.0) && m.peak.is_ok_and(|p| nah(p.wert, 6.0))), &messung());
+    foto(&f, bilder.as_ref(), "5-kugel.png");
+    gtk::prelude::WidgetExt::activate_action(h.fenster(), "win.abgrenzung", Some(&"41".to_variant())).expect("Aktion");
+    // Kugel mit 12 mm: 7,238 ml, auf ganze Bildpunkte gerundet
+    let ab41 = || messung().is_some_and(|m| nah(m.mittel, 6.0) && (m.ml / 7.238 - 1.0).abs() < 0.08);
+    p.pruefe("41 %: Läsion über beide Betten, SUVmean 6", bis(5.0, ab41).await, &messung());
+    foto(&f, bilder.as_ref(), "6-isokontur.png");
+    e.rad(4).await;
+    p.pruefe("Kugel bleibt beim Blättern", bis(3.0, geladen).await && ab41(), &z().kugeln);
+    e.rad(-4).await;
+    bis(3.0, geladen).await;
+    // Verschieben am Inneren, 60 mm nach rechts ins Körpergewebe
+    let hin = ort(10.0, 0.0);
+    e.ziehe(LINKS, o, (hin.0 - o.0, 0.0)).await;
+    gtk::prelude::WidgetExt::activate_action(h.fenster(), "win.abgrenzung", Some(&"alles".to_variant())).expect("Aktion");
+    let gewebe = || z().kugeln.len() == 1 && messung().is_some_and(|m| nah(m.max, 1.0) && nah(m.mittel, 1.0));
+    p.pruefe("Verschobene Kugel misst Gewebe mit SUV 1", bis(5.0, gewebe).await, &z().kugeln);
+    e.taste(gdk::Key::Delete).await;
+    p.pruefe("Entf löscht die Kugel", z().kugeln.is_empty(), &z().kugeln);
 }
 
 fn main() -> glib::ExitCode {
