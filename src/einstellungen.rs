@@ -1,9 +1,11 @@
 //! Einstellungen: Tasten, Maus und Standardfenster. Jede Änderung gilt sofort.
+use crate::anordnung::{EBENEN, Eigene, RASTER, Rolle};
 use crate::ansicht::zahl;
 use crate::belegung::{self, Befehl, Belegung, CtFenster, DAZU, KLICKS, MAUSTASTEN, PLAETZE, Rad, Zug};
 use crate::bild::{CT_FENSTER, Fenster};
 use crate::farbe::Farbe;
 use crate::grenzen::Grenzen;
+use crate::mpr::Ebene;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
@@ -73,6 +75,7 @@ pub fn zeige(eltern: &adw::ApplicationWindow) -> adw::PreferencesDialog {
     d.add(&tastenseite(&b, eltern));
     d.add(&mausseite(&b));
     d.add(&fensterseite(&b));
+    d.add(&anordnungsseite(&b));
     // Die Zeilen halten den Dialog nur schwach; mit ihm verschwinden auch sie
     let z = b.zeilen.clone();
     d.connect_closed(move |_| {
@@ -120,18 +123,46 @@ fn tastenseite(b: &Blatt, fenster: &adw::ApplicationWindow) -> adw::PreferencesP
     }
     datei.add(&z);
     s.add(&datei);
-    let mut gruppe: Option<(&str, adw::PreferencesGroup)> = None;
-    for x in belegung::mit(Belegung::befehle) {
-        if gruppe.as_ref().is_none_or(|g| g.0 != x.bereich) {
-            let g = adw::PreferencesGroup::builder().title(x.bereich).build();
-            s.add(&g);
-            gruppe = Some((x.bereich, g));
+    let f = fenster.downgrade();
+    folge_befehlen(b, &s, move |b| {
+        let mut v: Vec<(&str, adw::PreferencesGroup)> = Vec::new();
+        let Some(f) = f.upgrade() else { return Vec::new() };
+        for x in belegung::mit(Belegung::befehle) {
+            if v.last().is_none_or(|g| g.0 != x.bereich) {
+                v.push((x.bereich, adw::PreferencesGroup::builder().title(x.bereich).build()));
+            }
+            if let Some((_, g)) = v.last() {
+                g.add(&tastenzeile(b, x, &f));
+            }
         }
-        if let Some((_, g)) = &gruppe {
-            g.add(&tastenzeile(b, x, fenster));
-        }
-    }
+        v.into_iter().map(|g| g.1).collect()
+    });
     s
+}
+
+/// Gruppen am Ende der Seite, die neu entstehen, wenn Befehle dazukommen oder wegfallen
+fn folge_befehlen(b: &Blatt, s: &adw::PreferencesPage, baue: impl Fn(&Blatt) -> Vec<adw::PreferencesGroup> + 'static) {
+    let namen = || belegung::mit(|b| b.befehle().into_iter().map(|x| (x.id, x.name)).collect::<Vec<_>>());
+    let erste = baue(b);
+    erste.iter().for_each(|g| s.add(g));
+    let stand = Rc::new((RefCell::new(namen()), RefCell::new(erste)));
+    let (s, baue, b2) = (s.downgrade(), Rc::new(baue), b.clone());
+    b.folge(move || {
+        let neu = namen();
+        if *stand.0.borrow() == neu {
+            return;
+        }
+        stand.0.replace(neu);
+        // Nicht mitten im Auffrischen: Neue Zeilen melden sich dort selbst an
+        let (s, baue, b, stand) = (s.clone(), baue.clone(), b2.clone(), stand.clone());
+        glib::idle_add_local_once(move || {
+            let Some(s) = s.upgrade() else { return };
+            stand.1.take().iter().for_each(|g| s.remove(g));
+            let neu = baue(&b);
+            neu.iter().for_each(|g| s.add(g));
+            stand.1.replace(neu);
+        });
+    });
 }
 
 fn tastenzeile(b: &Blatt, x: Befehl, fenster: &adw::ApplicationWindow) -> adw::ActionRow {
@@ -343,6 +374,11 @@ fn mausseite(b: &Blatt) -> adw::PreferencesPage {
         g.add(&b.auswahl(titel, &Rad::ALLE.map(|r| r.1), false, ist, move |b, i| b.aendere(|b| b.setze_rad(d, Rad::ALLE[i].2))));
     }
     s.add(&g);
+    folge_befehlen(b, &s, |b| vec![klickgruppe(b)]);
+    s
+}
+
+fn klickgruppe(b: &Blatt) -> adw::PreferencesGroup {
     let g = adw::PreferencesGroup::builder().title("Klicken").description("Jeder Befehl der Seite „Tasten“ ist möglich.").build();
     let befehle = Rc::new(belegung::mit(Belegung::befehle));
     let namen: Vec<String> = std::iter::once("Nichts".to_string()).chain(befehle.iter().map(|x| format!("{} ({})", x.name, x.bereich))).collect();
@@ -353,15 +389,14 @@ fn mausseite(b: &Blatt) -> adw::PreferencesPage {
         let z = b.auswahl(titel, &namen, true, ist, move |b, i| b.aendere(|b| b.setze_klick(id, if i == 0 { "" } else { &m[i - 1].id })));
         g.add(&z);
     }
-    s.add(&g);
-    s
+    g
 }
 
 // ---------------------------------------------------------------- Fenster
 
 fn fensterseite(b: &Blatt) -> adw::PreferencesPage {
     let s = seite("Fenster", "fenster", "tomela-fenstern-symbolic");
-    let g = adw::PreferencesGroup::builder().title("Standardfenster auf Tasten").description("Je Taste ein Fenster für das CT und eins für das PET. Es gilt, was gerade zu sehen ist, in der Fusion beide.").build();
+    let g = adw::PreferencesGroup::builder().title("Standardfenster auf Tasten").description("Je Taste ein Fenster für das CT und eins für das PET. Es gilt, was gerade zu sehen ist, in der Fusion das PET.").build();
     g.set_header_suffix(Some(&zuruecksetzen(b, "Alle Fenster", Belegung::setze_fenster_zurueck)));
     for (i, (id, _)) in PLAETZE.iter().enumerate() {
         g.add(&platzzeile(b, i, id));
@@ -581,6 +616,116 @@ fn frage_pet(b: &Blatt, titel: &str, ist: Fenster, setze: fn(&mut Belegung, Fens
         if let Some(f) = g.fenster() {
             b.aendere(|b| setze(b, f));
         }
+    });
+    d.present(Some(&eltern));
+}
+
+// ---------------------------------------------------------------- Anordnungen
+
+fn anordnungsseite(b: &Blatt) -> adw::PreferencesPage {
+    let s = seite("Anordnungen", "anordnungen", "view-grid-symbolic");
+    let g = adw::PreferencesGroup::builder().title("Eigene Anordnungen").description("Felder frei zusammenstellen. Sie stehen im Menü „Mehrere Felder“, eine Taste bekommen sie auf der Seite „Tasten“.").build();
+    let neu = knopf("list-add-symbolic", "Neue Anordnung");
+    g.set_header_suffix(Some(&neu));
+    let bb = b.clone();
+    neu.connect_clicked(move |_| {
+        let id = belegung::mit(|b| (1..).map(|n| format!("eigen-{n}")).find(|n| b.eigene.iter().all(|f| f.id != *n))).unwrap_or_default();
+        let raster = RASTER.iter().position(|r| r.id == "2x2").unwrap_or(0);
+        let felder = [Rolle::Weichteil, Rolle::Pet, Rolle::Fusion, Rolle::Mip].map(|r| (r, Ebene::Axial)).to_vec();
+        frage_anordnung(&bb, Eigene { id, name: String::new(), raster, felder }, true);
+    });
+    reihen(b, &g, |b| {
+        let eigene = belegung::mit(|b| b.eigene.clone());
+        if eigene.is_empty() {
+            return vec![adw::ActionRow::builder().title("Noch keine").css_classes(["dim-label"]).build()];
+        }
+        eigene.into_iter().map(|e| {
+            let felder: Vec<String> = e.felder.iter().map(|(r, w)| if *w == Ebene::Axial || *r == Rolle::Mip { r.name().into() } else { format!("{} {}", r.name(), ebenenname(*w).to_lowercase()) }).collect();
+            let z = adw::ActionRow::builder().title(glib::markup_escape_text(&e.name)).subtitle(felder.join(" | ")).activatable(true).build();
+            z.add_suffix(&gtk::Image::from_icon_name("document-edit-symbolic"));
+            let b = b.clone();
+            z.connect_activated(move |_| frage_anordnung(&b, e.clone(), false));
+            z
+        }).collect()
+    });
+    s.add(&g);
+    folge_befehlen(b, &s, |b| {
+        let g = adw::PreferencesGroup::builder().title("Beim Öffnen einer Untersuchung").description("Ist schon eine Anordnung zu sehen, bleibt sie.").build();
+        let alle = Rc::new(belegung::mit(Belegung::anordnungen));
+        let namen: Vec<&str> = std::iter::once("Einzelbild").chain(alle.iter().map(|a| a.name.as_str())).collect();
+        type Feld = fn(&mut Belegung) -> &mut String;
+        let wahl: [(&str, Feld); 2] = [("PET/CT", |b| &mut b.beginn_petct), ("Nur CT", |b| &mut b.beginn_ct)];
+        for (titel, feld) in wahl {
+            let (l, m) = (alle.clone(), alle.clone());
+            let ist = move || belegung::mit(|b| l.iter().position(|a| a.id == *feld(&mut b.clone()))).map_or(0, |i| i + 1);
+            g.add(&b.auswahl(titel, &namen, false, ist, move |b, i| b.aendere(|b| *feld(b) = if i == 0 { String::new() } else { m[i - 1].id.clone() })));
+        }
+        vec![g]
+    });
+    s
+}
+
+fn ebenenname(e: Ebene) -> &'static str {
+    EBENEN.iter().find(|x| x.2 == e).map_or("", |x| x.1)
+}
+
+fn frage_anordnung(b: &Blatt, e: Eigene, neu: bool) {
+    let Some(eltern) = b.dialog.upgrade() else { return };
+    let name = adw::EntryRow::builder().title("Name").text(&e.name).activates_default(true).build();
+    let raster = adw::ComboRow::builder().title("Aufteilung").model(&gtk::StringList::new(&RASTER.each_ref().map(|r| r.name))).selected(e.raster as u32).build();
+    let liste = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    liste.append(&name);
+    liste.append(&raster);
+    let meiste = RASTER.iter().map(|r| r.plaetze.len()).max().unwrap_or(1);
+    let zeilen: Vec<(adw::ActionRow, gtk::DropDown, gtk::DropDown)> = (0..meiste)
+        .map(|i| {
+            let (rolle, ebene) = e.felder.get(i).copied().unwrap_or((Rolle::Weichteil, Ebene::Axial));
+            let r = gtk::DropDown::from_strings(&Rolle::ALLE.map(|x| x.1.name()));
+            r.set_selected(Rolle::ALLE.iter().position(|x| x.1 == rolle).unwrap_or(0) as u32);
+            let w = gtk::DropDown::from_strings(&EBENEN.map(|x| x.1));
+            w.set_selected(EBENEN.iter().position(|x| x.2 == ebene).unwrap_or(0) as u32);
+            let z = adw::ActionRow::builder().title(format!("Feld {}", i + 1)).visible(i < e.felder.len()).build();
+            for d in [&r, &w] {
+                d.set_valign(gtk::Align::Center);
+                z.add_suffix(d);
+            }
+            // Die MIP dreht sich um die Körperachse, eine Ebene hat sie nicht
+            w.set_sensitive(rolle != Rolle::Mip);
+            let ww = w.downgrade();
+            r.connect_selected_notify(move |r| ww.upgrade().into_iter().for_each(|w| w.set_sensitive(Rolle::ALLE[r.selected() as usize].1 != Rolle::Mip)));
+            liste.append(&z);
+            (z, r, w)
+        })
+        .collect();
+    let d = adw::AlertDialog::builder().heading(if neu { "Neue Anordnung" } else { "Anordnung ändern" }).extra_child(&liste).default_response("ja").close_response("nein").build();
+    d.add_responses(&[("nein", "Abbrechen")]);
+    if !neu {
+        d.add_response("weg", "Löschen");
+        d.set_response_appearance("weg", adw::ResponseAppearance::Destructive);
+    }
+    d.add_response("ja", "Übernehmen");
+    d.set_response_appearance("ja", adw::ResponseAppearance::Suggested);
+    d.set_response_enabled("ja", !e.name.is_empty());
+    let s = d.downgrade();
+    name.connect_changed(move |n| s.upgrade().into_iter().for_each(|d| d.set_response_enabled("ja", !n.text().trim().is_empty())));
+    let sichtbar: Vec<_> = zeilen.iter().map(|z| z.0.downgrade()).collect();
+    raster.connect_selected_notify(move |r| {
+        let n = RASTER[r.selected() as usize].plaetze.len();
+        sichtbar.iter().enumerate().for_each(|(i, z)| z.upgrade().into_iter().for_each(|z| z.set_visible(i < n)));
+    });
+    let b = b.clone();
+    d.connect_response(None, move |_, antwort| match antwort {
+        "ja" => {
+            let raster = raster.selected() as usize;
+            let felder = zeilen.iter().take(RASTER[raster].plaetze.len()).map(|(_, r, w)| (Rolle::ALLE[r.selected() as usize].1, EBENEN[w.selected() as usize].2)).collect();
+            let neu = Eigene { id: e.id.clone(), name: name.text().trim().into(), raster, felder };
+            b.aendere(|b| match b.eigene.iter_mut().find(|x| x.id == neu.id) {
+                Some(x) => *x = neu,
+                None => b.eigene.push(neu),
+            });
+        }
+        "weg" => b.aendere(|b| b.loesche_anordnung(&e.id)),
+        _ => {}
     });
     d.present(Some(&eltern));
 }

@@ -23,6 +23,7 @@ So ist es ab Werk; alles lässt sich in den Einstellungen (Strg+Komma) ändern, 
 | Mittlere Taste ziehen | schnell blättern, in der MIP drehen; mit Strg verschieben |
 | Rechte Taste ziehen, Strg + Mausrad | zoomen |
 | Strg+Umschalt+E | Aufnahmeangaben der PET-Serie: Gerät, Rekonstruktion, Filter, Dauer |
+| Doppelklick in den drei Ebenen | eine Ebene allein und wieder zurück (auch Esc) |
 | E, Umschalt+E, C | CT nur zur Ansicht: Rauschen leicht oder stark mindern, Kanten anheben (drei Ebenen und Felder) |
 | F | Körper einpassen, die MIP wieder von vorn; noch einmal: ganze Aufnahme |
 | Doppelklick | Feld auf den ganzen Monitor und wieder zurück (auch Esc); im Einzelbild einpassen |

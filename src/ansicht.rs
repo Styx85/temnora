@@ -2,7 +2,7 @@
 use crate::belegung::{self, Rad, Zug};
 use crate::ctbild::Fassung;
 use crate::farbe::Farbe;
-use crate::bild::{Bild, Fenster};
+use crate::bild::{Bild, Fenster, Kennlinie, helligkeit};
 use crate::eigene::Eigene;
 use crate::lader::{Lader, Schluessel};
 use crate::modell::Serie;
@@ -463,7 +463,7 @@ impl Innen {
         if let Some(f) = self.fenster_anzeige().filter(|_| !matches!(b.pixel, crate::bild::Pixel::Rgb(_))) {
             let o = self.obj();
             let einheit = if self.suv_faktor().is_some() { "SUV" } else { &b.einheit };
-            farbskala(&*o, s, (0.0, 0.0, o.width() as f64, o.height() as f64), 64.0, f, self.farbe.get(), self.dunkelt(b), einheit);
+            farbskala(&*o, s, (0.0, 0.0, o.width() as f64, o.height() as f64), 64.0, f, self.farbe.get(), self.dunkelt(b), einheit, b.kennlinie);
         }
         if let Some([li, re, ob, un]) = b.raender() {
             self.text(s, &li, 0.0, 0.5, &gelb);
@@ -547,12 +547,14 @@ pub(crate) fn schriftzug(s: &gtk::Snapshot, p: &pango::Layout, x: f32, y: f32, f
 
 /// Farbskala rechts unten in dieser Fläche, `ab` Punkte über ihrem Rand. Liefert, wo sie samt Beschriftung liegt.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn farbskala(o: &impl IsA<gtk::Widget>, s: &gtk::Snapshot, (x, y, w, h): (f64, f64, f64, f64), ab: f64, fe: Fenster, farbe: Farbe, dunkelt: bool, einheit: &str) -> Option<(f64, f64, f64, f64)> {
+pub(crate) fn farbskala(o: &impl IsA<gtk::Widget>, s: &gtk::Snapshot, (x, y, w, h): (f64, f64, f64, f64), ab: f64, fe: Fenster, farbe: Farbe, dunkelt: bool, einheit: &str, k: Kennlinie) -> Option<(f64, f64, f64, f64)> {
     let (hoehe, breite) = ((h * 0.38).min(300.0).round(), 20.0);
     if hoehe < 60.0 || w < 160.0 {
         return None;
     }
-    let stufen: Vec<f32> = (0..256).rev().map(|i| i as f32).collect();
+    // Folgt das Bild einer S-Kurve, tut es auch die Skala
+    let stufe = |i: i32| if k == Kennlinie::Sigmoid { helligkeit(i as f64 / 255.0, Fenster { mitte: 0.5, breite: 1.0 }, k) * 255.0 } else { i as f64 };
+    let stufen: Vec<f32> = (0..256).rev().map(|i| stufe(i) as f32).collect();
     let g = glib::Bytes::from_owned(crate::farbe::faerbe(&stufen, Fenster { mitte: 127.5, breite: 255.0 }, dunkelt, farbe, false));
     let t = gdk::MemoryTexture::new(1, 256, gdk::MemoryFormat::R8g8b8a8, &g, 4);
     let (l, ob) = ((x + w - breite - 12.0).round(), (y + h - hoehe - ab).round());
@@ -847,12 +849,12 @@ impl Ansicht {
     pub fn fenster_zusatz(&self) -> &'static str {
         let i = self.imp();
         match i.bild.borrow().as_ref() {
-            Some(b) if i.eigenes.get().is_none() => match b.voi.is_some() || b.kennlinie == crate::bild::Kennlinie::Sigmoid {
+            Some(b) if i.eigenes.get().is_none() => match b.voi.is_some() || b.kennlinie == Kennlinie::Sigmoid {
                 true => " (ungefähr nach Datei)",
                 false if b.fenster.is_none() => " (berechnet)",
                 false => "",
             },
-            Some(b) if b.kennlinie == crate::bild::Kennlinie::Sigmoid => " (linear, nicht nach Datei)",
+            Some(b) if b.kennlinie == Kennlinie::Sigmoid => " (linear, nicht nach Datei)",
             _ => "",
         }
     }

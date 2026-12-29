@@ -203,6 +203,7 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
 - [x] Gilt sofort überall, bleibt nach Neustart (`~/.config/tomela/belegung.ini`), gespeichert werden nur Abweichungen
 - [x] Hinweise und Menü „Fenster“ nennen die geltende Taste. Alle Vorgaben stehen in `src/belegung.rs`
 - [x] Als Datei sichern und laden
+- [x] Eine unlesbare Einstellungsdatei wird beiseitegelegt und gemeldet, nicht überschrieben
 - [x] Beim Öffnen: SUV-Bereich, Farben für PET, SPECT und Fusion und Deckkraft wählbar
 - [x] Standardfenster je Taste wählbar (CT und PET), CT-Fenster änderbar, eigene CT-Fenster und PET-Bereiche
 
@@ -259,6 +260,9 @@ Kantenanhebung darf vorher.
      freies Platzieren, dort getrennt prüfen
    - Monitore an Hersteller, Modell und Anschluss wiedererkennen. Fehlt einer, die Felder auf die übrigen verteilen,
      nichts verschwinden lassen. Skalierung je Monitor beachten
+   - Stand: Eigene Anordnungen gibt es schon (Einstellungen, Seite „Anordnungen“): neun Aufteilungen mit bis zu sechs
+     Feldern, je Feld Rolle und Ebene, eigene Taste, wählbar als Start für PET/CT und für CT. Offen: Regeln nach
+     Körperregion und Beschreibung, mehrere Fenster und Monitore
 2. **Hängeprotokolle:** Anordnung speichern, benennen, auf eine Taste legen und nach Regeln wählen (Modalitäten,
    Körperregion, Beschreibung, Zahl der Monitore)
    - Rollen suchen ihre Serie nach Kern, Schichtdicke, Ebene und Schwächungskorrektur. Beschreibungen sind je Haus

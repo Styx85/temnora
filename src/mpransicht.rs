@@ -111,6 +111,11 @@ pub struct Innen {
     rad: Cell<f64>,
     /// Ganze Aufnahme statt nur den Körper einpassen
     ganz: Cell<bool>,
+    /// Nur diese Ebene zeigen
+    gross: Cell<Option<usize>>,
+    /// Punkt vor dem ersten Klick und ob gerade ein Doppelklick lief
+    vorher: Cell<V3>,
+    doppelt: Cell<bool>,
 }
 
 impl Default for Innen {
@@ -133,6 +138,9 @@ impl Default for Innen {
             aktiv: Default::default(),
             rad: Default::default(),
             ganz: Default::default(),
+            gross: Default::default(),
+            vorher: Default::default(),
+            doppelt: Default::default(),
         }
     }
 }
@@ -181,6 +189,8 @@ pub struct MprZustand {
     pub zoom: [f64; 3],
     pub dicke: f64,
     pub fassung: u8,
+    /// Nur diese Ebene ist zu sehen
+    pub gross: Option<usize>,
 }
 
 /// Steht immer im Bild, wenn das CT nicht aussieht, wie es aufgenommen wurde, oder die Rechnung noch läuft
@@ -230,6 +240,9 @@ impl Innen {
     /// Spalten, auf hohen Fenstern Zeilen: (links, oben, Breite, Höhe)
     fn flaechen(&self) -> [(f64, f64, f64, f64); 3] {
         let (w, h) = (self.obj().width() as f64, self.obj().height() as f64);
+        if let Some(g) = self.gross.get() {
+            return std::array::from_fn(|i| if i == g { (0.0, 0.0, w, h) } else { (0.0, 0.0, 0.0, 0.0) });
+        }
         let (lang, anteile) = (if w >= h { w } else { h }, [0.0, 0.4, 0.7, 1.0]);
         std::array::from_fn(|i| {
             let (a, b) = (anteile[i] * lang, anteile[i + 1] * lang - if i < 2 { 3.0 } else { 0.0 });
@@ -495,13 +508,13 @@ impl Innen {
         let weiss = gdk::RGBA::new(0.95, 0.95, 0.95, 1.0);
         let orange = gdk::RGBA::new(1.0, 0.7, 0.3, 1.0);
         if self.volumen.borrow().is_some() {
-            for (i, f) in self.flaechen().into_iter().enumerate() {
+            for (i, f) in self.flaechen().into_iter().enumerate().filter(|(_, f)| f.2 > 0.0) {
                 s.push_clip(&graphene::Rect::new(f.0 as f32, f.1 as f32, f.2 as f32, f.3 as f32));
                 self.zeichne_feld(s, i, f, &q);
                 s.pop();
             }
             let [a, b, _] = self.flaechen();
-            for (x, y, br, ho) in [a, b] {
+            for (x, y, br, ho) in [a, b].into_iter().filter(|_| self.gross.get().is_none()) {
                 let r = if w >= h { (x + br, 0.0, 3.0, h) } else { (0.0, y + ho, w, 3.0) };
                 s.append_color(&gdk::RGBA::new(0.3, 0.3, 0.3, 1.0), &graphene::Rect::new(r.0 as f32, r.1 as f32, r.2 as f32, r.3 as f32));
             }
@@ -518,7 +531,7 @@ impl Innen {
                 schrift(&*o, s, ganz, links.join("\n").trim_end(), 0.0, 1.0, &weiss);
                 if let Some((f, dunkelt)) = self.grau.get() {
                     let einheit = self.volumen.borrow().as_ref().map(|v| if q.hat_suv() { "SUV".to_string() } else { v.einheit.clone() });
-                    crate::ansicht::farbskala(&*o, s, a, 20.0, f, q.farbe(), dunkelt, &einheit.unwrap_or_default());
+                    crate::ansicht::farbskala(&*o, s, self.flaechen()[self.gross.get().unwrap_or(0)], 20.0, f, q.farbe(), dunkelt, &einheit.unwrap_or_default(), crate::bild::Kennlinie::LinearExakt);
                 }
             }
         }
@@ -659,7 +672,7 @@ impl Innen {
                 schrift(&*o, s, flaeche, &t, x, y, &gelb);
             }
             // Patient und Serie oben rechts in der letzten Fläche, umbrochen statt abgeschnitten
-            if i == 2 && q.beschriftung() {
+            if i == self.gross.get().unwrap_or(2) && q.beschriftung() {
                 let p = o.create_pango_layout(Some(&q.kopfzeilen().join("\n")));
                 p.set_alignment(gtk::pango::Alignment::Right);
                 p.set_width(((fw / 2.0 - 30.0).max(60.0) as i32) * gtk::pango::SCALE);
@@ -698,6 +711,7 @@ impl MprAnsicht {
         }
         q.verlange_volumen(an);
         if an {
+            i.gross.set(None);
             // Der Punkt beginnt auf der gerade gezeigten Schicht
             self.aktualisiere();
         } else {
@@ -753,6 +767,13 @@ impl MprAnsicht {
         if i.grau.replace(g) != g {
             i.felder.iter().for_each(|f| drop(f.textur.replace(None)));
         }
+        self.queue_draw();
+    }
+
+    /// Die Ebene unter dem Zeiger allein zeigen, oder wieder alle
+    pub fn wechsle_gross(&self) {
+        let i = self.imp();
+        i.gross.set(if i.gross.get().is_some() { None } else { Some(i.aktiv.get()) });
         self.queue_draw();
     }
 
@@ -815,6 +836,7 @@ impl MprAnsicht {
             zeiger: i.zeigertext(),
             zoom: std::array::from_fn(|k| i.felder[k].zoom.get()),
             dicke: i.volumen.borrow().as_ref().map_or(0.0, |v| i.schichtdicke(v)),
+            gross: i.gross.get(),
             fassung: i.felder[1].bild.borrow().as_ref().map_or(0, |b| b.0.fassung),
         }
     }
@@ -828,7 +850,11 @@ impl MprAnsicht {
     fn baue_bedienung(&self) {
         let tasten = gtk::EventControllerKey::new();
         let a = self.downgrade();
-        tasten.connect_key_pressed(move |t, _, _, _| {
+        tasten.connect_key_pressed(move |t, k, _, _| {
+            if k == gdk::Key::Escape && let Some(a) = a.upgrade().filter(|a| a.imp().gross.get().is_some()) {
+                a.wechsle_gross();
+                return glib::Propagation::Stop;
+            }
             let um = t.current_event().and_then(|e| e.downcast::<gdk::KeyEvent>().ok()).and_then(|e| belegung::blatt(&e));
             match a.upgrade().zip(um) {
                 Some((a, um)) => {
@@ -884,6 +910,27 @@ impl MprAnsicht {
         });
         self.add_controller(maus);
 
+        let klick = gtk::GestureClick::new();
+        let a = self.downgrade();
+        klick.connect_pressed(move |_, n, x, y| {
+            let Some(a) = a.upgrade() else { return };
+            let i = a.imp();
+            i.doppelt.set(n == 2);
+            if n == 1 {
+                i.vorher.set(i.punkt.get());
+            } else if let Some(f) = i.feld_bei((x, y)).filter(|_| n == 2) {
+                // Der erste Klick hat den Punkt schon versetzt
+                i.setze_punkt(i.vorher.get());
+                i.aktiv.set(f);
+                if belegung::doppelt_ist_feld() {
+                    a.wechsle_gross();
+                } else {
+                    belegung::fuehre_aus(&a, &belegung::mit(|b| b.klick("doppelt")), |um| a.imp().blaettere(f, um as f64));
+                }
+            }
+        });
+        self.add_controller(klick);
+
         // Links: Klick setzt den Punkt, Ziehen an einer Linie verschiebt sie, sonst gilt das Werkzeug
         for (_, _, taste) in belegung::MAUSTASTEN {
             let z = gtk::GestureDrag::new();
@@ -926,7 +973,8 @@ impl MprAnsicht {
             });
             let (a, st) = (self.downgrade(), stand.clone());
             z.connect_drag_update(move |g, x, y| {
-                let Some(a) = a.upgrade() else { return };
+                // Eine echte Hand wackelt beim Doppelklick; das Kreuz soll dann stehen bleiben
+                let Some(a) = a.upgrade().filter(|a| !a.imp().doppelt.get()) else { return };
                 let i = a.imp();
                 let (f, was, (vx, vy), weit) = st.get();
                 let weit = weit || x.hypot(y) > 3.0;
@@ -982,7 +1030,7 @@ impl MprAnsicht {
                 if !weit && belegung::klick(&a, taste, |um| a.imp().blaettere(a.imp().aktiv.get(), um as f64)) {
                     return;
                 }
-                if taste == gdk::BUTTON_PRIMARY && !weit && !matches!(was, Ziehen::Drehen) {
+                if taste == gdk::BUTTON_PRIMARY && !weit && !matches!(was, Ziehen::Drehen) && !a.imp().doppelt.get() {
                     let p = g.start_point().unwrap_or_default();
                     if let Some(f) = a.imp().feld_bei(p) {
                         a.imp().klick(f, p);

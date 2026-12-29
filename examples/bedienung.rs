@@ -720,7 +720,8 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     let z = || a.zustand();
     let mut ordner = daten.into_os_string();
     ordner.push("-petct");
-    h.lade(vec![PathBuf::from(ordner)]);
+    let ordner = PathBuf::from(ordner);
+    h.lade(vec![ordner.clone()]);
     p.pruefe("PET und CT laden", bis(20.0, || h.serien().len() == 4 && z().gezeigt == Some(z().index)).await, &h.serien().len());
     let ct = h.serien().iter().position(|s| s.modalitaet == "CT").expect("CT da");
     let liste = suche::<gtk::ListBox>(f.upcast_ref(), &|_| true).expect("Serienliste");
@@ -872,12 +873,75 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
         e.taste(taste).await;
         p.pruefe(&format!("{was}: Bild in neuer Fassung, Messwert vom Original"), bis(30.0, || y().fertig && y().fassung == nummer).await && y().zeiger == vorher, &(vorher.clone(), y()));
         if nummer == 4 {
+            warte(300).await;
             foto(&f, bilder.as_ref(), "48-ct-verbessert.png");
         }
     }
     belegung::aendere(|b| b.start.mpr_dicke = 5.0).expect("gespeichert");
     p.pruefe("Andere Vorgabe für die Dicke gilt sofort", bis(5.0, || y().fertig && y().dicke == 5.0).await, &y());
+    let ort = (m.0 - 400.0, m.1 + 60.0);
+    let vor = y().punkt;
+    e.doppelklick(ort.0, ort.1).await;
+    warte(300).await;
+    p.pruefe("Doppelklick zeigt die Ebene allein, der Punkt bleibt", y().gross == Some(0) && y().punkt == vor, &y());
+    foto(&f, bilder.as_ref(), "49-ebene-gross.png");
+    e.taste(gdk::Key::Escape).await;
+    p.pruefe("Escape zeigt wieder alle drei", y().gross.is_none(), &y());
     e.taste(gdk::Key::r).await;
+
+    // Eigene Anordnung mit eigener Taste, auch als Start
+    use tomela::anordnung::{Eigene, Rolle};
+    use tomela::mpr::Ebene;
+    belegung::aendere(|b| {
+        b.eigene.push(Eigene { id: "eigen-1".into(), name: "PET quer und längs".into(), raster: 1, felder: vec![(Rolle::Pet, Ebene::Axial), (Rolle::Pet, Ebene::Koronar)] });
+        let x = b.befehle().into_iter().find(|x| x.id == "anordnung::eigen-1").expect("Befehl da");
+        b.vergib(&x, "z");
+        b.beginn_petct = "eigen-1".into();
+    })
+    .expect("gespeichert");
+    warte(300).await;
+    e.taste(gdk::Key::z).await;
+    let fe = h.felder().clone();
+    p.pruefe("Eigene Anordnung auf eigener Taste", bis(20.0, || fe.fertig() && fe.zustand().len() == 2).await, &fe.zustand());
+    let b = fe.zustand();
+    p.pruefe("Beide Felder zeigen dasselbe PET, gekoppelt", b.len() == 2 && b[0].serie == b[1].serie && b.iter().all(|f| f.gekoppelt), &b);
+    warte(300).await;
+    foto(&f, bilder.as_ref(), "50-eigene-anordnung.png");
+    // Eine spätere Vorgabe ändert offene Felder nicht: Skala und Bild gehören zusammen
+    let vor = fe.zustand()[0].fenster;
+    belegung::aendere(|b| b.start.pet = tomela::bild::Fenster::bis(12.0)).expect("gespeichert");
+    warte(300).await;
+    p.pruefe("Offene Felder behalten ihr Fenster", vor.is_some() && fe.zustand()[0].fenster == vor, &(vor, fe.zustand()));
+    e.taste(gdk::Key::z).await;
+    let vorher = h.serien();
+    h.lade(vec![ordner]);
+    bis(20.0, || !std::sync::Arc::ptr_eq(&vorher, &h.serien())).await;
+    p.pruefe("PET/CT beginnt in der gewählten Anordnung", bis(20.0, || fe.fertig() && fe.zustand().len() == 2).await, &fe.zustand());
+    e.mit_strg(gdk::Key::comma).await;
+    warte(600).await;
+    if let Some(d) = dialog().and_then(|d| d.downcast::<adw::PreferencesDialog>().ok()) {
+        d.set_visible_page_name("anordnungen");
+        warte(500).await;
+        foto(&f, bilder.as_ref(), "51-anordnungen.png");
+        let z = suche::<adw::ActionRow>(d.upcast_ref(), &|r| r.subtitle().as_deref() == Some("PET | PET koronar")).expect("Zeile der Anordnung");
+        z.emit_by_name::<()>("activated", &[]);
+        warte(700).await;
+        foto(&f, bilder.as_ref(), "52-anordnung-aendern.png");
+        let frage = f.visible_dialog().and_then(|d| d.downcast::<adw::AlertDialog>().ok());
+        let r = frage.as_ref().and_then(|d| suche::<adw::ComboRow>(d.upcast_ref(), &|r| r.title() == "Aufteilung"));
+        // Drei nebeneinander: Das neue Feld beginnt als CT Weichteil
+        r.iter().for_each(|r| r.set_selected(3));
+        if let Some(d) = &frage {
+            d.emit_by_name::<()>("response", &[&"ja"]);
+            d.force_close();
+        }
+        warte(500).await;
+        let e = belegung::mit(|b| b.eigene.clone());
+        p.pruefe("Anordnung im Dialog geändert", e.len() == 1 && e[0].felder == [(Rolle::Pet, Ebene::Axial), (Rolle::Pet, Ebene::Koronar), (Rolle::Weichteil, Ebene::Axial)], &e);
+        belegung::aendere(|b| b.loesche_anordnung("eigen-1")).expect("gespeichert");
+        warte(500).await;
+        p.pruefe("Gelöschte Anordnung verschwindet aus Tasten und Start", belegung::mit(|b| b.beginn_petct.is_empty() && b.inhaber("z", "").is_none()), &());
+    }
 }
 
 /// Mehrere Felder im Gleichlauf: PET (3 mm), CT (5 mm), Lungenserie (1,5 mm, umgekehrte Folge) und ein fremdes Bezugssystem

@@ -10,6 +10,10 @@ pub enum Rolle {
     Weichteil,
     Lunge,
     Knochen,
+    Mediastinum,
+    Leber,
+    Gefaesse,
+    Gehirn,
     Pet,
     /// PET farbig über dem CT
     Fusion,
@@ -18,11 +22,29 @@ pub enum Rolle {
 }
 
 impl Rolle {
+    /// Mit fester Kennung für die Einstellungen
+    pub const ALLE: [(&'static str, Rolle); 10] = [
+        ("weichteil", Rolle::Weichteil),
+        ("lunge", Rolle::Lunge),
+        ("knochen", Rolle::Knochen),
+        ("mediastinum", Rolle::Mediastinum),
+        ("leber", Rolle::Leber),
+        ("gefaesse", Rolle::Gefaesse),
+        ("gehirn", Rolle::Gehirn),
+        ("pet", Rolle::Pet),
+        ("fusion", Rolle::Fusion),
+        ("mip", Rolle::Mip),
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Rolle::Weichteil => "CT Weichteil",
             Rolle::Lunge => "CT Lunge",
             Rolle::Knochen => "CT Knochen",
+            Rolle::Mediastinum => "CT Mediastinum",
+            Rolle::Leber => "CT Leber",
+            Rolle::Gefaesse => "CT Gefäße",
+            Rolle::Gehirn => "CT Gehirn",
             Rolle::Pet => "PET",
             Rolle::Fusion => "Fusion",
             Rolle::Mip => "PET-MIP",
@@ -44,6 +66,10 @@ impl Rolle {
             Rolle::Weichteil | Rolle::Fusion => "weichteil",
             Rolle::Lunge => "lunge",
             Rolle::Knochen => "knochen",
+            Rolle::Mediastinum => "mediastinum",
+            Rolle::Leber => "leber",
+            Rolle::Gefaesse => "gefaesse",
+            Rolle::Gehirn => "gehirn",
             Rolle::Pet | Rolle::Mip => return None,
         };
         crate::belegung::mit(|b| b.ct.iter().find(|f| f.id == id).map(|f| f.fenster))
@@ -62,9 +88,10 @@ pub struct Feldplan {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Anordnung {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub taste: &'static str,
+    pub id: String,
+    pub name: String,
+    /// Leer: ab Werk keine
+    pub taste: String,
     /// Je Programmfenster seine Felder; mehr als eines zeigt die Oberfläche erst mit Schritt 5c
     pub fenster: Vec<Vec<Feldplan>>,
 }
@@ -85,17 +112,88 @@ pub fn vorgaben() -> Vec<Anordnung> {
         ("fusion", "CT | PET | Fusion", "u", vec![Weichteil, Pet, Fusion]),
     ]
     .into_iter()
-    .map(|(id, name, taste, rollen)| Anordnung { id, name, taste, fenster: vec![nebeneinander(&rollen)] })
+    .map(|(id, name, taste, rollen)| Anordnung { id: id.into(), name: name.into(), taste: taste.into(), fenster: vec![nebeneinander(&rollen)] })
     .collect();
     // Fusion groß, daneben CT und PET übereinander
     let feld = |rolle, platz| Feldplan { rolle, ebene: Ebene::Axial, gruppe: 0, platz };
     let (b, c) = (2.0 / 3.0, 1.0 / 3.0);
     let gross = vec![feld(Fusion, [0.0, 0.0, b, 1.0]), feld(Weichteil, [b, 0.0, c, 0.5]), feld(Pet, [b, 0.5, c, 0.5])];
-    v.push(Anordnung { id: "fusion-gross", name: "Fusion groß | CT, PET", taste: "<Shift>u", fenster: vec![gross] });
-    v.push(Anordnung { id: "pet-mip", name: "PET | MIP", taste: "<Shift>a", fenster: vec![vec![feld(Pet, [0.0, 0.0, 0.6, 1.0]), feld(Mip, [0.6, 0.0, 0.4, 1.0])]] });
+    v.push(Anordnung { id: "fusion-gross".into(), name: "Fusion groß | CT, PET".into(), taste: "<Shift>u".into(), fenster: vec![gross] });
+    v.push(Anordnung { id: "pet-mip".into(), name: "PET | MIP".into(), taste: "<Shift>a".into(), fenster: vec![vec![feld(Pet, [0.0, 0.0, 0.6, 1.0]), feld(Mip, [0.6, 0.0, 0.4, 1.0])]] });
     let alles = vec![feld(Weichteil, [0.0, 0.0, 0.35, 0.5]), feld(Pet, [0.35, 0.0, 0.35, 0.5]), feld(Fusion, [0.0, 0.5, 0.7, 0.5]), feld(Mip, [0.7, 0.0, 0.3, 1.0])];
-    v.push(Anordnung { id: "alles", name: "CT | PET | Fusion | MIP", taste: "a", fenster: vec![alles] });
+    v.push(Anordnung { id: "alles".into(), name: "CT | PET | Fusion | MIP".into(), taste: "a".into(), fenster: vec![alles] });
     v
+}
+
+/// Aufteilung der Fläche für eigene Anordnungen
+pub struct Raster {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Links, oben, Breite, Höhe als Anteil
+    pub plaetze: &'static [[f64; 4]],
+}
+
+const D: f64 = 1.0 / 3.0;
+pub const RASTER: [Raster; 9] = [
+    Raster { id: "1", name: "Ein Feld", plaetze: &[[0.0, 0.0, 1.0, 1.0]] },
+    Raster { id: "2", name: "Zwei nebeneinander", plaetze: &[[0.0, 0.0, 0.5, 1.0], [0.5, 0.0, 0.5, 1.0]] },
+    Raster { id: "2-hoch", name: "Zwei übereinander", plaetze: &[[0.0, 0.0, 1.0, 0.5], [0.0, 0.5, 1.0, 0.5]] },
+    Raster { id: "3", name: "Drei nebeneinander", plaetze: &[[0.0, 0.0, D, 1.0], [D, 0.0, D, 1.0], [2.0 * D, 0.0, D, 1.0]] },
+    Raster { id: "1-2", name: "Eins groß, zwei daneben", plaetze: &[[0.0, 0.0, 2.0 * D, 1.0], [2.0 * D, 0.0, D, 0.5], [2.0 * D, 0.5, D, 0.5]] },
+    Raster { id: "4", name: "Vier nebeneinander", plaetze: &[[0.0, 0.0, 0.25, 1.0], [0.25, 0.0, 0.25, 1.0], [0.5, 0.0, 0.25, 1.0], [0.75, 0.0, 0.25, 1.0]] },
+    Raster { id: "2x2", name: "Zwei mal zwei", plaetze: &[[0.0, 0.0, 0.5, 0.5], [0.5, 0.0, 0.5, 0.5], [0.0, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]] },
+    Raster { id: "1-3", name: "Eins groß, drei daneben", plaetze: &[[0.0, 0.0, 2.0 * D, 1.0], [2.0 * D, 0.0, D, D], [2.0 * D, D, D, D], [2.0 * D, 2.0 * D, D, D]] },
+    Raster { id: "3x2", name: "Drei mal zwei", plaetze: &[[0.0, 0.0, D, 0.5], [D, 0.0, D, 0.5], [2.0 * D, 0.0, D, 0.5], [0.0, 0.5, D, 0.5], [D, 0.5, D, 0.5], [2.0 * D, 0.5, D, 0.5]] },
+];
+
+pub const EBENEN: [(&str, &str, Ebene); 3] = [("axial", "Axial", Ebene::Axial), ("koronar", "Koronar", Ebene::Koronar), ("sagittal", "Sagittal", Ebene::Sagittal)];
+
+/// Vom Benutzer zusammengestellt
+#[derive(Debug, Clone, PartialEq)]
+pub struct Eigene {
+    pub id: String,
+    pub name: String,
+    /// Stelle in `RASTER`
+    pub raster: usize,
+    /// Je Platz des Rasters
+    pub felder: Vec<(Rolle, Ebene)>,
+}
+
+impl Eigene {
+    pub fn anordnung(&self) -> Anordnung {
+        let felder = self.felder.iter().zip(RASTER[self.raster].plaetze).map(|((rolle, ebene), platz)| Feldplan { rolle: *rolle, ebene: *ebene, gruppe: 0, platz: *platz }).collect();
+        Anordnung { id: self.id.clone(), name: self.name.clone(), taste: String::new(), fenster: vec![felder] }
+    }
+
+    /// Kennung, Name, Raster, dann je Feld „Rolle Ebene“
+    pub fn liste(&self) -> Vec<String> {
+        let rolle = |r: Rolle| Rolle::ALLE.iter().find(|x| x.1 == r).map_or("", |x| x.0);
+        let ebene = |e: Ebene| EBENEN.iter().find(|x| x.2 == e).map_or("", |x| x.0);
+        [self.id.clone(), self.name.clone(), RASTER[self.raster].id.into()].into_iter().chain(self.felder.iter().map(|(r, e)| format!("{} {}", rolle(*r), ebene(*e)))).collect()
+    }
+
+    /// None, wenn etwas unbekannt ist oder die Zahl der Felder nicht passt
+    pub fn aus_liste(l: &[String]) -> Option<Self> {
+        let [id, name, raster, felder @ ..] = l else { return None };
+        let raster = RASTER.iter().position(|r| r.id == raster)?;
+        let feld = |t: &String| {
+            let (r, e) = t.split_once(' ')?;
+            Some((Rolle::ALLE.iter().find(|x| x.0 == r)?.1, EBENEN.iter().find(|x| x.0 == e)?.2))
+        };
+        let felder: Vec<_> = felder.iter().map(feld).collect::<Option<_>>()?;
+        let gut = id.starts_with("eigen-") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !name.trim().is_empty() && felder.len() == RASTER[raster].plaetze.len();
+        gut.then(|| Eigene { id: id.clone(), name: name.clone(), raster, felder })
+    }
+}
+
+/// Womit eine Untersuchung beginnen soll: `petct`, wenn sie PET und CT hat, `ct`, wenn nur CT. Leer: Einzelbild
+pub fn beginn<'a>(serien: &[Serie], petct: &'a str, ct: &'a str) -> &'a str {
+    let hat = |r| !passende(serien, 0, r).is_empty();
+    match (hat(Rolle::Weichteil), hat(Rolle::Pet)) {
+        (true, true) => petct,
+        (true, false) => ct,
+        _ => "",
+    }
 }
 
 /// Axiale Schichten mit bekannter Lage: Zahl und abgedeckter Bereich in mm
@@ -220,6 +318,44 @@ mod tests {
             schwaechungskorrigiert: name.contains("AC"),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn raster_fuellen_die_flaeche_ohne_ueberlappung() {
+        for r in RASTER {
+            let summe: f64 = r.plaetze.iter().map(|p| p[2] * p[3]).sum();
+            assert!((summe - 1.0).abs() < 1e-9, "{}", r.id);
+            for (i, a) in r.plaetze.iter().enumerate() {
+                for b in &r.plaetze[..i] {
+                    let (x, y) = ((a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]), (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]));
+                    assert!(x < 1e-9 || y < 1e-9, "{}", r.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn eigene_anordnung_uebersteht_die_datei() {
+        let e = Eigene { id: "eigen-1".into(), name: "PET; koronar".into(), raster: 1, felder: vec![(Rolle::Pet, Ebene::Koronar), (Rolle::Fusion, Ebene::Axial)] };
+        assert_eq!(Eigene::aus_liste(&e.liste()), Some(e.clone()));
+        let a = e.anordnung();
+        assert_eq!((a.fenster[0][0].rolle, a.fenster[0][0].ebene, a.fenster[0][1].platz), (Rolle::Pet, Ebene::Koronar, [0.5, 0.0, 0.5, 1.0]));
+        let t = |l: &[&str]| Eigene::aus_liste(&l.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(t(&["eigen-1", "x", "2", "pet axial"]), None);
+        assert_eq!(t(&["eigen-1", "x", "1", "pet schief"]), None);
+        assert_eq!(t(&["fusion", "x", "1", "pet axial"]), None);
+        assert!(t(&["eigen-1", "x", "1", "pet axial"]).is_some());
+    }
+
+    #[test]
+    fn beginn_nach_untersuchung() {
+        let (ct, pet) = (serie("CT", "ct", "a", 0..100), serie("PT", "AC", "a", 0..100));
+        assert_eq!(beginn(&[ct.clone(), pet.clone()], "p", "c"), "p");
+        assert_eq!(beginn(&[ct.clone()], "p", "c"), "c");
+        assert_eq!(beginn(&[pet.clone()], "p", "c"), "");
+        let mut fremd = pet;
+        fremd.studie_uid = "2".into();
+        assert_eq!(beginn(&[ct, fremd], "p", "c"), "c");
     }
 
     #[test]

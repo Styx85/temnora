@@ -1,7 +1,7 @@
 //! Hauptfenster: Serienliste links, Bildfläche rechts.
 use crate::anordnung::{self, Anordnung};
 use crate::ansicht::{Ansicht, Werkzeug};
-use crate::belegung::{self, mit_taste};
+use crate::belegung::{self, Belegung, mit_taste};
 use crate::bild::Fenster;
 use crate::ctbild::Fassung;
 use crate::farbe::Farbe;
@@ -44,6 +44,13 @@ pub(crate) const ARTEN: [(&str, &str, Art); 3] = [("mittel", "Mittelwert", Art::
 /// Ziel der Aktion „fenster-pet“
 fn petziel(f: &Fenster) -> String {
     format!("{} {}", f.unten(), f.oben())
+}
+
+fn fuelle_anordnungen(m: &gio::Menu) {
+    m.remove_all();
+    for a in belegung::mit(Belegung::anordnungen) {
+        m.append(Some(&a.name), Some(&format!("win.anordnung::{}", a.id)));
+    }
 }
 
 fn fuelle_fenstermenue(m: &gio::Menu) {
@@ -254,7 +261,7 @@ impl Teile {
         if self.mpr_an() {
             self.setze_mpr(false);
         }
-        if let Some(a) = anordnung::vorgaben().into_iter().find(|a| a.id == id && !gleiche) {
+        if let Some(a) = belegung::mit(Belegung::anordnungen).into_iter().find(|a| a.id == id && !gleiche) {
             // Erst Schritt 5c verteilt Felder auf mehrere Fenster
             let plan = a.fenster.first().cloned().unwrap_or_default();
             // Solange das Bild noch lädt, wäre es das der vorigen Serie
@@ -350,9 +357,8 @@ impl Hauptfenster {
         menue.append_section(None, &ans);
         let anordnungen = gio::Menu::new();
         let vorgaben = gio::Menu::new();
-        for a in anordnung::vorgaben() {
-            vorgaben.append(Some(a.name), Some(&format!("win.anordnung::{}", a.id)));
-        }
+        fuelle_anordnungen(&vorgaben);
+        let an_menue = vorgaben.clone();
         anordnungen.append_section(None, &vorgaben);
         let gleichlauf = gio::Menu::new();
         gleichlauf.append(Some("Felder koppeln"), Some("win.kopplung"));
@@ -519,10 +525,14 @@ impl Hauptfenster {
                 }
             }
             fuelle_fenstermenue(&f_menue);
+            fuelle_anordnungen(&an_menue);
             true
         };
         folge();
         belegung::bei_aenderung(folge);
+        if let Some(t) = belegung::ladefehler() {
+            h.0.hinweis(&glib::markup_escape_text(&t));
+        }
         h
     }
 
@@ -683,6 +693,7 @@ impl Hauptfenster {
             false => h.0.felder.zeige_auswahl(),
         });
         self.aktion("feld-allein", |h| match h.0.felder.ist_leer() {
+            true if h.0.mpr_an() => h.0.mpr.wechsle_gross(),
             true => h.0.ansicht.einpassen(),
             false => h.0.felder.wechsle_gross(),
         });
@@ -1126,9 +1137,11 @@ impl Hauptfenster {
         t.ansicht.setze_warnung(warnung);
         t.ansicht.setze_serien(serien);
         t.liste.select_row(t.liste.row_at_index(0).as_ref());
+        t.felder.setze_deckkraft(belegung::mit(|b| b.start.deckkraft));
         t.zeige_flaeche();
-        if let Some(id) = anordnung {
-            t.ordne_an(id);
+        let id = anordnung.unwrap_or_else(|| belegung::mit(|b| anordnung::beginn(&t.serien.borrow(), &b.beginn_petct, &b.beginn_ct).to_string()));
+        if !id.is_empty() {
+            t.ordne_an(&id);
         }
         true
     }

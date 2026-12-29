@@ -61,6 +61,8 @@ struct Inhalt {
     wartet: RefCell<Option<glib::JoinHandle<()>>>,
     /// Vom Benutzer eingestellt; None: Vorgabe der Rolle
     fenster: Cell<Option<Fenster>>,
+    /// Fenster beim Öffnen; spätere Einstellungen ändern es nicht, sonst passten Skala und Bild nicht zusammen
+    anfang: Cell<Option<Fenster>>,
     /// Aus dem Inhalt, wenn es keine Vorgabe gibt
     berechnet: Cell<Option<Fenster>>,
     farbe: Cell<Farbe>,
@@ -91,6 +93,7 @@ impl Inhalt {
             laden: RefCell::default(),
             wartet: RefCell::default(),
             fenster: Cell::default(),
+            anfang: Cell::default(),
             berechnet: Cell::default(),
             farbe: Cell::new(startfarbe(serien, serie, ueberlagert)),
             umkehren: Cell::default(),
@@ -115,6 +118,7 @@ impl Inhalt {
         self.farbe.set(startfarbe(serien, serie, self.ueberlagert));
         self.serie.set(serie);
         self.fenster.set(None);
+        self.anfang.set(None);
         self.umkehren.set(None);
         self.hat_suv.set(None);
         self.berechnet.set(None);
@@ -721,6 +725,7 @@ impl Innen {
                         let suv = suv(&v).is_some();
                         if f.hat_suv.replace(Some(suv)).is_some_and(|alt| alt != suv) {
                             f.fenster.set(None);
+                            f.anfang.set(None);
                             f.umkehren.set(None);
                         }
                         f.berechnet.set(fenster_aus(&v));
@@ -744,10 +749,12 @@ impl Innen {
             return Some((x, ""));
         }
         if self.serien.borrow().get(inhalt.serie.get())?.modalitaet == "CT" {
-            return f.plan.rolle.fenster().or(Rolle::Weichteil.fenster()).map(|x| (x, ""));
+            inhalt.anfang.set(inhalt.anfang.get().or_else(|| f.plan.rolle.fenster()).or_else(|| Rolle::Weichteil.fenster()));
+            return inhalt.anfang.get().map(|x| (x, ""));
         }
         if suv(&*inhalt.volumen()?).is_some() {
-            return Some((crate::ansicht::pet_fenster(), ""));
+            inhalt.anfang.set(inhalt.anfang.get().or_else(|| Some(crate::ansicht::pet_fenster())));
+            return inhalt.anfang.get().map(|x| (x, ""));
         }
         Some((inhalt.berechnet.get()?, " (berechnet)"))
     }
@@ -1053,7 +1060,7 @@ impl Innen {
             // Bei der Fusion nur für das PET
             if let Some(v) = x.volumen().filter(|_| x.bild.borrow().is_some() && (x.ueberlagert || f.auflage.is_none())) {
                 let einheit = if suv(&v).is_some() { "SUV" } else { &v.einheit };
-                let platz = crate::ansicht::farbskala(&*o, s, flaeche, 20.0, fe, x.farbe.get(), x.dunkelt(), einheit);
+                let platz = crate::ansicht::farbskala(&*o, s, flaeche, 20.0, fe, x.farbe.get(), x.dunkelt(), einheit, crate::bild::Kennlinie::LinearExakt);
                 self.flecken.borrow_mut().extend(platz.map(|platz| Fleck { feld: i, ueberlagert: x.ueberlagert, platz }));
             }
         }

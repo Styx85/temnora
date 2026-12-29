@@ -176,6 +176,11 @@ pub struct Belegung {
     pub ct: Vec<CtFenster>,
     pub pet: Vec<Fenster>,
     pub plaetze: BTreeMap<String, Platz>,
+    /// Eigene Anordnungen
+    pub eigene: Vec<anordnung::Eigene>,
+    /// Kennung der Anordnung, mit der PET/CT oder CT beginnt; leer: Einzelbild
+    pub beginn_petct: String,
+    pub beginn_ct: String,
 }
 
 impl Default for Belegung {
@@ -189,11 +194,31 @@ impl Default for Belegung {
             ct: CT_FENSTER.iter().map(|(id, name, mitte, breite)| CtFenster { id: id.to_string(), name: name.to_string(), fenster: Fenster { mitte: *mitte, breite: *breite } }).collect(),
             pet: [2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 15.0, 20.0, 30.0].map(Fenster::bis).to_vec(),
             plaetze: plaetze_vorgabe(),
+            eigene: Vec::new(),
+            beginn_petct: String::new(),
+            beginn_ct: String::new(),
         }
     }
 }
 
 impl Belegung {
+    /// Mitgelieferte und eigene
+    pub fn anordnungen(&self) -> Vec<anordnung::Anordnung> {
+        anordnung::vorgaben().into_iter().chain(self.eigene.iter().map(|e| e.anordnung())).collect()
+    }
+
+    pub fn loesche_anordnung(&mut self, id: &str) {
+        self.eigene.retain(|e| e.id != id);
+        let weg = format!("anordnung::{id}");
+        self.tasten.remove(&weg);
+        self.klick.retain(|_, x| *x != weg);
+        for x in [&mut self.beginn_petct, &mut self.beginn_ct] {
+            if x == id {
+                x.clear();
+            }
+        }
+    }
+
     pub fn befehle(&self) -> Vec<Befehl> {
         let mut v = Vec::new();
         let mut neu = |bereich: &'static str, id: &str, name: &str, tasten: &[&str]| v.push(Befehl { id: id.into(), bereich, name: name.into(), vorgabe: tasten.iter().map(|t| t.to_string()).collect() });
@@ -221,8 +246,8 @@ impl Belegung {
         neu(b, "leiste", "Serienliste", &["F9"]);
         neu(b, "messungen-loeschen", "Messungen im Bild löschen", &["Delete"]);
         let b = "Mehrere Felder";
-        for a in anordnung::vorgaben() {
-            neu(b, &format!("anordnung::{}", a.id), a.name, &[a.taste]);
+        for a in self.anordnungen() {
+            neu(b, &format!("anordnung::{}", a.id), &a.name, &if a.taste.is_empty() { vec![] } else { vec![a.taste.as_str()] });
         }
         neu(b, "kopplung", "Felder koppeln", &["g"]);
         neu(b, "kopplung-erzwingen", "Auch ohne gemeinsames Bezugssystem koppeln", &[]);
@@ -297,6 +322,10 @@ impl Belegung {
     /// Gibt dem Befehl die Taste und nimmt sie allen anderen
     pub fn vergib(&mut self, b: &Befehl, taste: &str) {
         let Some(t) = lies(taste) else { return };
+        // Inzwischen gelöscht: Dann verlöre der andere Befehl die Taste an niemanden
+        if self.befehle().iter().all(|x| x.id != b.id) {
+            return;
+        }
         for x in self.befehle() {
             let alt = self.tasten(&x);
             let mut neu: Vec<String> = alt.iter().filter(|a| lies(a) != Some(t)).cloned().collect();
@@ -410,6 +439,14 @@ impl Belegung {
         if a.mpr_dicke != b.mpr_dicke {
             d.set_double("start", "mpr-dicke", a.mpr_dicke);
         }
+        for (i, e) in self.eigene.iter().enumerate() {
+            setze_liste(&d, "anordnungen", &format!("{i:03}"), &e.liste());
+        }
+        for (k, x) in [("petct", &self.beginn_petct), ("ct", &self.beginn_ct)] {
+            if !x.is_empty() {
+                d.set_string("beginn", k, x);
+            }
+        }
         d.to_data().to_string()
     }
 
@@ -438,7 +475,17 @@ impl Belegung {
         let mut gesehen = HashSet::new();
         let ct: Vec<CtFenster> = ct.into_iter().filter(|f| gesehen.insert(f.id.clone())).collect();
         if !ct.is_empty() {
-            neu.ct = ct;
+            // Die mitgelieferten müssen da sein: Mit ihnen beginnen die Felder
+            let fehlt = neu.ct.iter().filter(|f| ct.iter().all(|x| x.id != f.id)).cloned().collect::<Vec<_>>();
+            neu.ct = ct.into_iter().chain(fehlt).collect();
+        }
+        let mut gesehen = HashSet::new();
+        neu.eigene = namen("anordnungen").iter().filter_map(|k| anordnung::Eigene::aus_liste(&liste("anordnungen", k))).filter(|e| gesehen.insert(e.id.clone())).collect();
+        let alle: Vec<String> = neu.anordnungen().into_iter().map(|a| a.id).collect();
+        for (k, x) in [("petct", &mut neu.beginn_petct), ("ct", &mut neu.beginn_ct)] {
+            if let Some(id) = d.string("beginn", k).ok().filter(|id| alle.iter().any(|a| a == id.as_str())) {
+                *x = id.into();
+            }
         }
         let pet: Vec<Fenster> = liste("pet", "bereiche").iter().filter_map(|s| bereich(s)).collect();
         if !pet.is_empty() {
@@ -559,6 +606,7 @@ pub fn erlaubt((k, m): Taste, befehl: &str) -> Result<(), &'static str> {
 }
 
 thread_local! {
+    static LADEFEHLER: Cell<Option<String>> = const { Cell::new(None) };
     static RUHE: Cell<bool> = const { Cell::new(false) };
     static JETZT: RefCell<Belegung> = RefCell::new(if cfg!(test) { Belegung::default() } else { geladen() });
     static HOERER: RefCell<Vec<Box<dyn Fn() -> bool>>> = const { RefCell::new(Vec::new()) };
@@ -568,12 +616,25 @@ fn datei() -> PathBuf {
     glib::user_config_dir().join("tomela").join("belegung.ini")
 }
 
+/// Eine unlesbare Datei bleibt daneben liegen, sonst überschriebe sie die nächste Änderung
 fn geladen() -> Belegung {
-    let Ok(text) = std::fs::read_to_string(datei()) else { return Belegung::default() };
-    Belegung::aus_text(&text).unwrap_or_else(|| {
-        glib::g_warning!("tomela", "Belegung nicht lesbar, es gelten die Vorgaben");
+    let ist = datei();
+    let text = match std::fs::read(&ist) {
+        Err(_) => return Belegung::default(),
+        Ok(b) => String::from_utf8(b).ok(),
+    };
+    text.and_then(|t| Belegung::aus_text(&t)).unwrap_or_else(|| {
+        let weg = ist.with_extension("ini.unlesbar");
+        let wohin = std::fs::rename(&ist, &weg).map_or_else(|e| format!("Beiseitelegen ging nicht: {e}"), |_| format!("Sie liegt jetzt unter {}", weg.display()));
+        LADEFEHLER.set(Some(format!("Eigene Einstellungen nicht lesbar, es gelten die Vorgaben. {wohin}")));
         Belegung::default()
     })
+}
+
+/// Einmal nach dem Start: Was beim Lesen schiefging
+pub fn ladefehler() -> Option<String> {
+    mit(|_| ());
+    LADEFEHLER.take()
 }
 
 /// Die geltende Belegung
@@ -722,12 +783,22 @@ mod tests {
         b.pet.push(Fenster { mitte: 3.0, breite: 4.0 });
         b.plaetze.insert("vorgabe-8".into(), Platz { ct: Some("eigen-1".into()), pet: gueltig(1.0, 5.0) });
         b.start = Start { pet: Fenster::bis(7.0), farbe_pet: Farbe::Glut, farbe_spect: Farbe::RegenbogenRot, farbe_fusion: Farbe::Stahl, deckkraft: 0.75, mpr_dicke: 5.0 };
+        let f = anordnung::Eigene { id: "eigen-3".into(), name: "Meine; erste".into(), raster: 1, felder: vec![(anordnung::Rolle::Pet, crate::mpr::Ebene::Koronar), (anordnung::Rolle::Fusion, crate::mpr::Ebene::Axial)] };
+        b.eigene.push(f);
+        b.beginn_petct = "eigen-3".into();
+        let x = finde(&b, "anordnung::eigen-3");
+        b.vergib(&x, "u");
         let neu = Belegung::aus_text(&b.text()).unwrap();
         assert_eq!(neu, b);
         assert_eq!((neu.ziehen(1, 0), neu.rad(4), neu.klick("doppelt"), neu.klick("vor")), (Zug::Zoomen, Rad::Breite, String::new(), "blatt::10".into()));
         // Ein gelöschtes Fenster hinterlässt keine Verweise
         b.loesche_ct("eigen-1");
         assert_eq!(b.plaetze["vorgabe-8"].ct, None);
+        // Auch eine gelöschte Anordnung, und niemand kann ihr noch eine Taste geben
+        b.loesche_anordnung("eigen-3");
+        assert_eq!(b.beginn_petct, "");
+        b.vergib(&x, "g");
+        assert_eq!(b.inhaber("g", "").unwrap().id, "kopplung");
         // Zurück auf die Vorgabe speichert nichts mehr
         b.setze_tasten_zurueck();
         b.setze_maus_zurueck();
@@ -746,6 +817,9 @@ mod tests {
         assert_eq!((von("umkehren"), von("mpr"), von("einpassen")), (vec!["f".to_string()], vec![], vec![]));
         assert_eq!((b.ziehen(0, 0), b.ziehen(1, 0), b.klick("vor")), (Zug::Werkzeug, Zug::Zoomen, String::new()));
         assert_eq!(b.ct, Belegung::default().ct);
+        // Fehlen mitgelieferte Fenster, kommen sie dazu: Sonst blieben CT-Felder schwarz
+        let b2 = Belegung::aus_text("[tomela]\nart=belegung\n[ct]\n000=eigen-1;X;40;80;\n").unwrap();
+        assert_eq!((b2.ct.len(), b2.ct[0].id.as_str()), (Belegung::default().ct.len() + 1, "eigen-1"));
         assert_eq!(b.plaetze["vorgabe-1"], Platz::default());
     }
 
