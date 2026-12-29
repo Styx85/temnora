@@ -12,8 +12,8 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 | 2 PACS | Studien suchen und laden: zuerst DICOMweb, dann klassisches DICOM; Zwischenspeicher | begonnen (DICOMweb) |
 | 3 Volumen, SUV, VOI | geprüftes Volumen aus Schichten, SUV nach Körpergewicht, Messen im Volumen | fertig bis auf Handprüfung und Vergleich mit einem etablierten Programm |
 | 3b Eigene PET-Angaben | Injektion, Nuklid, Gewicht, Größe, Aktivität je Serie ändern | fertig bis auf Handprüfung |
-| 4 MPR | axial, koronar, sagittal, schräg | offen |
-| 5 PET/CT-Überlagerung | Fusion, MIP, Farbtabellen | offen |
+| 4 MPR | axial, koronar, sagittal, schräg | drei Ebenen eingebaut, schräg offen |
+| 5 PET/CT-Überlagerung | gekoppelte Felder (5a), Fusion, MIP, Farbtabellen (5b), Hängeprotokolle und mehrere Monitore (5c) | offen |
 | 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
 | 7 Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
 | 8 Vergleichen | mehrere Serien nebeneinander, nach Lage gekoppelt blättern, Referenzlinien | offen |
@@ -28,6 +28,7 @@ dann MPR, Fusion, MIP. Erreicht, wenn alles davon geht:
 - [ ] PET und CT einer Untersuchung zusammen öffnen, Schichten gekoppelt
 - [ ] MPR axial, koronar, sagittal
 - [ ] Fusion mit Farbtabelle und Deckkraft; nur bei gleicher Frame of Reference UID, sonst deutlicher Hinweis
+- [ ] CT, PET und Fusion im Gleichlauf nebeneinander, auch zwei CT-Fenster (Weichteil und Lunge)
 - [ ] Drehbare PET-MIP
 - [x] SUV mit allen Pflichttests, auch Decay Correction NONE über mehrere Betten
 - [x] VOI (Kugel, Isokontur, feste Schwelle) mit SUVmax, SUVmean, SUVpeak, Volumen und TLG
@@ -131,12 +132,43 @@ es zusammengehört: injizierte Aktivität in MBq, Restaktivität der Spritze mit
   über zwei Betten. Danach Gegenprüfung
 
 ### Schritt 4: MPR
-Stand: Rechenkern fertig (`mpr.rs`), Oberfläche in Arbeit. Am echten Fall gegen die Rekonstruktionen des Geräts geprüft:
+Stand: Drei gekoppelte Ebenen eingebaut (Taste R; `mpr.rs`, `mpransicht.rs`): Klick setzt den gemeinsamen Punkt, Linien
+sind ziehbar, dicke Schichten als Mittelwert, MIP oder MinIP, SUV-Faktor je Schicht vor dem Mischen. Offen: schräge
+Ebenen in der Oberfläche (der Rechenkern kann sie), Strecken und Messkugel in der MPR, Handprüfung.
+Grenze: Schräg liegende Schnitte sind interpoliert (steht am Bild), kleine Spitzen können niedriger erscheinen; SUVmax misst
+die Messkugel an den Originalwerten. Am echten Fall gegen die Rekonstruktionen des Geräts geprüft:
 Seiten und Richtungen gleich, in der Bildebene kein Versatz über 0,25 mm. Quer zur Schicht liegt das Gerät rund 1 mm
 daneben, vermutlich gibt es den Rand statt der Mitte seiner Schicht an.
 - Dicke Schichten mit MIP, MinIP oder Mittelwert; Schnittpunkt zwischen den Ansichten gekoppelt
 
 ### Schritt 5: PET/CT-Überlagerung
+**5a, zuerst: mehrere Felder im Gleichlauf** (Grundlage der Fusion, nach den schrägen Ebenen).
+- 1, 2, 3 oder 4 Felder. Jedes hat Serie, Ebene, Fenster, Farbtabelle und Filter für sich. Dieselbe Serie darf mehrfach
+  stehen, ihr Volumen liegt nur einmal im Speicher
+- Anordnungen auf Knopfdruck: „CT Weichteil | CT Lunge“ (auch mit Knochen) und CT neben PET zuerst, denn das geht ohne
+  Fusion; dann „CT | PET | Fusion“ und „CT | PET | Fusion | MIP“
+- Passende Serien vorschlagen: gleiche Untersuchung, gleiche Frame of Reference, axial, schwächungskorrigiertes PET vor
+  unkorrigiertem; immer von Hand änderbar. Eine eigene Lungenkern-Serie anbieten, aber nicht still tauschen, denn sie
+  deckt oft weniger ab
+- Kopplung nach Ort im Patienten in mm, nie nach Bildnummer. Führend ist das Feld unter dem Zeiger. Hat eine Serie dort
+  nichts, bleibt ihr Feld leer mit Hinweis, statt die nächste Schicht zu zeigen
+- Gemeinsam: Blättern, Zoom (gleiche mm je Bildschirmpunkt), Verschieben, Fadenkreuz. Getrennt: Fenster. Mit einer Taste
+  lösbar, der Zustand ist sichtbar
+- Ohne gleiche Frame of Reference nicht von selbst koppeln, sondern hinweisen; von Hand nur deutlich gekennzeichnet
+- In jedem Feld: Fensterwerte und Einheit, SUV-Hinweis, „geschärft“
+- Von Anfang an so angelegt, dass 5c nichts umbauen muss:
+  - Eine Anordnung ist eine Beschreibung, kein festes Layout: ein oder mehrere Fenster, darin ein Raster von Feldern, je
+    Feld Rolle (CT Weichteil, CT Lunge, PET, Fusion, MIP), Ebene, Fenster, Farbtabelle und Kopplungsgruppe. Die
+    Anordnungen oben sind die ersten Beispiele
+  - Kopplung, Volumen und Zwischenspeicher gehören zur Anwendung, nicht zu einem Fenster. Werkzeug und Tasten gelten in
+    jedem Fenster
+  - Felder dürfen ungleich groß sein (Fusion groß, CT und PET klein), damit ein großer Monitor genutzt wird
+- Alle Felder zugleich aktualisieren, keines läuft nach; Zeit mit drei Feldern messen
+- Tests (künstlich): verschiedene Schichtdicken, Bildfelder und Startlagen; Blättern in beide Richtungen aus jedem Feld;
+  Rand ohne Gegenstück; umgekehrte Schichtfolge; andere Frame of Reference
+- Von Hand am echten Prüffall (nicht im Repo): Ganzkörper-CT, PET und Lungenserie
+
+**5b: Überlagerung und MIP**
 - PET und CT einer Untersuchung zusammen öffnen, Schichten nach Lage gekoppelt
 - Fusion mit Farbtabelle und Deckkraft, drehbare PET-MIP; Klick springt in allen Ansichten an dieselbe Stelle
 - Überlagerung auch für andere Paare (z. B. T2 und DWI), Farbtabellen
@@ -156,6 +188,34 @@ daneben, vermutlich gibt es den Rand statt der Mitte seiner Schicht an.
   beachten); heißer Punkt bei 0, 90, 180 und 270° an berechneter Stelle und Seite; Fensteränderung ändert keine Werte;
   zwei Betten mit verschiedenem Faktor
 - Von Hand am echten Prüffall (nicht im Repo): Übersicht von vorn gegen eine eigene Rechnung
+
+**Aufnahmeangaben der PET-Serie zeigen** (klein): Rekonstruktion, Filter, Voxelgröße, Zeit pro Bett, Zeit seit Injektion.
+Nur was in der Datei steht; keine Aussage zu EARL daraus ableiten.
+
+### Schritt 5c: Hängeprotokolle und mehrere Monitore (direkt nach 5b)
+Radiologische Arbeitsplätze haben mehrere Monitore oder eine große Fläche. Kommt vor den Alltagswerkzeugen; nur die
+Kantenanhebung darf vorher.
+1. **Mehrere Fenster**, je Monitor eines, z. B. PET links, CT Mitte, Fusion rechts
+   - Regelfall: ein Vollbildfenster je Monitor, die Aufteilung darin macht Tomela mit Feldern. Kleinere Fenster schiebt
+     der Nutzer selbst, unter Wayland nichts erzwingen. Kein XWayland, keine GNOME-Erweiterung als Voraussetzung
+   - Ausprobiert (mutter 51.2 ohne Bildschirm, drei virtuelle Monitore, GTK 4.24): `gtk_window_fullscreen_on_monitor`
+     vor `present()` trifft jeden Monitor. Auf ein Fenster, das schon Vollbild ist, wirkt es still nicht: erst
+     `unfullscreen()`, auf `notify::fullscreened` warten (400 ms Pause genügten im Versuch), dann neu setzen. Danach
+     immer prüfen, wo das Fenster wirklich ist
+   - Vor dem Bau xdg-session-management in GTK ansehen (der Compositor merkt sich die Lage). Windows und macOS erlauben
+     freies Platzieren, dort getrennt prüfen
+   - Monitore an Hersteller, Modell und Anschluss wiedererkennen. Fehlt einer, die Felder auf die übrigen verteilen,
+     nichts verschwinden lassen. Skalierung je Monitor beachten
+2. **Hängeprotokolle:** Anordnung speichern, benennen, auf eine Taste legen und nach Regeln wählen (Modalitäten,
+   Körperregion, Beschreibung, Zahl der Monitore)
+   - Rollen suchen ihre Serie nach Kern, Schichtdicke, Ebene und Schwächungskorrektur. Beschreibungen sind je Haus
+     verschieden, also kann der Nutzer die Regeln ändern
+   - Passt nichts oder mehreres, sichtbar anbieten statt raten. Von Hand umhängen geht immer
+3. Vor dem Bau das Objekt des Standards ansehen (Hanging Protocol Storage) und prüfen, ob sich das eigene Format daran
+   anlehnen lässt; Import und Export später entscheiden
+4. Tests: Auswahlregeln mit künstlichen Serien, auch mehrdeutig und ohne Treffer; Kopplung über zwei Fenster; ein Monitor
+   weniger als gespeichert. Geht automatisch mit `mutter --headless` und mehreren `--virtual-monitor`; nur echte
+   Monitore, Skalierung und Farbe von Hand
 
 ### Schritt 6: Werkzeuge für den Alltag
 **Zuerst: Kantenanhebung auf Knopfdruck** (klein und unabhängig, nach MPR möglich). Wunsch: aus Weichteilkernen brauchbare
@@ -190,8 +250,13 @@ Danach:
 Zusätzlich zum Abschnitt „Import und Senden“: ZIP auch mit Kennwort.
 
 ### Schritt 8: Vergleichen
+Baut auf den gekoppelten Feldern aus 5a auf; hier nur, was darüber hinausgeht: verschiedene Studien und Verlauf.
 - Serien gleicher Ebene automatisch koppeln, verschiedene Studien von Hand
 - 3D-Cursor, mehrere Fenster, mehrere Serien in einem Feld hintereinander
+- Voraufnahmen in Hängeprotokollen (aktuell gegen vorher), immer mit Datum gekennzeichnet, damit alt und neu nicht
+  verwechselt werden
+- PET im Verlauf: warnen, wenn sich Gerät, Rekonstruktion, Filter, Voxelgröße, Zeit pro Bett oder Zeit seit Injektion
+  geändert hat
 
 ### Schritt 9: Ausgeben
 - PNG, JPEG, Film, Zwischenablage, Drucken, DICOM-Export
@@ -276,6 +341,30 @@ ziehen“). Anregung für den Umfang: SekhmetX und LIFEx. Die Stufen ändern die
 - LIFEx (<https://www.lifexsoft.org/>) ist kostenlos, aber nicht quelloffen: nur Funktionen als Anregung, kein Code, keine
   Texte oder Bilder, nichts herunterladen
 
+## EARL-Harmonisierung (nach Überlagerung und MIP)
+Ziel: SUV verschiedener Geräte vergleichbar machen. Nie „EARL-konform“ schreiben, die Akkreditierung vergibt nur EARL.
+
+1. **Phantomauswertung:** NEMA-IQ-Phantom, Kugeln 10, 13, 17, 22, 28 und 37 mm finden oder setzen. Recovery für SUVmax,
+   SUVmean (50-%-Kontur, Definition nachlesen) und SUVpeak gegen die gewählten EARL-Grenzen, dazu die Kalibrierung im
+   Hintergrund. Passenden Gauß-Filter vorschlagen
+2. **Harmonisierte Ansicht:** Gauß-Filter in mm FWHM, in 3D, auf den linearen Messwerten nach dem SUV-Faktor je Schicht;
+   NaN und Rand sauber behandeln
+   - Filter je Gerät, Rekonstruktion und Nuklid mit Datum des Phantoms speichern; bei nicht passender Serie nie still
+     anwenden
+   - Das Original bleibt Standard. Der harmonisierte SUV steht zusätzlich da, gekennzeichnet („auf EARL2 gefiltert,
+     Phantom vom …“), MTV und TLG dazu ebenso
+   - Nur glätten, nie schärfen (kein EARL1 → EARL2). Der Anzeigefilter „geschärft“ spielt nie hinein
+
+Vor dem Bau an der Quelle klären, nichts aus dem Gedächtnis eintragen: genaue EARL1- und EARL2-Grenzen je Kugel und Maß
+direkt von EARL; eigene Grenzen für Ga-68 und andere Nuklide; echte Phantomdaten (Nutzer ist gefragt).
+Grundlage (noch zu lesen): Filter EARL2 → EARL1, je System zu bestimmen <https://pmc.ncbi.nlm.nih.gov/articles/PMC6933045/>;
+Ga-68 <https://www.ncbi.nlm.nih.gov/pmc/articles/PMC6841905/> und
+<https://link.springer.com/article/10.1186/s40658-021-00400-8>
+
+Tests (künstlich): Punktquelle bekommt die eingestellte FWHM auch bei nicht würfelförmigen Voxeln; Gesamtaktivität bleibt
+erhalten; gleichmäßige Fläche unverändert; Kugelphantom mit bekannter Unschärfe ergibt die berechnete Recovery;
+Originalwerte bleiben bitgleich.
+
 ## Import und Senden (Schritt 7)
 Fremde Aufnahmen übernehmen und unter dem richtigen Patienten ins eigene PACS geben.
 
@@ -338,7 +427,7 @@ Stufe **A** braucht die Nuklearmedizin täglich, **B** regelmäßig, **C** selte
 | A | ROI (Fläche, Polygon, Winkel), Kugel | O, H | geplant (3, 6) |
 | A | PET/CT- und SPECT/CT-Fusion, MIP | O, H | geplant (5) |
 | A | MPR, dicke Schichten | O, H | geplant (4) |
-| A | Hängeprotokolle, mehrere Bildschirme | O, H | **neu** (8) |
+| A | Hängeprotokolle, mehrere Bildschirme | O, H | geplant (5c, Voraufnahmen 8) |
 | A | Schlüsselbilder markieren (Key Objects) | O, H | **neu** (6), ans PACS erst mit Schritt 7 |
 | A | Messungen speichern und wieder laden | O | **neu** (6) |
 | A | Dynamische und 4D-Serien: Zeitachse, Film | O, H | Film (6) und Zeitkurven (10) geplant, Zeitachse **neu** (6) |
@@ -459,7 +548,7 @@ Immer selbst schreiben: SUV, SUVpeak, MTV/TLG, Fusion.
 - `suv.rs` Faktor von Messwert zu SUVbw je Bild, `voi.rs` Messen in der Kugel
 - `eigene.rs` eigene Angaben und Nuklidtabelle, `angaben.rs` der Dialog dazu
 - `zahlen.rs` Zahlen lesen und schreiben nach Ländereinstellung, für alle Eingaben
-- `mpr.rs` Schnitte in beliebiger Lage und Dicke durch ein Volumen, Ergebnis sind Messwerte
+- `mpr.rs` Schnitte in beliebiger Lage und Dicke durch ein Volumen, Ergebnis sind Messwerte; `mpransicht.rs` die drei Ebenen
 - `lader.rs` Vorausladen in Arbeitsfäden, Speicher begrenzt auf 1,5 GB
 - `dicomweb.rs` Suchen und Laden aus dem PACS (nur lesend), `pacs.rs` der Dialog dazu
 - `zwischenspeicher.rs` Bilder aus dem PACS, beim Schließen gelöscht
