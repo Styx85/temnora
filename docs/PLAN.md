@@ -119,6 +119,54 @@ Zusätzlich zum Abschnitt „Import und Senden“: ZIP auch mit Kennwort.
 - Viewer zum Mitbrennen auf CD, Aufruf über ein URL-Schema, viele maschinell übersetzte Sprachen
 - Webserver zum Teilen von Studien, Druck auf DICOM-Druckern (aus dem Umfang von OsiriX und Horos)
 
+## Messhilfen
+Vom Nutzer gewünscht („die ganzen hilfen gehören glaube ich rein“; „Nierenfunktion, Schilddrüse und MIBI nach vorne
+ziehen“). Anregung für den Umfang: SekhmetX und LIFEx. Die Stufen ändern die Reihenfolge der Schritte 1 bis 10 nicht.
+
+**Stufe A, mit dem Zwischenziel PET/CT**
+- Mehrere Herde beschriften, einzeln an- und abwählen (physiologische Aufnahme ausschließen)
+- Gesamt-MTV und TLG, beide auch je kg; Dmax (größter Abstand zweier Herde); Ausgabe als CSV
+- Pinsel und Repulsor (Schiebekreis) für VOI; ROI und VOI spiegeln und kopieren
+
+**Stufe B1, Grundlage Nuklearmedizin**
+- Planare und dynamische NM-Dateien richtig lesen: Mehrbilddateien, Zuordnung über Frame Increment Pointer und
+  Energie-, Detektor-, Phasen- und Zeitvektoren, Bilddauer je Phase
+- Zählraten statt Rohzählungen, ROI mit Untergrund, Zeit-Aktivitäts-Kurve, geometrisches Mittel aus anterior und posterior
+
+**Stufe B2, Rechner Nuklearmedizin (Reihenfolge fest)**
+1. Nierenfunktion: Nephrogramm je Seite, seitengetrennte Funktion mit wählbarem Verfahren (Integral, Patlak-Rutland),
+   Tmax, T1/2, Restaktivität, Zeitpunkt der Furosemidgabe
+2. Schilddrüse: Uptake (TcTU) mit Spritzenmessung vor und nach Injektion, Paravasat, Zerfallskorrektur und
+   Empfindlichkeit der Kamera; ROI für Knoten
+3. MIBI Nebenschilddrüse: früh und spät ausrichten, Verhältnis Herd zu Schilddrüse, Washout zerfallskorrigiert,
+   Subtraktion mit Pertechnetat. Ob auch Myokard gemeint ist, ist noch offen
+4. Danach: Magenentleerung, HIDA, DMSA, Speicheldrüsen
+
+**Stufe B3**
+- RECIST und Volumenverdopplungszeit
+- Austausch von VOI über DICOM SEG, RTSTRUCT und NIfTI-Masken; Messwerte als DICOM SR
+- Stapelverarbeitung; Qualitätskontrolle für NM und PET/CT
+
+**Stufe C, später**
+- Radiologie: MRPI, Evans, Körperzusammensetzung L3, Leber PDFF und R2*, Emphysem im CT, Genant, Aorta, Lymphknoten,
+  A/N, Mamma-MR, Agatston
+- MR: DWI, DTI, DSC, Tofts. PET: Kompartmentanalyse
+- Radiomics nur nach IBSI, und nur wenn die öffentlichen IBSI-Referenzwerte getroffen werden
+- BI-RADS, LI-RADS, TI-RADS: zuerst Nutzungsbedingungen des ACR klären
+- Film-Editor, PDF in DICOM
+
+**Regeln für jeden Rechner**
+- Eigenes Modul, erst bei Nutzung geladen
+- Formel und Grenzwerte aus Originalarbeit oder Leitlinie (EANM, SNMMI, DGN) belegen, Quelle im Kommentar, nichts aus
+  dem Gedächtnis
+- Voraussetzungen prüfen, sonst mit Begründung ablehnen
+- Unabhängig berechnete Prüfwerte; bei NM künstliche Dynamiken mit bekannter Seitenverteilung
+- Neben dem Ergebnis stehen Formel, Eingangswerte und Quelle. Nur Messwert und Referenzbereich, keine Diagnose
+- SekhmetX (LGPL-3.0-or-later) darf Vorlage sein, aber nie ungeprüft: SUVpeak, MTV und TLG weichen dort vom üblichen
+  Vorgehen ab, und je Rechner gibt es nur wenige Tests
+- LIFEx (<https://www.lifexsoft.org/>) ist kostenlos, aber nicht quelloffen: nur Funktionen als Anregung, kein Code, keine
+  Texte oder Bilder, nichts herunterladen
+
 ## Import und Senden (Schritt 7)
 Fremde Aufnahmen übernehmen und unter dem richtigen Patienten ins eigene PACS geben.
 
