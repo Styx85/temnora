@@ -399,6 +399,98 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     a.setze_serien(vorher.0);
     a.zeige_serie(vorher.1.unwrap());
     warte(500).await;
+
+    // MPR: Läsionen mit SUV 10 bei (40; 0; 40) und SUV 6 bei (-50; 0; 0) über der Bettgrenze
+    e.taste(gdk::Key::w).await;
+    a.zeige_ort([0.0; 3]);
+    let r = h.mpr().clone();
+    let y = || r.zustand();
+    e.taste(gdk::Key::r).await;
+    p.pruefe("R öffnet die MPR", bis(15.0, || y().fertig).await && y().meldung.is_none(), &y());
+    p.pruefe("MPR beginnt auf der gezeigten Schicht", y().punkt == [2.0, 2.0, 0.0], &y().punkt);
+    let stelle = |ebene: usize, ort: [f64; 3]| {
+        let q = r.stelle(ebene, ort).expect("Schnitt da");
+        let o = r.compute_point(&f, &gtk::graphene::Point::new(q.0 as f32, q.1 as f32)).expect("im Fenster");
+        (o.x() as f64, o.y() as f64)
+    };
+    let zeigt = |t: &'static str| y().zeiger.is_some_and(|z| z.contains(t));
+    let o = stelle(1, [40.0, 2.0, 40.0]);
+    e.zeige_auf(o.0, o.1).await;
+    p.pruefe("Koronar: SUV 10 links oben im Patienten", zeigt("SUV 10,00"), &y().zeiger);
+    p.pruefe("Links im Patienten ist rechts im Bild, Kopf oben", o.0 > stelle(1, [-40.0, 2.0, 40.0]).0 && o.1 < stelle(1, [40.0, 2.0, -40.0]).1, &o);
+    e.klick(o.0, o.1).await;
+    let nah3 = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() <= 4.0);
+    p.pruefe("Klick setzt den Punkt aller Ebenen", bis(5.0, || y().fertig).await && nah3(y().punkt, [40.0, 2.0, 40.0]), &y());
+    for (ebene, name) in [(0, "axial"), (2, "sagittal")] {
+        let o = stelle(ebene, y().punkt);
+        e.zeige_auf(o.0, o.1).await;
+        p.pruefe(&format!("Läsion am Kreuz auch {name}"), zeigt("SUV 10,00"), &y().zeiger);
+    }
+    let vorn = (stelle(2, [40.0, -50.0, 0.0]), stelle(2, [40.0, 50.0, 0.0]));
+    p.pruefe("Sagittal: vorn ist links", vorn.0.0 < vorn.1.0, &vorn);
+    foto(&f, bilder.as_ref(), "10-mpr.png");
+    // Bettgrenze: zwischen z = -3 und 0 wechselt der Faktor, der SUV nicht
+    for z in [-6.0, -3.0, -1.5, 0.0, 3.0] {
+        let o = stelle(1, [-50.0, 2.0, z]);
+        e.zeige_auf(o.0, o.1).await;
+        if !zeigt("SUV 6,00") {
+            p.pruefe("SUV 6 über die Bettgrenze", false, &(z, y().zeiger));
+        }
+    }
+    let vor = y().punkt;
+    let o = stelle(1, [0.0, 2.0, -60.0]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(2).await;
+    p.pruefe("Rad blättert koronar um 2 Schichten", bis(5.0, || y().fertig).await && (y().punkt[1] - vor[1] - 8.0).abs() < 1e-6, &y().punkt);
+    // Senkrechte Linie im axialen Bild ist die sagittale Ebene
+    let (o, hin) = (stelle(0, [vor[0], 70.0, 0.0]), stelle(0, [vor[0] - 60.0, 70.0, 0.0]));
+    e.ziehe(LINKS, o, (hin.0 - o.0, 0.0)).await;
+    let q = y().punkt;
+    p.pruefe("Linie ziehen verschiebt nur ihre Ebene", (q[0] - vor[0] + 60.0).abs() <= 4.0 && q[1] == vor[1] + 8.0 && q[2] == vor[2], &q);
+    let vor = w(z());
+    let o = stelle(1, [80.0, 2.0, -60.0]);
+    e.ziehe(LINKS, o, (60.0, 0.0)).await;
+    p.pruefe("Fenstern in der MPR gilt für alle", w(z()).1 > vor.1 * 1.1, &w(z()));
+    e.taste(gdk::Key::_1).await;
+    e.ziehe(RECHTS, o, (0.0, -60.0)).await;
+    p.pruefe("Zoom nur in dieser Ebene", y().zoom[1] > 1.3 && y().zoom[0] == 1.0, &y().zoom);
+    e.taste(gdk::Key::f).await;
+    p.pruefe("F passt alle Ebenen ein", y().zoom == [1.0; 3], &y().zoom);
+    // 40 mm vor den Läsionen findet nur die dicke MIP beide
+    let o = stelle(1, [80.0, 2.0, -60.0]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(-10).await;
+    let o = stelle(1, [40.0, 2.0, 40.0]);
+    e.zeige_auf(o.0, o.1).await;
+    bis(5.0, || y().fertig).await;
+    p.pruefe("Dünn: vor der Läsion SUV 1", zeigt("SUV 1,00"), &y());
+    for (a, w) in [("win.mpr-dicke", "80"), ("win.mpr-art", "mip")] {
+        gtk::prelude::WidgetExt::activate_action(h.fenster(), a, Some(&w.to_variant())).expect("Aktion");
+    }
+    p.pruefe("MIP 80 mm: SUV 10", bis(10.0, || y().fertig).await && zeigt("SUV 10,00"), &y());
+    let o = stelle(1, [-50.0, 2.0, 0.0]);
+    e.zeige_auf(o.0, o.1).await;
+    p.pruefe("MIP 80 mm: SUV 6", zeigt("SUV 6,00"), &y().zeiger);
+    foto(&f, bilder.as_ref(), "11-mip.png");
+    a.setze_eigene(tomela::eigene::Eigene { gewicht: Some(140.0), ..Default::default() });
+    let vor = y().punkt;
+    p.pruefe("Eigene Angaben gelten auch in der MPR", bis(10.0, || y().fertig && zeigt("SUV 12,00")).await && a.hinweise().iter().any(|h| h == tomela::ansicht::GEAENDERT), &y());
+    p.pruefe("Punkt bleibt dabei stehen", y().punkt == vor, &y().punkt);
+    a.setze_eigene(Default::default());
+    bis(10.0, || y().fertig).await;
+    e.taste(gdk::Key::r).await;
+    let schicht = ((vor[2] + 90.0) / 3.0).round() as usize;
+    p.pruefe("Zurück im Einzelbild: dieselbe Schicht", bis(3.0, geladen).await && z().index == schicht, &(z().index, schicht));
+    // Weiterblättern und wieder öffnen: MPR beginnt auf der neuen Schicht. Entf löscht nichts Verdecktes
+    a.blaettere(-20);
+    bis(3.0, geladen).await;
+    a.fuege_messung_hinzu((10.0, 10.0), (20.0, 10.0));
+    e.taste(gdk::Key::r).await;
+    let soll = (schicht - 20) as f64 * 3.0 - 90.0;
+    p.pruefe("Wieder geöffnet: gezeigte Schicht", bis(10.0, || y().fertig).await && y().punkt[2] == soll, &(y().punkt, soll));
+    e.taste(gdk::Key::Delete).await;
+    p.pruefe("Entf in der MPR löscht keine verdeckte Messung", z().messungen.len() == 1, &z().messungen);
+    e.taste(gdk::Key::r).await;
 }
 
 fn main() -> glib::ExitCode {

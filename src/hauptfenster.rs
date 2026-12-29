@@ -2,6 +2,8 @@
 use crate::ansicht::{Ansicht, Werkzeug};
 use crate::bild::Fenster;
 use crate::modell::{self, Serie};
+use crate::mpr::Art;
+use crate::mpransicht::MprAnsicht;
 use crate::pacs::Pacs;
 use crate::voi::Abgrenzung;
 use crate::zwischenspeicher::Ordner;
@@ -38,6 +40,10 @@ const ABGRENZUNGEN: [(&str, &str, Abgrenzung); 7] = [
     ("suv4", "Ab SUV 4", Abgrenzung::Suv(4.0)),
 ];
 
+/// Schichtdicken der MPR in mm; 0 ist ein dünner Schnitt
+const DICKEN: [u32; 7] = [0, 3, 5, 10, 20, 40, 80];
+const ARTEN: [(&str, &str, Art); 3] = [("mittel", "Mittelwert", Art::Mittel), ("mip", "Maximum (MIP)", Art::Max), ("minip", "Minimum (MinIP)", Art::Min)];
+
 enum Meldung {
     Stand(usize, usize),
     Fertig(Vec<Serie>, usize),
@@ -49,6 +55,7 @@ pub struct Hauptfenster(Rc<Teile>);
 struct Teile {
     fenster: adw::ApplicationWindow,
     ansicht: Ansicht,
+    mpr: MprAnsicht,
     liste: gtk::ListBox,
     stapel: gtk::Stack,
     titel: adw::WindowTitle,
@@ -81,6 +88,15 @@ impl Schwach {
     }
 }
 
+impl Teile {
+    /// Einzelbild oder MPR, je nach Schalter
+    fn zeige_flaeche(&self) {
+        let mpr = self.fenster.action_state("mpr").and_then(|z| z.get::<bool>()).unwrap_or(false);
+        self.stapel.set_visible_child_name(if mpr { "mpr" } else { "bild" });
+        if mpr { self.mpr.grab_focus() } else { self.ansicht.grab_focus() };
+    }
+}
+
 impl Hauptfenster {
     pub fn neu(app: &adw::Application) -> Self {
         gio::resources_register_include!("tomela.gresource").expect("eingebaute Symbole");
@@ -88,6 +104,7 @@ impl Hauptfenster {
             gtk::IconTheme::for_display(&d).add_resource_path("/io/github/Styx85/Tomela/icons");
         }
         let ansicht = Ansicht::default();
+        let mpr = MprAnsicht::neu(&ansicht);
         let liste = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
         let titel = adw::WindowTitle::new("Tomela", "DICOM Viewer");
         let balken = gtk::ProgressBar::builder().css_classes(["osd"]).visible(false).valign(gtk::Align::Start).build();
@@ -108,6 +125,7 @@ impl Hauptfenster {
         let stapel = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
         stapel.add_named(&start, Some("start"));
         stapel.add_named(&ansicht, Some("bild"));
+        stapel.add_named(&mpr, Some("mpr"));
 
         let kopf = adw::HeaderBar::builder().title_widget(&titel).build();
         let leiste = gtk::ToggleButton::builder()
@@ -128,6 +146,13 @@ impl Hauptfenster {
             gruppe.append(&k);
         }
         kopf.pack_start(&gruppe);
+        kopf.pack_start(
+            &gtk::ToggleButton::builder()
+                .icon_name("tomela-mpr-symbolic")
+                .tooltip_text("Drei Ebenen, MPR (R)")
+                .action_name("win.mpr")
+                .build(),
+        );
 
         let menue = gio::Menu::new();
         let dat = gio::Menu::new();
@@ -148,6 +173,18 @@ impl Hauptfenster {
             kug.append(Some(name), Some(&format!("win.abgrenzung::{id}")));
         }
         menue.append_submenu(Some("Messkugel"), &kug);
+        let dick = gio::Menu::new();
+        let (dicken, arten) = (gio::Menu::new(), gio::Menu::new());
+        for mm in DICKEN {
+            let name = if mm == 0 { "Dünn".to_string() } else { format!("{mm} mm") };
+            dicken.append(Some(&name), Some(&format!("win.mpr-dicke::{mm}")));
+        }
+        for (id, name, _) in ARTEN {
+            arten.append(Some(name), Some(&format!("win.mpr-art::{id}")));
+        }
+        dick.append_section(None, &dicken);
+        dick.append_section(None, &arten);
+        menue.append_submenu(Some("Schichtdicke (MPR)"), &dick);
         let hilfe = gio::Menu::new();
         hilfe.append(Some("Info zu Tomela"), Some("win.info"));
         menue.append_section(None, &hilfe);
@@ -231,6 +268,7 @@ impl Hauptfenster {
         let h = Hauptfenster(Rc::new(Teile {
             fenster,
             ansicht,
+            mpr,
             liste,
             stapel,
             titel,
@@ -268,6 +306,10 @@ impl Hauptfenster {
         &self.0.liste
     }
 
+    pub fn mpr(&self) -> &MprAnsicht {
+        &self.0.mpr
+    }
+
     pub fn ansicht(&self) -> &Ansicht {
         &self.0.ansicht
     }
@@ -303,9 +345,19 @@ impl Hauptfenster {
         self.aktion(app, "dateien", &["<Control><Shift>o"], |h| h.waehle(false));
         self.aktion(app, "pacs", &["<Control>p"], |h| h.pacs().zeige(&h.0.fenster));
         self.aktion(app, "pet-angaben", &["<Control>e"], |h| drop(crate::angaben::zeige(h)));
-        self.aktion(app, "einpassen", &["f"], |h| h.0.ansicht.einpassen());
+        self.aktion(app, "einpassen", &["f"], |h| {
+            h.0.ansicht.einpassen();
+            h.0.mpr.einpassen();
+        });
         self.aktion(app, "umkehren", &["i"], |h| h.0.ansicht.umkehren());
-        self.aktion(app, "messungen-loeschen", &["Delete"], |h| h.0.ansicht.loesche_messungen());
+        self.aktion(app, "messungen-loeschen", &["Delete"], |h| {
+            // In der MPR sind die Messungen nicht zu sehen; nichts Verdecktes löschen
+            if h.0.stapel.visible_child_name().as_deref() == Some("mpr") {
+                h.0.hinweise.add_toast(adw::Toast::new("Messungen lassen sich nur in der Einzelansicht löschen (R)"));
+            } else {
+                h.0.ansicht.loesche_messungen();
+            }
+        });
         self.aktion(app, "fenster-datei", &["0"], |h| h.0.ansicht.setze_fenster(None));
         self.aktion(app, "info", &[], |h| h.info());
         self.aktion(app, "schliessen", &["<Control>w"], |h| h.0.fenster.close());
@@ -328,6 +380,37 @@ impl Hauptfenster {
         for (n, t) in [("fenstern", "w"), ("verschieben", "v"), ("messen", "m"), ("kugel", "k")] {
             app.set_accels_for_action(&format!("win.werkzeug::{n}"), &[t]);
         }
+
+        let m = gio::SimpleAction::new_stateful("mpr", None, &false.to_variant());
+        let t = Rc::downgrade(&self.0);
+        m.connect_activate(move |a, _| {
+            let Some(t) = t.upgrade().filter(|t| !t.serien.borrow().is_empty()) else { return };
+            let an = !a.state().and_then(|z| z.get::<bool>()).unwrap_or(false);
+            a.set_state(&an.to_variant());
+            t.mpr.setze_an(an);
+            t.zeige_flaeche();
+        });
+        self.0.fenster.add_action(&m);
+        app.set_accels_for_action("win.mpr", &["r"]);
+        let dicke = gio::SimpleAction::new_stateful("mpr-dicke", Some(glib::VariantTy::STRING), &"0".to_variant());
+        let s = self.0.mpr.downgrade();
+        dicke.connect_activate(move |a, p| {
+            if let (Some(s), Some(p), Some(mm)) = (s.upgrade(), p, p.and_then(|p| p.str()?.parse::<u32>().ok())) {
+                a.set_state(p);
+                s.setze_dicke(mm as f64);
+            }
+        });
+        self.0.fenster.add_action(&dicke);
+        let art = gio::SimpleAction::new_stateful("mpr-art", Some(glib::VariantTy::STRING), &ARTEN[0].0.to_variant());
+        let s = self.0.mpr.downgrade();
+        art.connect_activate(move |a, p| {
+            let (Some(s), Some(p)) = (s.upgrade(), p) else { return };
+            if let Some(x) = ARTEN.iter().find(|x| Some(x.0) == p.str()) {
+                a.set_state(p);
+                s.setze_art(x.2);
+            }
+        });
+        self.0.fenster.add_action(&art);
 
         let ct = gio::SimpleAction::new("fenster-ct", Some(glib::VariantTy::STRING));
         ct.set_enabled(false);
@@ -390,10 +473,10 @@ impl Hauptfenster {
         });
 
         // Nach einem Klick in die Liste gehen die Pfeiltasten ans Bild
-        let s = self.0.ansicht.downgrade();
+        let t = Rc::downgrade(&self.0);
         self.0.liste.connect_row_activated(move |_, _| {
-            if let Some(s) = s.upgrade() {
-                s.grab_focus();
+            if let Some(t) = t.upgrade() {
+                t.zeige_flaeche();
             }
         });
 
@@ -531,9 +614,8 @@ impl Hauptfenster {
         });
         t.ansicht.setze_warnung(warnung);
         t.ansicht.setze_serien(serien);
-        t.stapel.set_visible_child_name("bild");
         t.liste.select_row(t.liste.row_at_index(0).as_ref());
-        t.ansicht.grab_focus();
+        t.zeige_flaeche();
         true
     }
 

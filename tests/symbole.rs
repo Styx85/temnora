@@ -12,5 +12,5 @@ fn alle_symbole_sind_eingebettet() {
             anzahl += 1;
         }
     }
-    assert!(anzahl >= 9, "nur {anzahl} Symbole gefunden");
+    assert!(anzahl >= 10, "nur {anzahl} Symbole gefunden");
 }

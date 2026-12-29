@@ -34,6 +34,8 @@ pub struct Stand {
     art: Cell<Abgrenzung>,
     rechnet: Cell<bool>,
     griff: Cell<Option<Griff>>,
+    /// Auch ohne Kugeln laden, z. B. für die MPR
+    gewuenscht: Cell<bool>,
 }
 
 impl Default for Stand {
@@ -46,6 +48,7 @@ impl Default for Stand {
             art: Cell::new(Abgrenzung::Alles),
             rechnet: Cell::default(),
             griff: Cell::default(),
+            gewuenscht: Cell::default(),
         }
     }
 }
@@ -144,8 +147,27 @@ impl Innen {
         k.laden.replace(Laden::Nicht);
         k.ergebnisse.borrow_mut().clear();
         k.griff.set(None);
-        if !self.kugeln_hier().is_empty() {
+        if k.gewuenscht.get() || !self.kugeln_hier().is_empty() {
             self.lade_volumen();
+        }
+    }
+
+    pub(super) fn hat_kugeln(&self) -> bool {
+        !self.kugeln_hier().is_empty()
+    }
+
+    pub(super) fn verlange_volumen(&self, an: bool) {
+        self.kugeln.gewuenscht.set(an);
+        if an && matches!(*self.kugeln.laden.borrow(), Laden::Nicht) {
+            self.lade_volumen();
+        }
+    }
+
+    pub(super) fn volumenstand(&self) -> Volumenstand {
+        match &*self.kugeln.laden.borrow() {
+            Laden::Nicht | Laden::Laeuft => Volumenstand::Laedt,
+            Laden::Fertig(v) => Volumenstand::Da(v.clone()),
+            Laden::Fehler(e) => Volumenstand::Fehler(e.clone()),
         }
     }
 
@@ -185,6 +207,7 @@ impl Innen {
                 Ok(Err(e)) => Laden::Fehler(format!("{e:#}")),
                 Err(_) => Laden::Fehler("Bilddaten beschädigt".into()),
             });
+            i.melde();
             i.miss_kugeln();
         });
     }
@@ -330,7 +353,7 @@ impl Innen {
             let (w, h) = (self.obj().width() as f32, self.obj().height() as f32);
             let tx = if x + r + 10.0 + tw as f32 <= w { x + r + 10.0 } else { x - r - 10.0 - tw as f32 };
             let ty = (y - th as f32 / 2.0).min(h - th as f32 - 4.0).max(4.0);
-            self.layout(s, &p, tx.max(4.0), ty, &farbe);
+            schriftzug(s, &p, tx.max(4.0), ty, &farbe);
         }
     }
 }

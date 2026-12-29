@@ -27,6 +27,10 @@ pub struct Volumen {
     pub bilder: Vec<usize>,
     /// Nur bei PET: Faktor von Messwert zu SUVbw je Schicht oder warum es keinen SUV gibt
     pub suv: Option<Result<Vec<f64>, String>>,
+    /// Einschränkungen aus allen Schichten, z. B. nicht gezeigte Grafik
+    pub hinweise: Vec<&'static str>,
+    /// Aufnahme eines Tiers: Die Richtungen bedeuten etwas anderes
+    pub tier: bool,
 }
 
 /// Lage des Volumens im Patienten. Indizes zählen ab der Mitte des ersten Bildpunkts.
@@ -114,9 +118,11 @@ struct Art {
     hoehe: usize,
     einheit: String,
     bezug: String,
+    tier: bool,
 }
 
 struct Schicht {
+    hinweise: Vec<&'static str>,
     art: Art,
     abstand: (f64, f64),
     werte: Vec<f32>,
@@ -127,12 +133,14 @@ fn schicht(o: &dicom_object::DefaultDicomObject, r: &BildRef) -> Result<Schicht>
     ensure!(!b.am_detektor, "Projektionsaufnahmen ergeben kein Volumen");
     let werte = b.werte().context("Farbbilder ergeben kein Volumen")?;
     Ok(Schicht {
+        hinweise: b.hinweise.clone(),
         abstand: b.abstand.context("Der Abstand der Bildpunkte fehlt")?,
         art: Art {
             breite: b.breite,
             hoehe: b.hoehe,
             einheit: b.einheit,
             bezug: tags::text(o, t::FRAME_OF_REFERENCE_UID).unwrap_or_default(),
+            tier: b.tier,
         },
         werte,
     })
@@ -156,7 +164,7 @@ impl Volumen {
         }
         let n = folge.len();
         // Ziel: erstes fertiges Bild bestimmt die Größe, alle weiteren müssen dazu passen
-        type Ziel = Option<(Art, (f64, f64), Vec<f32>)>;
+        type Ziel = Option<(Art, (f64, f64), Vec<f32>, Vec<&'static str>)>;
         let ziel: Mutex<Result<Ziel>> = Mutex::new(Ok(None));
         let (naechste, fertig, schluss) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
         let arbeite = || -> Result<()> {
@@ -174,11 +182,13 @@ impl Volumen {
                     if z.is_none() {
                         let bytes = je.checked_mul(n).and_then(|x| x.checked_mul(4)).filter(|b| *b <= GRENZE);
                         ensure!(bytes.is_some(), "Das Volumen ist zu groß für den Arbeitsspeicher");
-                        *z = Some((s.art.clone(), s.abstand, vec![f32::NAN; je * n]));
+                        *z = Some((s.art.clone(), s.abstand, vec![f32::NAN; je * n], Vec::new()));
                     }
-                    let Some((art, ab, werte)) = z else { unreachable!("eben gesetzt") };
+                    let Some((art, ab, werte, hinweise)) = z else { unreachable!("eben gesetzt") };
                     ensure!((art.breite, art.hoehe) == (s.art.breite, s.art.hoehe), "Die Schichten sind verschieden groß");
                     ensure!(art.einheit == s.art.einheit, "Die Schichten haben verschiedene Einheiten");
+                    ensure!(art.tier == s.art.tier, "Die Schichten sind verschieden ausgerichtet");
+                    s.hinweise.iter().for_each(|h| if !hinweise.contains(h) { hinweise.push(h) });
                     ensure!(art.bezug == s.art.bezug, "Die Schichten gehören zu verschiedenen Bezugssystemen");
                     let gleich = |a: f64, b: f64| (a - b).abs() <= 1e-4 * a;
                     ensure!(gleich(ab.0, s.abstand.0) && gleich(ab.1, s.abstand.1), "Der Abstand der Bildpunkte wechselt");
@@ -205,13 +215,15 @@ impl Volumen {
             }
         });
         ensure!(!abbruch.load(Ordering::Relaxed), "Abgebrochen");
-        let (art, ab, werte) = ziel.into_inner().unwrap_or_else(|e| e.into_inner())?.context("Keine Bilder")?;
+        let (art, ab, werte, hinweise) = ziel.into_inner().unwrap_or_else(|e| e.into_inner())?.context("Keine Bilder")?;
         Ok(Volumen {
             masse: [art.breite, art.hoehe, n],
             werte,
             einheit: art.einheit,
             gitter: Gitter { ort: lagen[folge[0]].ort, achsen, schritt: [ab.1, ab.0, abstand] },
             bezug: art.bezug,
+            hinweise,
+            tier: art.tier,
             suv: serie.suv().map(|r| r.map(|f| folge.iter().map(|i| f[*i]).collect())),
             bilder: folge,
         })

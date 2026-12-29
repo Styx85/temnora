@@ -63,6 +63,15 @@ pub struct Innen {
     kugeln: kugeln::Stand,
     /// Eigene Angaben je Serie; Patientendaten, nur im Speicher
     eigene: RefCell<HashMap<usize, Eigene>>,
+    /// Für die MPR, die Volumen, Fenster und Hinweise mitbenutzt
+    bei_aenderung: RefCell<Option<Box<dyn Fn()>>>,
+}
+
+/// Stand des Volumens zur gezeigten Serie
+pub enum Volumenstand {
+    Laedt,
+    Da(Arc<crate::volumen::Volumen>),
+    Fehler(String),
 }
 
 impl Default for Innen {
@@ -94,6 +103,7 @@ impl Default for Innen {
             suv: RefCell::default(),
             kugeln: Default::default(),
             eigene: RefCell::default(),
+            bei_aenderung: RefCell::default(),
         }
     }
 }
@@ -238,6 +248,7 @@ impl Innen {
         }
         self.textur.replace(None);
         self.obj().queue_draw();
+        self.melde();
     }
 
     fn serie_mit_eigenen(&self, serie: usize) -> Option<Serie> {
@@ -312,15 +323,8 @@ impl Innen {
         if let Some(e) = &*self.fehler.borrow() {
             self.text(s, e, 0.5, 0.5, &gdk::RGBA::new(1.0, 0.6, 0.5, 1.0));
         }
-        // Einschränkungen stehen immer im Bild, auch ohne Beschriftung
-        let mut zeilen: Vec<String> = self.warnung.borrow().iter().cloned().collect();
-        zeilen.extend(self.bild.borrow().iter().flat_map(|b| b.hinweise.iter().map(|h| h.to_string())));
-        if let Some(Err(e)) = &*self.suv.borrow() {
-            zeilen.push(format!("Kein SUV: {e}"));
-        }
-        if self.angaben_geaendert() {
-            zeilen.push(GEAENDERT.into());
-        }
+        // Auch ohne Beschriftung
+        let mut zeilen = self.hinweise();
         zeilen.extend(self.kugel_hinweis());
         if !zeilen.is_empty() {
             self.text(s, &zeilen.join("\n"), 0.5, 0.93, &gdk::RGBA::new(1.0, 0.7, 0.3, 1.0));
@@ -330,31 +334,29 @@ impl Innen {
         }
     }
 
-    /// Text an einer relativen Stelle (0 = links/oben, 1 = rechts/unten) mit Schatten
+    /// Text an einer relativen Stelle (0 = links/oben, 1 = rechts/unten)
     fn text(&self, s: &gtk::Snapshot, t: &str, x: f32, y: f32, farbe: &gdk::RGBA) {
         let o = self.obj();
-        let p = o.create_pango_layout(Some(t));
-        p.set_alignment(if x > 0.9 { pango::Alignment::Right } else if x > 0.1 { pango::Alignment::Center } else { pango::Alignment::Left });
-        let (tw, th) = p.pixel_size();
-        let rand = 10.0;
-        let px = rand + (o.width() as f32 - 2.0 * rand - tw as f32) * x;
-        let py = rand + (o.height() as f32 - 2.0 * rand - th as f32) * y;
-        self.layout(s, &p, px, py, farbe);
+        schrift(&*o, s, (0.0, 0.0, o.width() as f64, o.height() as f64), t, x, y, farbe);
     }
 
-    fn layout(&self, s: &gtk::Snapshot, p: &pango::Layout, x: f32, y: f32, farbe: &gdk::RGBA) {
-        // Dunkler Grund, damit die Schrift auch auf hellem PET lesbar ist; auf Schwarz unsichtbar
-        let (tw, th) = p.pixel_size();
-        if tw > 0 {
-            let grund = graphene::Rect::new(x.round() - 4.0, y.round() - 2.0, tw as f32 + 8.0, th as f32 + 4.0);
-            s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.6), &grund);
+    fn melde(&self) {
+        if let Some(f) = &*self.bei_aenderung.borrow() {
+            f();
         }
-        for (d, f) in [(1.0, &gdk::RGBA::BLACK), (0.0, farbe)] {
-            s.save();
-            s.translate(&graphene::Point::new((x + d).round(), (y + d).round()));
-            s.append_layout(p, f);
-            s.restore();
+    }
+
+    /// Einschränkungen, die immer im Bild stehen
+    fn hinweise(&self) -> Vec<String> {
+        let mut zeilen: Vec<String> = self.warnung.borrow().iter().cloned().collect();
+        zeilen.extend(self.bild.borrow().iter().flat_map(|b| b.hinweise.iter().map(|h| h.to_string())));
+        if let Some(Err(e)) = &*self.suv.borrow() {
+            zeilen.push(format!("Kein SUV: {e}"));
         }
+        if self.angaben_geaendert() {
+            zeilen.push(GEAENDERT.into());
+        }
+        zeilen
     }
 
     /// Stelle und Messwert unter dem Mauszeiger
@@ -429,7 +431,7 @@ impl Innen {
             s.append_stroke(&pfad, &gsk::Stroke::new(1.5), &gruen);
             let (laenge, einheit) = b.strecke(a, e);
             let p = self.obj().create_pango_layout(Some(&format!("{} {einheit}", komma(laenge, 1))));
-            self.layout(s, &p, x2 + 8.0, y2 + 4.0, &gruen);
+            schriftzug(s, &p, x2 + 8.0, y2 + 4.0, &gruen);
         }
     }
 
@@ -457,16 +459,42 @@ impl Innen {
     }
 }
 
+/// Text an einer relativen Stelle eines Rechtecks (links, oben, Breite, Höhe)
+pub(crate) fn schrift(o: &impl IsA<gtk::Widget>, s: &gtk::Snapshot, r: (f64, f64, f64, f64), t: &str, x: f32, y: f32, farbe: &gdk::RGBA) {
+    let p = o.create_pango_layout(Some(t));
+    p.set_alignment(if x > 0.9 { pango::Alignment::Right } else if x > 0.1 { pango::Alignment::Center } else { pango::Alignment::Left });
+    let (tw, th) = p.pixel_size();
+    let rand = 10.0;
+    let px = r.0 as f32 + rand + (r.2 as f32 - 2.0 * rand - tw as f32) * x;
+    let py = r.1 as f32 + rand + (r.3 as f32 - 2.0 * rand - th as f32) * y;
+    schriftzug(s, &p, px, py, farbe);
+}
+
+/// Schrift mit Schatten auf dunklem Grund, damit sie auch auf hellem PET lesbar ist; auf Schwarz unsichtbar
+pub(crate) fn schriftzug(s: &gtk::Snapshot, p: &pango::Layout, x: f32, y: f32, farbe: &gdk::RGBA) {
+    let (tw, th) = p.pixel_size();
+    if tw > 0 {
+        let grund = graphene::Rect::new(x.round() - 4.0, y.round() - 2.0, tw as f32 + 8.0, th as f32 + 4.0);
+        s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.6), &grund);
+    }
+    for (d, f) in [(1.0, &gdk::RGBA::BLACK), (0.0, farbe)] {
+        s.save();
+        s.translate(&graphene::Point::new((x + d).round(), (y + d).round()));
+        s.append_layout(p, f);
+        s.restore();
+    }
+}
+
 fn skaliere(f: Fenster, q: f64) -> Fenster {
     Fenster { mitte: f.mitte * q, breite: f.breite * q }
 }
 
 /// Zahl mit deutschem Komma
-fn komma(v: f64, stellen: usize) -> String {
+pub(crate) fn komma(v: f64, stellen: usize) -> String {
     format!("{v:.stellen$}").replace('.', ",")
 }
 
-fn zahl(v: f64) -> String {
+pub(crate) fn zahl(v: f64) -> String {
     let b = v.abs();
     if b < 1e-6 && b > 0.0 {
         return format!("{v:.2e}").replace('.', ",");
@@ -531,6 +559,7 @@ impl Ansicht {
     pub fn setze_warnung(&self, w: Option<String>) {
         self.imp().warnung.replace(w);
         self.queue_draw();
+        self.imp().melde();
     }
 
     pub fn setze_serien(&self, serien: Arc<Vec<Serie>>) {
@@ -577,6 +606,7 @@ impl Ansicht {
         i.kugeln_serie_gewechselt();
         i.wuensche();
         i.uebernehme();
+        i.melde();
     }
 
     pub fn hat_suv(&self) -> bool {
@@ -609,6 +639,7 @@ impl Ansicht {
         i.textur.replace(None);
         i.kugeln_serie_gewechselt();
         self.queue_draw();
+        self.imp().melde();
     }
 
     pub fn serie(&self) -> Option<usize> {
@@ -631,6 +662,7 @@ impl Ansicht {
             Werkzeug::Messen | Werkzeug::Kugel => "crosshair",
         }));
         self.queue_draw();
+        self.imp().melde();
     }
 
     /// Gilt für alle Messkugeln
@@ -644,6 +676,103 @@ impl Ansicht {
         i.eigenes.set(f);
         i.textur.replace(None);
         self.queue_draw();
+        self.imp().melde();
+    }
+
+    /// Mausweg in ein Fenster umsetzen: waagerecht Breite (Kontrast), senkrecht Mitte (Helligkeit: nach oben heller)
+    pub fn fenstere(&self, dx: f64, dy: f64) {
+        if let Some(f) = self.fenster_oder_tabelle() {
+            let richtung = if self.dunkelt() { -1.0 } else { 1.0 };
+            let breite = (f.breite * (dx / 250.0).exp()).clamp(1e-6, 1e9);
+            self.setze_fenster(Some(Fenster { breite, mitte: f.mitte + dy * f.breite / 400.0 * richtung }));
+        }
+    }
+
+    /// In SUV, wenn es einen gibt; bei einer Kontrasttabelle das Fenster, das ihr ungefähr entspricht
+    pub fn fenster_oder_tabelle(&self) -> Option<Fenster> {
+        let i = self.imp();
+        i.fenster_anzeige().or_else(|| {
+            let f = i.bild.borrow().as_ref()?.fenster_aus_tabelle()?;
+            Some(skaliere(f, i.suv_faktor().unwrap_or(1.0)))
+        })
+    }
+
+    /// Erscheinen größere Messwerte dunkler?
+    pub fn dunkelt(&self) -> bool {
+        let i = self.imp();
+        i.bild.borrow().as_ref().is_some_and(|b| b.dunkelt(i.umkehren.get()))
+    }
+
+    /// Zusatz zum Fenster in der MPR, die immer linear rechnet: woher es kommt und ob das Einzelbild anders aussieht
+    pub fn fenster_zusatz(&self) -> &'static str {
+        let i = self.imp();
+        match i.bild.borrow().as_ref() {
+            Some(b) if i.eigenes.get().is_none() => match b.voi.is_some() || b.kennlinie == crate::bild::Kennlinie::Sigmoid {
+                true => " (ungefähr nach Datei)",
+                false if b.fenster.is_none() => " (berechnet)",
+                false => "",
+            },
+            Some(b) if b.kennlinie == crate::bild::Kennlinie::Sigmoid => " (linear, nicht nach Datei)",
+            _ => "",
+        }
+    }
+
+    /// Kennung der gezeigten Serie; andere Bilder ergeben nie dieselbe
+    pub fn gezeigte_serie(&self) -> Option<(std::sync::Weak<Vec<Serie>>, usize)> {
+        let i = self.imp();
+        i.serie.get().map(|s| (Arc::downgrade(&i.serien.borrow()), s))
+    }
+
+    pub fn hat_kugeln(&self) -> bool {
+        self.imp().hat_kugeln()
+    }
+
+    pub fn beschriftung(&self) -> bool {
+        self.imp().beschriftung.get()
+    }
+
+    pub fn werkzeug(&self) -> Werkzeug {
+        self.imp().werkzeug.get()
+    }
+
+    pub fn hinweise(&self) -> Vec<String> {
+        self.imp().hinweise()
+    }
+
+    /// Patient (falls erwünscht) und Serie
+    pub fn kopfzeilen(&self) -> Vec<String> {
+        let i = self.imp();
+        let serien = i.serien.borrow();
+        let Some(s) = i.serie.get().and_then(|n| serien.get(n)) else { return Vec::new() };
+        let patient = [&s.patient, &s.patient_id, &s.datum].into_iter().filter(|_| i.patient_zeigen.get());
+        patient.chain([&s.studie, &s.name, &s.modalitaet]).filter(|x| !x.is_empty()).cloned().collect()
+    }
+
+    /// Wird nach jeder Änderung gerufen, die auch die MPR betrifft
+    pub fn bei_aenderung(&self, f: impl Fn() + 'static) {
+        self.imp().bei_aenderung.replace(Some(Box::new(f)));
+    }
+
+    pub fn verlange_volumen(&self, an: bool) {
+        self.imp().verlange_volumen(an);
+    }
+
+    pub fn volumen(&self) -> Volumenstand {
+        self.imp().volumenstand()
+    }
+
+    /// Mitte des Volumens in der gerade gezeigten Schicht
+    pub fn ort_der_mitte(&self, v: &crate::volumen::Volumen) -> crate::geometrie::V3 {
+        let schicht = v.bilder.iter().position(|b| *b == self.imp().index.get()).unwrap_or(v.masse[2] / 2);
+        v.gitter.ort([(v.masse[0] / 2) as f64, (v.masse[1] / 2) as f64, schicht as f64])
+    }
+
+    /// Blättert zur Schicht, die diesem Ort am nächsten liegt
+    pub fn zeige_ort(&self, p: crate::geometrie::V3) {
+        if let Volumenstand::Da(v) = self.volumen() {
+            let z = v.gitter.index(p)[2].round().clamp(0.0, v.masse[2] as f64 - 1.0);
+            self.imp().setze_index(v.bilder[z as usize]);
+        }
     }
 
     pub fn umkehren(&self) {
@@ -651,6 +780,7 @@ impl Ansicht {
         i.umkehren.set(!i.umkehren.get());
         i.textur.replace(None);
         self.queue_draw();
+        self.imp().melde();
     }
 
     pub fn einpassen(&self) {
@@ -671,11 +801,13 @@ impl Ansicht {
     pub fn setze_beschriftung(&self, an: bool) {
         self.imp().beschriftung.set(an);
         self.queue_draw();
+        self.imp().melde();
     }
 
     pub fn setze_patient(&self, an: bool) {
         self.imp().patient_zeigen.set(an);
         self.queue_draw();
+        self.imp().melde();
     }
 
     /// Strecke in Bildkoordinaten auf dem gezeigten Bild ablegen
@@ -793,17 +925,7 @@ impl Ansicht {
                     }
                     (_, Werkzeug::Kugel) => i.kugel_gezogen((start.0 + x, start.1 + y)),
                     (_, Werkzeug::Fenstern) => {
-                        // Waagerecht Breite (Kontrast), senkrecht Mitte (Helligkeit: nach oben heller)
-                        let f = i.fenster_anzeige().or_else(|| {
-                            let f = i.bild.borrow().as_ref()?.fenster_aus_tabelle()?;
-                            Some(skaliere(f, i.suv_faktor().unwrap_or(1.0)))
-                        });
-                        if let Some(f) = f {
-                            let dunkelt = i.bild.borrow().as_ref().is_some_and(|b| b.dunkelt(i.umkehren.get()));
-                            let richtung = if dunkelt { -1.0 } else { 1.0 };
-                            let breite = (f.breite * (dx / 250.0).exp()).clamp(1e-6, 1e9);
-                            a.setze_fenster(Some(Fenster { breite, mitte: f.mitte + dy * f.breite / 400.0 * richtung }));
-                        }
+                        a.fenstere(dx, dy);
                     }
                 }
             });

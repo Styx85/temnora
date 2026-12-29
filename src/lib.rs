@@ -11,6 +11,7 @@ pub mod hauptfenster;
 pub mod lader;
 pub mod modell;
 pub mod mpr;
+pub mod mpransicht;
 pub mod pacs;
 pub mod suv;
 pub mod tabelle;

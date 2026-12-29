@@ -3,6 +3,9 @@ use crate::geometrie::{V3, kreuz, skalar};
 use crate::volumen::Volumen;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Mehr Bildpunkte je Richtung sieht man nicht, sie kosten nur Zeit
+const FEINSTE: usize = 1536;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ebene {
     Axial,
@@ -46,29 +49,79 @@ pub struct Schnitt {
     pub art: Art,
 }
 
+/// Achse des Volumens, die in diese Richtung oder ihr entgegen läuft. Über die ganze Aufnahme darf die Richtung höchstens
+/// 1 % eines Bildpunkts abweichen, sonst wären Werte am Rand schon merklich gemischt.
+pub fn achse(v: &Volumen, r: V3) -> Option<usize> {
+    let g = &v.gitter;
+    let weit = (0..3).map(|a| g.schritt[a] * v.masse[a] as f64).fold(0.0, f64::max);
+    let fein = g.schritt.iter().fold(f64::INFINITY, |a, b| a.min(*b));
+    (0..3).find(|a| (0..3).all(|b| b == *a || skalar(g.achsen[b], r).abs() * weit <= 0.01 * fein))
+}
+
+/// Ausdehnung des Volumens in einer Richtung, bis zum Rand der Bildpunkte und nicht nur bis zu ihrer Mitte
+fn spanne(v: &Volumen, r: V3) -> (f64, f64) {
+    let mut s = (f64::INFINITY, f64::NEG_INFINITY);
+    for ecke in 0..8 {
+        let i = std::array::from_fn(|k| if ecke >> k & 1 == 0 { -0.5 } else { v.masse[k] as f64 - 0.5 });
+        let p = skalar(v.gitter.ort(i), r);
+        s = (s.0.min(p), s.1.max(p));
+    }
+    s
+}
+
+/// Gemeinsamer Punkt der Ebenen. Bei gerader Aufnahme die nächste Bildpunktmitte: So zeigen die Ebenen echte Messwerte.
+/// Sonst genau dieser Ort, denn das Runden würde die anderen Ebenen seitlich verschieben. Er darf dann neben der
+/// Aufnahme liegen, solange jede Ebene sie noch erreicht; sonst endete das Blättern vor ihrem Rand.
+pub fn kreuzpunkt(v: &Volumen, p: V3) -> V3 {
+    if gerade(v, Ebene::Axial.achsen()) {
+        let i = v.gitter.index(p);
+        return v.gitter.ort(std::array::from_fn(|k| i[k].round().clamp(0.0, v.masse[k] as f64 - 1.0)));
+    }
+    std::array::from_fn(|k| {
+        let s = spanne(v, std::array::from_fn(|j| if j == k { 1.0 } else { 0.0 }));
+        p[k].clamp(s.0, s.1)
+    })
+}
+
+/// Liegen beide Bildrichtungen, und damit auch die Tiefe, entlang der Aufnahme?
+pub fn gerade(v: &Volumen, [rechts, unten]: [V3; 2]) -> bool {
+    achse(v, rechts).is_some() && achse(v, unten).is_some()
+}
+
+/// Abstand der Bildpunkte für `durch`. Entlang der Aufnahme trifft jede Bildpunktmitte des Volumens genau eine Mitte im
+/// Schnitt: Ein Raster daneben würde Spitzen verfehlen und den SUV zu niedrig zeigen.
+pub fn raster(v: &Volumen, achsen: [V3; 2]) -> [f64; 2] {
+    // Der Abstand quer zum Bild zählt nicht: Er machte es nur langsamer
+    let quer = achse(v, kreuz(achsen[0], achsen[1]));
+    let fein = (0..3).filter(|a| Some(*a) != quer).map(|a| v.gitter.schritt[a]).fold(f64::INFINITY, f64::min);
+    achsen.map(|r| match achse(v, r) {
+        Some(a) => {
+            // Ungerade Teilung: Die mittlere liegt auf der Mitte des Bildpunkts
+            let teile = (v.gitter.schritt[a] / fein - 1e-6).ceil().clamp(1.0, 15.0) as usize;
+            let teile = if teile * v.masse[a] > FEINSTE { 1 } else { teile | 1 };
+            v.gitter.schritt[a] / teile as f64
+        }
+        None => {
+            let mm = (0..3).map(|a| (skalar(v.gitter.achsen[a], r) * v.gitter.schritt[a] * v.masse[a] as f64).abs()).sum::<f64>();
+            // Schräg trifft kein Raster die Bildpunktmitten; feiner verfehlt es Spitzen weniger
+            if mm / fein * 2.0 <= FEINSTE as f64 / 2.0 { fein / 2.0 } else { fein.max(mm / FEINSTE as f64) }
+        }
+    })
+}
+
 impl Schnitt {
-    /// Ganze Ausdehnung des Volumens in dieser Ebene, durch den Ort `durch`; quadratische Bildpunkte
-    pub fn durch(v: &Volumen, [rechts, unten]: [V3; 2], durch: V3, punkt: f64) -> Self {
+    /// Ganze Ausdehnung des Volumens in dieser Ebene, durch den Ort `durch`
+    pub fn durch(v: &Volumen, [rechts, unten]: [V3; 2], durch: V3, punkt: [f64; 2]) -> Self {
         let n = kreuz(rechts, unten);
-        let spanne = |a: V3| {
-            let mut s = (f64::INFINITY, f64::NEG_INFINITY);
-            for ecke in 0..8 {
-                // Bis zum Rand der Bildpunkte, nicht nur bis zu ihrer Mitte
-                let i = std::array::from_fn(|k| if ecke >> k & 1 == 0 { -0.5 } else { v.masse[k] as f64 - 0.5 });
-                let p = skalar(v.gitter.ort(i), a);
-                s = (s.0.min(p), s.1.max(p));
-            }
-            s
-        };
-        let (x, y) = (spanne(rechts), spanne(unten));
-        let zahl = |s: (f64, f64)| (((s.1 - s.0) / punkt - 1e-6).ceil() as usize).max(1);
-        let (a, b, c) = (x.0 + punkt / 2.0, y.0 + punkt / 2.0, skalar(durch, n));
+        let (x, y) = (spanne(v, rechts), spanne(v, unten));
+        let zahl = |s: (f64, f64), punkt: f64| (((s.1 - s.0) / punkt - 1e-6).ceil() as usize).max(1);
+        let (a, b, c) = (x.0 + punkt[0] / 2.0, y.0 + punkt[1] / 2.0, skalar(durch, n));
         Schnitt {
             ort: std::array::from_fn(|k| rechts[k] * a + unten[k] * b + n[k] * c),
             rechts,
             unten,
-            punkt: [punkt; 2],
-            masse: [zahl(x), zahl(y)],
+            punkt,
+            masse: [zahl(x, punkt[0]), zahl(y, punkt[1])],
             dicke: 0.0,
             art: Art::Mittel,
         }
@@ -136,6 +189,42 @@ pub fn wert(v: &Volumen, faktoren: Option<&[f64]>, ort: V3) -> Option<f64> {
     Some(probe(v, faktoren, v.gitter.index(ort))).filter(|w| w.is_finite())
 }
 
+/// Abstände von der Ebene in mm, an denen eine dicke Schicht abgetastet wird
+fn tiefen(v: &Volumen, s: &Schnitt) -> Vec<f64> {
+    let d = s.dicke.max(0.0);
+    // Halber kleinster Punktabstand: weiter ließe Punkte aus
+    let fein = v.gitter.schritt.iter().fold(f64::INFINITY, |a, b| a.min(*b)) / 2.0;
+    if d == 0.0 {
+        return vec![0.0];
+    }
+    if s.art == Art::Mittel {
+        let lagen = ((d / fein - 1e-6).ceil() as usize).max(1);
+        return (0..lagen).map(|k| ((k as f64 + 0.5) / lagen as f64 - 0.5) * d).collect();
+    }
+    // Größter und kleinster Wert: Eine dickere Schicht darf nie weniger finden als eine dünnere
+    let halb = d / 2.0 + 1e-6;
+    let n = s.normale();
+    match achse(v, n) {
+        // Zwischen zwei Schichten verläuft der Wert gerade, die Grenzwerte liegen also auf Schichten oder an den Enden
+        Some(a) => {
+            let (schritt, i) = (v.gitter.schritt[a], v.gitter.index(s.ort)[a]);
+            let r = skalar(v.gitter.achsen[a], n).signum();
+            let (von, bis) = ((i - halb / schritt).ceil() as i64, (i + halb / schritt).floor() as i64);
+            let mut t: Vec<f64> = (von..=bis).map(|k| (k as f64 - i) * schritt * r).collect();
+            // Auch die Ebene selbst, damit die dicke Schicht nie weniger zeigt als der dünne Schnitt
+            t.extend([-d / 2.0, 0.0, d / 2.0]);
+            t
+        }
+        // Festes Raster um die Mitte, damit dickere Schichten alle Stellen der dünneren enthalten
+        None => {
+            // Teiler von 0,5 mm: So reicht die Abtastung bei ganzen mm genau bis an beide Seiten
+            let fein = 0.5 / (0.5 / fein - 1e-6).ceil().max(1.0);
+            let m = (halb / fein) as i64;
+            (-m..=m).map(|k| k as f64 * fein).collect()
+        }
+    }
+}
+
 /// Rechnet den Schnitt; NaN, wo es keinen Wert gibt. None nach Abbruch.
 pub fn schneide(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt, abbruch: &AtomicBool) -> Option<Vec<f32>> {
     let [breite, hoehe] = s.masse;
@@ -150,10 +239,7 @@ pub fn schneide(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt, abbruch: &At
         std::array::from_fn::<f64, 3, _>(|k| i[k] - null[k])
     };
     let (dx, dy, dn) = (richtung(s.rechts.map(|x| x * s.punkt[0])), richtung(s.unten.map(|x| x * s.punkt[1])), richtung(s.normale()));
-    // Halber kleinster Punktabstand: dichter bringt nichts, weiter ließe Punkte aus
-    let fein = v.gitter.schritt.iter().fold(f64::INFINITY, |a, b| a.min(*b)) / 2.0;
-    let lagen = ((s.dicke / fein - 1e-6).ceil() as usize).max(1);
-    let tiefen: Vec<f64> = (0..lagen).map(|k| ((k as f64 + 0.5) / lagen as f64 - 0.5) * s.dicke.max(0.0)).collect();
+    let tiefen = tiefen(v, s);
     let punkt = |x: usize, y: usize| -> f32 {
         let i: V3 = std::array::from_fn(|k| null[k] + dx[k] * x as f64 + dy[k] * y as f64);
         let (mut summe, mut zahl, mut grenze) = (0.0, 0u32, f64::NAN);
@@ -206,7 +292,7 @@ mod tests {
                 }
             }
         }
-        Volumen { masse, werte, einheit: "HU".into(), gitter, bezug: "1".into(), bilder: (0..masse[2]).collect(), suv: None }
+        Volumen { masse, werte, einheit: "HU".into(), gitter, bezug: "1".into(), bilder: (0..masse[2]).collect(), suv: None, hinweise: Vec::new(), tier: false }
     }
     fn axial() -> Gitter {
         Gitter { ort: [-20.0, -30.0, 100.0], achsen: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], schritt: [1.0, 1.5, 4.0] }
@@ -235,7 +321,7 @@ mod tests {
             let schraeg = [[r, r, 0.0], [0.0, 0.0, -1.0]];
             for achsen in [Ebene::Axial.achsen(), Ebene::Koronar.achsen(), Ebene::Sagittal.achsen(), schraeg] {
                 for (dicke, art) in [(0.0, Art::Mittel), (6.0, Art::Mittel), (0.0, Art::Max)] {
-                    let s = Schnitt { dicke, art, ..Schnitt::durch(&v, achsen, mitte, 0.7) };
+                    let s = Schnitt { dicke, art, ..Schnitt::durch(&v, achsen, mitte, [0.7; 2]) };
                     let bild = schnitt(&v, None, &s);
                     let mut geprueft = 0;
                     for (n, w) in bild.iter().enumerate() {
@@ -268,7 +354,7 @@ mod tests {
             let mitte = v.gitter.ort([19.0, 19.0, 9.0]);
             // Erwartet: axial rechts oben, koronar rechts oben, sagittal links oben
             for (e, rechts, oben) in [(Ebene::Axial, true, true), (Ebene::Koronar, true, true), (Ebene::Sagittal, false, true)] {
-                let s = Schnitt::durch(&v, e.achsen(), ziel, 0.5);
+                let s = Schnitt::durch(&v, e.achsen(), ziel, [0.5; 2]);
                 let bild = schnitt(&v, None, &s);
                 let (n, w) = bild.iter().enumerate().filter(|(_, w)| w.is_finite()).max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
                 let (x, y) = ((n % s.masse[0]) as f64, (n / s.masse[0]) as f64);
@@ -282,16 +368,117 @@ mod tests {
 
     #[test]
     fn dicke_schicht() {
-        // Rampe quer zur Schicht: über 8 mm in 16 Lagen von je 0,5 mm
+        // Rampe quer zur Schicht: ±4 mm
         let v = volumen([40, 40, 20], axial(), |p| p[1]);
         let mitte = v.gitter.ort([20.0, 20.0, 10.0]);
         let wert = |dicke, art| {
-            let s = Schnitt { dicke, art, ..Schnitt::durch(&v, Ebene::Koronar.achsen(), mitte, 1.0) };
+            let s = Schnitt { dicke, art, ..Schnitt::durch(&v, Ebene::Koronar.achsen(), mitte, [1.0; 2]) };
             schnitt(&v, None, &s)[s.masse[0] * (s.masse[1] / 2) + 20] as f64
         };
         assert!((wert(8.0, Art::Mittel) - mitte[1]).abs() < 1e-4);
-        assert!((wert(8.0, Art::Max) - (mitte[1] + 3.75)).abs() < 1e-4);
-        assert!((wert(8.0, Art::Min) - (mitte[1] - 3.75)).abs() < 1e-4);
+        assert!((wert(8.0, Art::Max) - (mitte[1] + 4.0)).abs() < 1e-4);
+        assert!((wert(8.0, Art::Min) - (mitte[1] - 4.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn einzelner_heisser_punkt_bleibt_voll() {
+        // PET-Raster, das nicht aufgeht; ein Bildpunkt mit 10 in Umgebung 1
+        for schritt in [[4.0, 4.0, 3.0], [4.07, 4.07, 3.0], [2.0, 2.0, 5.0], [4.0, 4.0, 4.0]] {
+            let g = Gitter { schritt, ..axial() };
+            let ziel = g.ort([20.0, 18.0, 9.0]);
+            let v = volumen([40, 40, 20], g, |p| if (0..3).all(|k| (p[k] - ziel[k]).abs() < 0.01) { 10.0 } else { 1.0 });
+            for e in [Ebene::Axial, Ebene::Koronar, Ebene::Sagittal] {
+                for (dicke, art) in [(0.0, Art::Mittel), (3.0, Art::Max), (10.0, Art::Max), (20.0, Art::Max), (41.0, Art::Max), (80.0, Art::Max)] {
+                    let s = Schnitt { dicke, art, ..Schnitt::durch(&v, e.achsen(), ziel, raster(&v, e.achsen())) };
+                    let bild = schnitt(&v, None, &s);
+                    let ([x, y], _) = s.punkt_von(ziel);
+                    assert!((x - x.round()).abs() < 1e-6 && (y - y.round()).abs() < 1e-6, "{schritt:?} {e:?} {x} {y}");
+                    let w = bild[y.round() as usize * s.masse[0] + x.round() as usize];
+                    assert!((w - 10.0).abs() < 1e-4, "{schritt:?} {e:?} {dicke}: {w}");
+                }
+            }
+        }
+    }
+
+    /// Um x gekippt
+    fn gekippt(grad: f64, schritt: V3) -> Gitter {
+        let (s, c) = grad.to_radians().sin_cos();
+        Gitter { schritt, achsen: [[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]], ..axial() }
+    }
+
+    #[test]
+    fn fast_gerade_gilt_nur_ohne_merklichen_verlust() {
+        for grad in [0.0, 0.0001, 0.001, 0.005, 0.0255] {
+            let g = gekippt(grad, [1.0; 3]);
+            let ziel = g.ort([100.0, 190.0, 20.0]);
+            let v = volumen([200, 200, 40], g, |p| if (0..3).all(|k| (p[k] - ziel[k]).abs() < 0.01) { 10.0 } else { 0.0 });
+            let e = Ebene::Axial.achsen();
+            let hoch = |dicke| {
+                let s = Schnitt { dicke, art: Art::Max, ..Schnitt::durch(&v, e, ziel, raster(&v, e)) };
+                schnitt(&v, None, &s).into_iter().filter(|w| w.is_finite()).fold(0.0, f32::max)
+            };
+            let (duenn, dick) = (hoch(0.0), hoch(20.0));
+            assert!(dick >= duenn - 1e-5, "{grad}: {duenn} {dick}");
+            assert_eq!(gerade(&v, e), grad < 0.002, "{grad}");
+            if gerade(&v, e) {
+                assert!(duenn > 9.7, "{grad}: {duenn}");
+            }
+        }
+    }
+
+    #[test]
+    fn schraege_mip_reicht_bis_an_beide_seiten() {
+        let v = volumen([40, 40, 20], gekippt(30.0, [4.0; 3]), |_| 1.0);
+        let mitte = v.gitter.ort([20.0, 20.0, 10.0]);
+        for dicke in [3.0, 5.0, 10.0, 20.0, 80.0] {
+            let s = Schnitt { dicke, art: Art::Max, ..Schnitt::durch(&v, Ebene::Axial.achsen(), mitte, [4.0; 2]) };
+            let t = tiefen(&v, &s);
+            assert!((t[0] + dicke / 2.0).abs() < 1e-9 && (t[t.len() - 1] - dicke / 2.0).abs() < 1e-9, "{dicke}: {t:?}");
+        }
+    }
+
+    #[test]
+    fn feine_schichten_verfeinern_das_axiale_bild_nicht() {
+        let v = volumen([64, 64, 30], Gitter { schritt: [0.7, 0.7, 0.5], ..axial() }, |_| 1.0);
+        let e = Ebene::Axial.achsen();
+        assert_eq!(Schnitt::durch(&v, e, [0.0; 3], raster(&v, e)).masse, [64, 64]);
+    }
+
+    #[test]
+    fn kreuz_erreicht_den_rand_der_gedrehten_aufnahme() {
+        let v = volumen([40, 40, 20], gedreht(), |_| 1.0);
+        for k in 0..3 {
+            let achse = std::array::from_fn(|j| if j == k { 1.0 } else { 0.0 });
+            let (a, b) = spanne(&v, achse);
+            let start = kreuzpunkt(&v, v.gitter.ort([20.0, 20.0, 10.0]));
+            for (weit, ziel) in [(-1e4, a), (1e4, b)] {
+                let mut p = start;
+                p[k] += weit;
+                let q = kreuzpunkt(&v, p);
+                assert!((0..3).all(|j| (q[j] - if j == k { ziel } else { start[j] }).abs() < 1e-9), "{k} {q:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn dickere_mip_findet_nie_weniger() {
+        // Schmaler Herd neben der Ebene, auch in einem gedrehten Volumen
+        for g in [axial(), gedreht()] {
+            let m = g.ort([20.3, 19.6, 9.4]);
+            let v = volumen([40, 40, 20], g, |p| (-(0..3).map(|k| (p[k] - m[k]).powi(2)).sum::<f64>() / 18.0).exp());
+            for e in [Ebene::Axial, Ebene::Koronar, Ebene::Sagittal] {
+                let mitte = v.gitter.ort([17.0, 16.0, 8.0]);
+                let mut vor: Option<Vec<f32>> = None;
+                for d in 1..30 {
+                    let s = Schnitt { dicke: d as f64, art: Art::Max, ..Schnitt::durch(&v, e.achsen(), mitte, raster(&v, e.achsen())) };
+                    let b = schnitt(&v, None, &s);
+                    if let Some(a) = &vor {
+                        assert!(a.iter().zip(&b).all(|(a, b)| a.is_nan() || *b >= a - 1e-6), "{e:?} {d}");
+                    }
+                    vor = Some(b);
+                }
+            }
+        }
     }
 
     #[test]
@@ -307,7 +494,7 @@ mod tests {
         let suv = |z| wert(&v, Some(&f), v.gitter.ort([2.0, 2.0, z])).unwrap();
         assert!((suv(1.0) - 10.0).abs() < 1e-9 && (suv(1.25) - 15.0).abs() < 1e-9 && (suv(2.0) - 30.0).abs() < 1e-9);
         // Der Schnitt umfasst das Volumen genau
-        let s = Schnitt::durch(&v, Ebene::Koronar.achsen(), v.gitter.ort([0.0, 1.0, 0.0]), 1.0);
+        let s = Schnitt::durch(&v, Ebene::Koronar.achsen(), v.gitter.ort([0.0, 1.0, 0.0]), [1.0; 2]);
         assert_eq!(s.masse, [4, 16]);
         assert!(schneide(&v, None, &s, &AtomicBool::new(true)).is_none());
     }

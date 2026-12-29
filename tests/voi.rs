@@ -32,6 +32,8 @@ fn volumen(schritt: V3, halb: f64, suv: bool, f: impl Fn(V3) -> f64) -> Volumen 
         bezug: String::new(),
         bilder: (0..masse[2]).collect(),
         suv: suv.then(|| Ok((0..masse[2]).map(faktor).collect())),
+        hinweise: Vec::new(),
+        tier: false,
     }
 }
 

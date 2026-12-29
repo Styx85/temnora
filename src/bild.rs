@@ -66,7 +66,7 @@ pub struct Bild {
     /// Patientenrichtung an den Bildrändern ohne räumliche Lage (Röntgen): links, rechts, oben, unten
     pub randangabe: Option<[String; 4]>,
     /// Bei vierbeinigen Tieren bedeuten die Richtungsbuchstaben etwas anderes
-    tier: bool,
+    pub tier: bool,
     /// Punkthöhe zu Punktbreite, wenn die Datei nur dieses Verhältnis nennt
     verhaeltnis: Option<f64>,
     /// Fenster aus der Datei, falls vorhanden
