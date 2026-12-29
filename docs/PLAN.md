@@ -10,6 +10,7 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 |---|---|---|
 | 1 Ansehen | Ordner öffnen, Serienliste, Blättern, Fenster, Zoom, Strecken | fertig |
 | 2 PACS | Studien suchen und laden: zuerst DICOMweb, dann klassisches DICOM; Zwischenspeicher | offen |
+| 2b Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
 | 3 Vergleichen | mehrere Serien nebeneinander, nach Lage gekoppelt blättern, Referenzlinien | offen |
 | 4 MPR | axial, koronar, sagittal, schräg | offen |
 | 5 PET/CT | Überlagerung, SUV, MIP | offen |
@@ -23,10 +24,28 @@ Wer lokal ein Archiv will, nimmt Orthanc; das kann selbst PostgreSQL nutzen.
   Empfänger, und das PACS muss Tomela kennen (AE-Titel, Port)
 - **Ordner und Dateien**: bleiben, etwa für CDs und Exporte
 - **Zwischenspeicher auf der Platte**: begrenzt, löschbar, abschaltbar, denn dort liegen Patientendaten
-- Nur lesen: Tomela ändert und löscht nichts im PACS
+- Ins PACS kommt nur etwas durch ausdrückliches Senden (siehe unten); Tomela ändert und löscht dort nichts Vorhandenes
 - Zugangsdaten gehören in den Schlüsselbund des Betriebssystems, nie in Klartextdateien; TLS-Zertifikate werden geprüft
 - Getestet wird nur mit künstlichen oder öffentlichen, anonymisierten Bildern, nie gegen ein Klinik-PACS
 - Eine Liste „zuletzt geöffnet“ käme später höchstens als kleine SQLite-Datei
+
+## Import und Senden (Schritt 2b)
+Fremde Aufnahmen übernehmen und unter dem richtigen Patienten ins eigene PACS geben.
+
+- **Quellen:** CD/DVD und USB (mit `DICOMDIR`, sonst Ordner durchsuchen), Ordner, ZIP, QR-Code oder Link.
+  Bei QR-Codes unterscheiden sich die Anbieter (Portal, Kennwort, Ablaufzeit): erst klären, welche gebraucht werden.
+  Adresse vor dem Öffnen anzeigen, nichts ungefragt laden, keine Programme vom Datenträger starten.
+- **Zuordnen:** Patient oder Auftrag im PACS bzw. in der Arbeitsliste (C-FIND, MWL, QIDO-RS) suchen und die Kopfdaten
+  daran anpassen (Name, Patienten-ID, Geburtsdatum, Geschlecht, Auftragsnummer). Vorbild: IHE-Profil
+  „Import Reconciliation Workflow“; vor dem Bauen nachlesen.
+- **Sicher gegen Verwechslung:** alt und neu nebeneinander zeigen, bei abweichendem Geburtsdatum oder Geschlecht warnen,
+  ausdrücklich bestätigen lassen. Nie automatisch zuordnen.
+- **Original bleibt unverändert:** geändert wird nur eine Kopie; die alten Werte stehen in der
+  Original Attributes Sequence (0400,0561). Bildpunkte, Lage und Umrechnung bleiben immer unangetastet.
+- **Senden:** C-STORE (klassisch) und STOW-RS (DICOMweb), je Bild mit Ergebnis; ein Fehlschlag wird deutlich gemeldet
+  und lässt sich wiederholen. Wenn das PACS es kann, Eingang bestätigen lassen (Storage Commitment).
+- **Empfangen:** C-STORE-Empfänger wird für C-MOVE ohnehin gebraucht; nur eingeschaltet, wenn nötig.
+- Protokoll, was wann wohin gesendet und geändert wurde. Es enthält Patientendaten und bleibt lokal.
 
 ## DICOM-Standard
 Maßgeblich ist die aktuelle Fassung: <https://www.dicomstandard.org/current>. Im Zweifel dort nachlesen, nicht raten,
@@ -52,7 +71,7 @@ Bis dahin gilt: Nicht Unterstütztes wird mit Meldung abgelehnt, nie falsch oder
    strukturierte Berichte, eingebettete PDFs, Registrierungen
 4. **Später zu entscheiden:** EKG und andere Kurven, digitale Pathologie
 
-Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Archivbetrieb, Arbeitslisten, Drucken über DICOM.
+Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Archivbetrieb, Arbeitslisten bereitstellen, Drucken über DICOM.
 
 ## Regeln
 - Testbilder sind künstlich (`src/testdaten.rs`) oder öffentlich und anonymisiert. Nie echte Patientendaten ins Repo.
@@ -67,6 +86,7 @@ Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Archivbetrieb, Arbeitsliste
 - `modell.rs` Dateien lesen, Serien bilden, sortieren (nur Kopfdaten)
 - `geometrie.rs` Lage im Patienten, Seitenangaben
 - `bild.rs` Bildpunkte, Messwerte, Fensterung, Strecken
+- `tabelle.rs` Umrechnungs- und Kontrasttabellen, Farbpaletten
 - `lader.rs` Vorausladen in Arbeitsfäden, Speicher begrenzt auf 1,5 GB
 - `ansicht.rs` Bildfläche, `hauptfenster.rs` Fenster, Liste, Aktionen
 
@@ -81,7 +101,11 @@ Noch nie unter Windows gebaut oder gestartet. GTK4 und libadwaita gibt es dort �
 - Name „Tomela“ bei DPMA und EUIPO direkt prüfen, auch ähnlich klingende Marken
 
 ## Bekannte Lücken
-- Abgelehnt mit Meldung: Palettenfarben, 16-Bit-Farben, farbiges JPEG-LS, unkomprimiertes YBR 4:2:2
-- Modality-/VOI-Tabellen werden nicht angewandt (CT dann ohne HU, Kontrast kann abweichen)
+- Abgelehnt mit Meldung: segmentierte Farbpaletten, YBR mit mehr als 8 Bit, YBR 4:2:0, Graustufenbilder mit Farbüberlagerung,
+  JPEG mit 12 Bit, Röntgen/Angiographie mit Tabelle zur Strahlintensität (LOG, DISP), 32 Bit in Big Endian
+- Unbrauchbare Kontrasttabelle: Fenster aus dem Bildinhalt, mit Hinweis im Bild
+- Overlays (Gruppe 60xx) und Bildschirmmasken (Shutter) werden nicht angezeigt
+- Gibt eine Datei mehrere Fenster oder Kontrasttabellen vor, gilt die erste; Fenster geht vor Tabelle
+- JPEG-Farbbilder: Ob RGB oder YBR vorliegt, entscheidet der Dekoder anhand des Datenstroms, nicht die Angabe der Datei
 - Komprimierte Formate noch nicht mit echten Dateien geprüft
 - Nur deutsch

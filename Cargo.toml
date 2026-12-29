@@ -25,6 +25,9 @@ dicom-pixeldata = { version = "0.10", features = ["openjp2", "charls"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 walkdir = "3"
 
+[dev-dependencies]
+charls = "0.4"
+
 [build-dependencies]
 glib-build-tools = "0.22"
 

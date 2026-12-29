@@ -102,3 +102,75 @@ pub fn rumpf(x: f64, y: f64, z: f64) -> i16 {
     };
     hu + 1024
 }
+
+/// Künstliche Thoraxaufnahme (p.a.) als 12-Bit-Röntgenbild. Links im Patienten ist rechts im Bild.
+/// Mit `tabelle` bringt die Datei eine Kontrasttabelle (VOI-LUT) mit, sonst ein Fenster und MONOCHROME1.
+pub fn roentgen(ordner: &Path, serie: u32, name: &str, groesse: u16, tabelle: bool) -> Result<PathBuf> {
+    let v = Vorlage { serie, modalitaet: "DX", name, fenster: None, achse: "0" };
+    let p = schreibe(ordner, &v, groesse, 1, |x, y, _| {
+        let w = thorax(x, y);
+        if tabelle { w } else { 4095 - w }
+    })?
+    .remove(0);
+    let mut o = dicom_object::open_file(&p)?;
+    for x in [t::IMAGE_POSITION_PATIENT, t::IMAGE_ORIENTATION_PATIENT, t::PIXEL_SPACING] {
+        o.remove_element(x);
+    }
+    let klasse = uids::DIGITAL_X_RAY_IMAGE_STORAGE_FOR_PRESENTATION;
+    s(&mut o, t::SOP_CLASS_UID, VR::UI, klasse);
+    o.meta_mut().media_storage_sop_class_uid = klasse.into();
+    s(&mut o, t::VIEW_POSITION, VR::CS, "PA");
+    s(&mut o, t::PATIENT_ORIENTATION, VR::CS, "L\\F");
+    s(&mut o, t::IMAGER_PIXEL_SPACING, VR::DS, &format!("{0:.5}\\{0:.5}", 430.0 / groesse as f64));
+    us(&mut o, t::BITS_STORED, 12);
+    us(&mut o, t::HIGH_BIT, 11);
+    us(&mut o, t::PIXEL_REPRESENTATION, 0);
+    if tabelle {
+        // S-förmig wie eine Filmkennlinie
+        let l: Vec<u16> = (0..4096).map(|i| (4095.0 / (1.0 + (-(i as f64 - 2048.0) / 480.0).exp())).round() as u16).collect();
+        let mut r = InMemDicomObject::new_empty();
+        r.put(DataElement::new(t::LUT_DESCRIPTOR, VR::US, PrimitiveValue::U16(vec![4096, 0, 12].into())));
+        r.put(DataElement::new(t::LUT_DATA, VR::OW, PrimitiveValue::U16(l.into())));
+        o.put(DataElement::new(t::VOILUT_SEQUENCE, VR::SQ, dicom_core::value::DataSetSequence::from(vec![r])));
+    } else {
+        s(&mut o, t::PHOTOMETRIC_INTERPRETATION, VR::CS, "MONOCHROME1");
+        s(&mut o, t::WINDOW_CENTER, VR::DS, "2048");
+        s(&mut o, t::WINDOW_WIDTH, VR::DS, "3200");
+    }
+    o.write_to_file(&p)?;
+    Ok(p)
+}
+
+/// Helligkeit 0…4095 (Knochen hell), x und y von -1 bis 1
+pub fn thorax(x: f64, y: f64) -> i16 {
+    // 1 innerhalb der Ellipse, am Rand weich auslaufend
+    let e = |cx: f64, cy: f64, rx: f64, ry: f64, weich: f64| {
+        let r = (((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2)).sqrt();
+        ((1.0 - r) / weich + 0.5).clamp(0.0, 1.0)
+    };
+    // Seitenmarke „L“ neben der linken Schulter
+    if (0.86..0.88).contains(&x) && (-0.9..-0.8).contains(&y) || (0.86..0.92).contains(&x) && (-0.82..-0.8).contains(&y) {
+        return 4095;
+    }
+    let koerper = e(0.0, 0.35, 0.86, 1.15, 0.08).max(e(0.0, -0.9, 0.2, 0.5, 0.1));
+    // Lungen, unten von den Zwerchfellkuppeln begrenzt; rechts steht das Zwerchfell höher
+    let rechts = e(-0.38, -0.08, 0.31, 0.68, 0.1) * (1.0 - e(-0.4, 0.85, 0.42, 0.5, 0.04));
+    let links = e(0.38, -0.08, 0.31, 0.68, 0.1) * (1.0 - e(0.4, 0.92, 0.42, 0.5, 0.04));
+    let herz = e(0.13, 0.24, 0.27, 0.25, 0.08).max(e(0.0, -0.1, 0.12, 0.75, 0.2));
+    let lunge = (rechts + links) * (1.0 - herz);
+    let mut d = 2350.0 * koerper - 1500.0 * lunge + 350.0 * herz;
+    // Rippen
+    for i in 0..9 {
+        let mitte = -0.68 + i as f64 * 0.135 + 0.35 * (x.abs() - 0.35).powi(2) + 0.12 * x.abs();
+        let nah = (1.0 - ((y - mitte) / 0.022).powi(2)).max(0.0);
+        d += 330.0 * nah * koerper * ((x.abs() - 0.08) / 0.05).clamp(0.0, 1.0) * ((0.74 - x.abs()) / 0.05).clamp(0.0, 1.0);
+    }
+    // Schlüsselbeine, Wirbelsäule, Rundherd rechts oben im Patienten
+    let bein = -0.66 - 0.18 * (x.abs() - 0.1);
+    if (0.08..0.62).contains(&x.abs()) {
+        d += 480.0 * (1.0 - ((y - bein) / 0.03).powi(2)).max(0.0);
+    }
+    d += 420.0 * e(0.0, 0.1, 0.075, 1.5, 0.2);
+    d += 420.0 * e(-0.42, -0.32, 0.045, 0.045, 0.3);
+    (d + 90.0).clamp(0.0, 4095.0) as i16
+}

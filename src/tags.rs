@@ -23,7 +23,7 @@ pub fn ganz(o: &InMemDicomObject, t: Tag) -> Option<i64> {
     o.get(t)?.to_int::<i64>().ok()
 }
 
-fn erstes(o: &InMemDicomObject, sequenz: Tag, nr: usize) -> Option<&InMemDicomObject> {
+pub fn erstes(o: &InMemDicomObject, sequenz: Tag, nr: usize) -> Option<&InMemDicomObject> {
     o.get(sequenz)?.items()?.get(nr)
 }
 

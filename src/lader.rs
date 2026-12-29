@@ -3,7 +3,6 @@ use crate::bild::Bild;
 use crate::modell::Serie;
 use anyhow::{Context, Result, anyhow};
 use dicom_object::DefaultDicomObject;
-use dicom_pixeldata::PixelDecoder;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -159,8 +158,7 @@ fn arbeite(g: &Gemeinsam, fertig: &(dyn Fn(Schluessel) + Send + Sync)) {
         };
         let ergebnis = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let o = if mehrfach { g.teile_datei(&r.pfad)? } else { Arc::new(oeffne(&r.pfad)?) };
-            let d = o.decode_pixel_data_frame(r.rahmen).context("Bild lässt sich nicht entpacken")?;
-            Bild::neu(&o, r.rahmen, &d)
+            Bild::lade(&o, r.rahmen)
         }))
         .unwrap_or_else(|_| {
             Err(anyhow!("Bilddaten beschädigt"))

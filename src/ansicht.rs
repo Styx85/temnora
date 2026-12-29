@@ -128,7 +128,8 @@ impl Default for Ansicht {
     }
 }
 
-pub fn textur(b: &Bild, f: Fenster, umkehren: bool) -> gdk::Texture {
+/// Ohne Fenster gilt die Vorgabe der Datei
+pub fn textur(b: &Bild, f: Option<Fenster>, umkehren: bool) -> gdk::Texture {
     let (daten, format, je) = match (b.grau(f, umkehren), &b.pixel) {
         (Some(g), _) => (g, gdk::MemoryFormat::G8, 1),
         (None, crate::bild::Pixel::Rgb(v)) => (v.clone(), gdk::MemoryFormat::R8g8b8, 3),
@@ -188,7 +189,7 @@ impl Innen {
             let Some(r) = self.lader().hole(k) else { return };
             self.vorschau_offen.borrow_mut().remove(&k.0);
             if let (Ok(b), Some(f)) = (r, &*self.bei_vorschau.borrow()) {
-                f(k.0, textur(&b, b.fenster.unwrap_or_else(|| b.fenster_aus_inhalt()), false));
+                f(k.0, textur(&b, None, false));
             }
         }
     }
@@ -198,7 +199,8 @@ impl Innen {
         let Some(k) = self.schluessel() else { return };
         match self.lader().hole(k) {
             Some(Ok(b)) => {
-                if b.fenster.is_none() && self.berechnet.get().is_none() {
+                let grau = !matches!(b.pixel, crate::bild::Pixel::Rgb(_));
+                if grau && b.fenster.is_none() && b.voi.is_none() && self.berechnet.get().is_none() {
                     self.berechnet.set(Some(b.fenster_aus_inhalt()));
                 }
                 self.bild.replace(Some(b));
@@ -218,10 +220,15 @@ impl Innen {
         self.obj().queue_draw();
     }
 
+    /// None: Farbbild, oder es gilt die Kontrasttabelle der Datei
     fn fenster(&self) -> Option<Fenster> {
         let b = self.bild.borrow();
         let b = b.as_ref()?;
-        self.eigenes.get().or(b.fenster).or(self.berechnet.get())
+        if matches!(b.pixel, crate::bild::Pixel::Rgb(_)) {
+            return None;
+        }
+        let berechnet = if b.voi.is_some() { None } else { self.berechnet.get() };
+        self.eigenes.get().or(b.fenster).or(berechnet)
     }
 
     /// Umrechnung Bild → Fläche: (links, oben, Skala x, Skala y)
@@ -246,7 +253,7 @@ impl Innen {
         let (w, h) = (o.width() as f32, o.height() as f32);
         s.append_color(&gdk::RGBA::BLACK, &graphene::Rect::new(0.0, 0.0, w, h));
         if let (Some(b), Some((l, ob, sx, sy))) = (self.bild.borrow().as_ref(), self.abbildung()) {
-            let f = self.fenster().unwrap_or(Fenster { mitte: 127.5, breite: 256.0 });
+            let f = self.fenster();
             let t = self.textur.borrow_mut().get_or_insert_with(|| textur(b, f, self.umkehren.get())).clone();
             let r = graphene::Rect::new(
                 l as f32,
@@ -317,12 +324,14 @@ impl Innen {
         {
             links.push(format!("x {} · y {} · {} {}", x as i64, y as i64, zahl(v), b.einheit));
         }
-        if let (Some(f), false) = (self.fenster(), matches!(b.pixel, crate::bild::Pixel::Rgb(_))) {
-            links.push(format!("Fenster {} / {}", zahl(f.mitte), zahl(f.breite)));
+        match self.fenster() {
+            _ if matches!(b.pixel, crate::bild::Pixel::Rgb(_)) => {}
+            Some(f) => links.push(format!("Fenster {} / {}", zahl(f.mitte), zahl(f.breite))),
+            None => links.push("Kontrast nach Datei".into()),
         }
+        links.extend(b.hinweis.map(String::from));
         self.text(s, &links.join("\n"), 0.0, 1.0, &weiss);
-        if let Some(l) = b.lage {
-            let [li, re, ob, un] = l.raender();
+        if let Some([li, re, ob, un]) = b.raender() {
             self.text(s, &li, 0.0, 0.5, &gelb);
             self.text(s, &re, 1.0, 0.5, &gelb);
             self.text(s, &ob, 0.5, 0.0, &gelb);
@@ -596,7 +605,8 @@ impl Ansicht {
                     }
                     (_, Werkzeug::Fenstern) => {
                         // Waagerecht Breite (Kontrast), senkrecht Mitte (Helligkeit: nach oben heller)
-                        if let Some(f) = i.fenster() {
+                        let f = i.fenster().or_else(|| i.bild.borrow().as_ref()?.fenster_aus_tabelle());
+                        if let Some(f) = f {
                             let breite = (f.breite * (dx / 250.0).exp()).clamp(1e-6, 1e9);
                             a.setze_fenster(Some(Fenster { breite, mitte: f.mitte + dy * f.breite / 400.0 }));
                         }

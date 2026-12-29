@@ -70,9 +70,9 @@ fn ct_von_datei_bis_messwert() {
     // 128 Punkte auf 400 mm: 3,125 mm je Punkt
     let (mm, einheit) = b.strecke((0.0, 0.0), (3.0, 4.0));
     assert!((mm - 15.625).abs() < 1e-9 && einheit == "mm");
-    let g = b.grau(b.fenster.unwrap(), false).unwrap();
+    let g = b.grau(b.fenster, false).unwrap();
     assert_eq!((g[0], g[88 * 128 + 64]), (0, 255));
-    assert_eq!(b.grau(b.fenster.unwrap(), true).unwrap()[0], 255);
+    assert_eq!(b.grau(b.fenster, true).unwrap()[0], 255);
 
     let mr = l.hole((1, 1)).unwrap().unwrap();
     assert_eq!(mr.messwert(0.0, 0.0), Some(-98.0));
@@ -152,5 +152,201 @@ fn mehrbilddatei_liefert_jedes_einzelbild() {
     let (l, _) = lade(Arc::new(serien), (0..6).map(|i| (0, i)).collect(), usize::MAX);
     for i in 0..6 {
         assert_eq!(l.hole((0, i)).unwrap().unwrap().messwert(5.0, 5.0), Some(i as f64));
+    }
+}
+
+fn us(o: &mut dicom_object::DefaultDicomObject, tag: dicom_core::Tag, v: Vec<u16>) {
+    o.put(dicom_core::DataElement::new(tag, dicom_core::VR::US, dicom_core::PrimitiveValue::U16(v.into())));
+}
+fn cs(o: &mut dicom_object::DefaultDicomObject, tag: dicom_core::Tag, v: &str) {
+    o.put(dicom_core::DataElement::new(tag, dicom_core::VR::CS, v));
+}
+fn reihe(start: u16, bits: u16, werte: Vec<u16>, art: Option<&str>) -> dicom_core::value::DataSetSequence<dicom_object::InMemDicomObject> {
+    use dicom_core::{DataElement, PrimitiveValue, VR};
+    use dicom_dictionary_std::tags as t;
+    let mut r = dicom_object::InMemDicomObject::new_empty();
+    r.put(DataElement::new(t::LUT_DESCRIPTOR, VR::US, PrimitiveValue::U16(vec![werte.len() as u16, start, bits].into())));
+    r.put(DataElement::new(t::LUT_DATA, VR::OW, PrimitiveValue::U16(werte.into())));
+    if let Some(a) = art {
+        r.put(DataElement::new(t::MODALITY_LUT_TYPE, VR::LO, a));
+    }
+    vec![r].into()
+}
+
+/// 32 × 32 Punkte: Punkt i hat den Wert i
+fn rampe(o: &mut dicom_object::DefaultDicomObject) {
+    use dicom_core::{DataElement, PrimitiveValue, VR};
+    use dicom_dictionary_std::tags as t;
+    us(o, t::PIXEL_REPRESENTATION, vec![0]);
+    o.put(DataElement::new(t::PIXEL_DATA, VR::OW, PrimitiveValue::U16((0..1024).collect::<Vec<u16>>().into())));
+    o.remove_element(t::WINDOW_CENTER);
+    o.remove_element(t::WINDOW_WIDTH);
+    o.remove_element(t::RESCALE_SLOPE);
+    o.remove_element(t::RESCALE_INTERCEPT);
+}
+
+#[test]
+fn umrechnungstabelle_liefert_messwerte() {
+    use dicom_core::{DataElement, VR};
+    use dicom_dictionary_std::tags as t;
+    let b = veraendert("modlut", |o| {
+        rampe(o);
+        o.put(DataElement::new(t::MODALITY_LUT_SEQUENCE, VR::SQ, reihe(1, 16, vec![500, 700, 60000], Some("OD"))));
+    });
+    // Unter dem Anfang gilt der erste, über dem Ende der letzte Eintrag
+    let w: Vec<_> = (0..5).map(|x| b.messwert(x as f64, 0.0).unwrap()).collect();
+    assert_eq!(w, [500.0, 500.0, 700.0, 60000.0, 60000.0]);
+    assert_eq!(b.einheit, "OD × 1000");
+}
+
+#[test]
+fn kontrasttabelle_gilt_bis_zum_eigenen_fenster() {
+    use dicom_core::{DataElement, VR};
+    use dicom_dictionary_std::tags as t;
+    let voi = |o: &mut dicom_object::DefaultDicomObject| {
+        rampe(o);
+        o.put(DataElement::new(t::VOILUT_SEQUENCE, VR::SQ, reihe(2, 12, vec![0, 819, 4095], None)));
+    };
+    let b = veraendert("voilut", voi);
+    assert_eq!(b.grau(None, false).unwrap()[..6], [0, 0, 0, 51, 255, 255]);
+    assert_eq!(b.grau(None, true).unwrap()[..6], [255, 255, 255, 204, 0, 0]);
+    let f = Fenster { mitte: 512.0, breite: 1024.0 };
+    assert_eq!(b.grau(Some(f), false).unwrap()[1023], 255);
+    // MONOCHROME1 kehrt nach der Tabelle um
+    let m1 = veraendert("voilut1", |o| {
+        voi(o);
+        cs(o, t::PHOTOMETRIC_INTERPRETATION, "MONOCHROME1");
+    });
+    assert_eq!(m1.grau(None, false).unwrap()[..6], [255, 255, 255, 204, 0, 0]);
+    // Bei CT beginnt die Tabelle mit Vorzeichen: 0xFC18 = -1000 HU
+    let ct = veraendert("voilut2", |o| {
+        o.remove_element(t::WINDOW_CENTER);
+        o.put(DataElement::new(t::VOILUT_SEQUENCE, VR::SQ, reihe(0xFC18, 8, vec![100, 200], None)));
+    });
+    assert_eq!(ct.messwert(0.0, 0.0), Some(-1000.0));
+    let g = ct.grau(None, false).unwrap();
+    // Luft (-1000) trifft den ersten Eintrag, Weichteil (45) den letzten
+    assert_eq!((g[0], g[16 * 32 + 16]), (100, 200));
+}
+
+#[test]
+fn farbpalette() {
+    use dicom_core::{DataElement, PrimitiveValue, VR};
+    use dicom_dictionary_std::tags as t;
+    let b = veraendert("palette", |o| {
+        rampe(o);
+        cs(o, t::PHOTOMETRIC_INTERPRETATION, "PALETTE COLOR");
+        for (b, d, w) in [
+            (t::RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR, t::RED_PALETTE_COLOR_LOOKUP_TABLE_DATA, [0, 65535, 0]),
+            (t::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR, t::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA, [0, 0, 32896]),
+            (t::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR, t::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA, [257, 0, 0]),
+        ] {
+            us(o, b, vec![3, 0, 16]);
+            o.put(DataElement::new(d, VR::OW, PrimitiveValue::U16(w.to_vec().into())));
+        }
+    });
+    let tomela::bild::Pixel::Rgb(v) = &b.pixel else { panic!("kein Farbbild") };
+    assert_eq!(v[..12], [0, 0, 1, 255, 0, 0, 0, 128, 0, 0, 128, 0]);
+    assert_eq!(b.messwert(0.0, 0.0), None);
+}
+
+#[test]
+fn unkomprimiertes_ybr422() {
+    use dicom_core::{DataElement, PrimitiveValue, VR};
+    use dicom_dictionary_std::tags as t;
+    let b = veraendert("ybr422", |o| {
+        cs(o, t::PHOTOMETRIC_INTERPRETATION, "YBR_FULL_422");
+        us(o, t::SAMPLES_PER_PIXEL, vec![3]);
+        us(o, t::PLANAR_CONFIGURATION, vec![0]);
+        us(o, t::BITS_ALLOCATED, vec![8]);
+        us(o, t::BITS_STORED, vec![8]);
+        us(o, t::HIGH_BIT, vec![7]);
+        us(o, t::PIXEL_REPRESENTATION, vec![0]);
+        // Reines Rot und, mit denselben Farbanteilen, ein dunklerer Punkt
+        let d: Vec<u8> = [76u8, 40, 85, 255].repeat(512);
+        o.put(DataElement::new(t::PIXEL_DATA, VR::OB, PrimitiveValue::U8(d.into())));
+    });
+    let tomela::bild::Pixel::Rgb(v) = &b.pixel else { panic!("kein Farbbild") };
+    assert_eq!(v[..6], [254, 0, 0, 218, 0, 0]);
+    assert_eq!(v.len(), 32 * 32 * 3);
+}
+
+#[test]
+fn roentgen_thorax() {
+    let p = ordner("roentgen");
+    for (s, tabelle) in [(1, true), (2, false)] {
+        tomela::testdaten::roentgen(&p, s, "Thorax", 256, tabelle).unwrap();
+    }
+    let (serien, kaputt) = lies_pfade(&[p], &AtomicBool::new(false), |_, _| {});
+    assert_eq!((serien.len(), kaputt), (2, 0));
+    let (l, _) = lade(Arc::new(serien), vec![(0, 0), (1, 0)], usize::MAX);
+    for s in 0..2 {
+        let b = l.hole((s, 0)).unwrap().unwrap();
+        assert_eq!(b.raender().unwrap(), ["R", "L", "H", "F"]);
+        assert_eq!(b.voi.is_some(), s == 0);
+        // Am Detektor gemessen: 256 Punkte auf 430 mm
+        let (mm, einheit) = b.strecke((0.0, 0.0), (256.0, 0.0));
+        assert!((mm - 430.0).abs() < 0.01 && einheit == "mm (Detektor)");
+        // Beide Fassungen zeigen dasselbe: Luft dunkel, Lunge dunkler als Herz, Marke hell
+        let g = b.grau(None, false).unwrap();
+        let an = |x: f64, y: f64| g[((y + 1.0) * 128.0) as usize * 256 + ((x + 1.0) * 128.0) as usize];
+        assert!(an(-0.95, -0.95) < 15, "Luft");
+        assert!(an(-0.4, 0.02) + 60 < an(0.2, 0.3), "Lunge und Herz");
+        // Die Kennlinie der Tabelle endet rechnerisch bei 251, das Fenster bei 255
+        assert_eq!(an(0.87, -0.85), [251, 255][s], "Seitenmarke auf der linken Patientenseite");
+    }
+}
+
+#[test]
+fn kontrasttabelle_in_sonderfaellen() {
+    use dicom_core::{DataElement, VR};
+    use dicom_dictionary_std::tags as t;
+    let voi = |o: &mut dicom_object::DefaultDicomObject, r| {
+        rampe(o);
+        o.put(DataElement::new(t::VOILUT_SEQUENCE, VR::SQ, r));
+    };
+    // Vorzeichenbehaftete Punkte, aber nur positive Messwerte: Anfang 40000 bleibt positiv
+    let b = veraendert("voi_hoch", |o| {
+        voi(o, reihe(40000, 8, vec![100, 200], None));
+        us(o, t::PIXEL_REPRESENTATION, vec![1]);
+        o.put(DataElement::new(t::RESCALE_SLOPE, VR::DS, "1"));
+        o.put(DataElement::new(t::RESCALE_INTERCEPT, VR::DS, "39998"));
+    });
+    assert_eq!(b.messwert(0.0, 0.0), Some(39998.0));
+    // Der Eingang reicht hier von 7230 bis 72765, nur 40000 liegt darin
+    assert_eq!(b.grau(None, false).unwrap()[..5], [100, 100, 100, 200, 200]);
+
+    // Fallende Tabelle: Beim eigenen Fenster bleiben kleine Werte hell
+    let b = veraendert("voi_fallend", |o| voi(o, reihe(0, 8, (0..256).rev().collect(), None)));
+    let (tab, eigen) = (b.grau(None, false).unwrap(), b.grau(b.fenster_aus_tabelle(), false).unwrap());
+    assert!(tab[0] > 250 && eigen[0] > 250 && tab[255] < 5 && eigen[255] < 5);
+
+    // Unbrauchbare Tabelle: Hinweis und Fenster aus dem Inhalt statt schwarzem Bild
+    let b = veraendert("voi_dunkel", |o| voi(o, reihe(0, 16, (0..1024).collect(), None)));
+    assert!(b.voi.is_none() && b.hinweis.is_some());
+    assert!(b.grau(None, false).unwrap()[1023] > 250);
+}
+
+#[test]
+fn unklare_umrechnung_wird_abgelehnt() {
+    use dicom_core::{DataElement, VR};
+    use dicom_dictionary_std::tags as t;
+    for (i, f) in [
+        (|o| cs(o, t::PIXEL_INTENSITY_RELATIONSHIP, "LOG")) as fn(&mut dicom_object::DefaultDicomObject),
+        |o| {
+            o.put(DataElement::new(t::RESCALE_SLOPE, VR::DS, "2"));
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = ordner(&format!("unklar{i}"));
+        let d = schreibe(&p, &CT, 32, 1, rumpf).unwrap().remove(0);
+        let mut o = dicom_object::open_file(&d).unwrap();
+        rampe(&mut o);
+        o.put(DataElement::new(t::MODALITY_LUT_SEQUENCE, VR::SQ, reihe(0, 16, vec![1, 2], None)));
+        assert!(Bild::lade(&o, 0).is_ok());
+        f(&mut o);
+        assert!(Bild::lade(&o, 0).is_err());
     }
 }
