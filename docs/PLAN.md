@@ -13,7 +13,7 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 | 3 Volumen, SUV, VOI | geprüftes Volumen aus Schichten, SUV nach Körpergewicht, Messen im Volumen | fertig bis auf Handprüfung und Vergleich mit einem etablierten Programm |
 | 3b Eigene PET-Angaben | Injektion, Nuklid, Gewicht, Größe, Aktivität je Serie ändern | fertig bis auf Handprüfung |
 | 4 MPR | axial, koronar, sagittal, schräg | fertig bis auf Messen in der MPR und Handprüfung |
-| 5 PET/CT-Überlagerung | gekoppelte Felder (5a), Fusion, MIP, Farbtabellen (5b), Hängeprotokolle und mehrere Monitore (5c) | 5a begonnen: CT-Fenster und CT neben PET |
+| 5 PET/CT-Überlagerung | gekoppelte Felder (5a), Fusion, MIP, Farbtabellen (5b), Hängeprotokolle und mehrere Monitore (5c) | 5a und 5b nutzbar: gekoppelte Felder, Fusion, drehbare PET-MIP |
 | 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
 | 7 Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
 | 8 Vergleichen | mehrere Serien nebeneinander, nach Lage gekoppelt blättern, Referenzlinien | offen |
@@ -27,9 +27,9 @@ Vom Nutzer bestätigt; kommt vor dem Fernziel. Umfasst die Schritte 3 bis 5 in d
 dann MPR, Fusion, MIP. Erreicht, wenn alles davon geht:
 - [x] PET und CT einer Untersuchung zusammen öffnen, Schichten gekoppelt
 - [ ] MPR axial, koronar, sagittal
-- [ ] Fusion mit Farbtabelle und Deckkraft; nur bei gleicher Frame of Reference UID, sonst deutlicher Hinweis
-- [ ] CT, PET und Fusion im Gleichlauf nebeneinander, auch zwei CT-Fenster (Weichteil und Lunge)
-- [ ] Drehbare PET-MIP
+- [x] Fusion mit Farbtabelle und Deckkraft; nur bei gleicher Frame of Reference UID, sonst deutlicher Hinweis
+- [x] CT, PET und Fusion im Gleichlauf nebeneinander, auch zwei CT-Fenster (Weichteil und Lunge)
+- [x] Drehbare PET-MIP
 - [x] SUV mit allen Pflichttests, auch Decay Correction NONE über mehrere Betten
 - [x] VOI (Kugel, Isokontur, feste Schwelle) mit SUVmax, SUVmean, SUVpeak, Volumen und TLG
 - [ ] Klick auf MIP oder Schicht springt in allen Ansichten an dieselbe Stelle
@@ -146,7 +146,7 @@ daneben, vermutlich gibt es den Rand statt der Mitte seiner Schicht an.
 **5a, zuerst: mehrere Felder im Gleichlauf** (Grundlage der Fusion, nach den schrägen Ebenen).
 Stand: CT Weichteil und Lunge (D, mit Knochen Umschalt+D), CT und PET (B, mit Lungenfenster Umschalt+B), G löst die
 Kopplung, ein Klick in die Serienliste belegt das aktive Feld. Beschreibung in `src/anordnung.rs`, Felder in
-`src/felder.rs`. Offen: Farbtabelle und Filter je Feld, Messen in den Feldern, Anordnungen mit Fusion und MIP (5b).
+`src/felder.rs`. Offen: Filter je Feld, Messen in den Feldern.
 Entschieden: Von mehreren PET geht das mit berechenbarem SUV vor. Nennt sich keine Serie nach der Lunge, bietet Tomela
 eine mit anderem Faltungskern an und nennt nur das Kürzel, denn es ist je Hersteller verschieden.
 Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
@@ -176,6 +176,20 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
 - Von Hand am echten Prüffall (nicht im Repo): Ganzkörper-CT, PET und Lungenserie
 
 **5b: Überlagerung und MIP**
+Stand: CT, PET und Fusion (U, Fusion groß Umschalt+U), mit MIP (A, nur PET und MIP Umschalt+A), Rechenteil in
+`src/farbe.rs` und `src/mip.rs`. Offen: Fusion in der MPR, andere Paare (T2 und DWI), weitere Farbtabellen des Standards,
+Tiefenabschwächung, SUV in der Flächenmessung, Aufnahmeangaben der PET-Serie.
+Entschieden: Das PET wird genau in der CT-Ebene gerechnet und so gekennzeichnet. Es ist an der unteren Fenstergrenze
+durchsichtig und wird über das untere Fünftel des Fensters deckend. Farbtabelle ist „Hot Iron“ aus DICOM PS3.6. Die MIP
+projiziert jeden Messpunkt selbst, statt entlang von Strahlen zu interpolieren: So bleibt das Maximum bei jedem Winkel
+genau erhalten. Verschiedene Patienten werden nie gekoppelt, auch nicht von Hand.
+Beschriftung, Wert und Klick der MIP gelten immer für das gezeigte Bild, auch während das nächste rechnet. Eine MIP teilt
+mit den Schichten nur den Ort, nicht Zoom und Ausschnitt.
+Bekannte Grenzen der MIP: Ein Punkt kann im Bild bis zu einem halben Bildpunkt neben seinem Ort liegen. Stark verkleinert
+wirken kleine Herde blasser, weil die Anzeige mittelt; der Wert am Zeiger stimmt.
+Die Farbskala zeigt die vollen Farben, im Bild sind sie mit der Deckkraft gemischt.
+Am echten Fall: MIP von vorn gleich einer eigenen Rechnung aus den Rohdateien. Tempo (Release, FX-8350): MIP drehen im
+Median 36 ms, vier Felder blättern 16 ms.
 - PET und CT einer Untersuchung zusammen öffnen, Schichten nach Lage gekoppelt
 - Fusion mit Farbtabelle und Deckkraft, drehbare PET-MIP; Klick springt in allen Ansichten an dieselbe Stelle
 - Überlagerung auch für andere Paare (z. B. T2 und DWI), Farbtabellen

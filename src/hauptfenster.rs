@@ -2,6 +2,7 @@
 use crate::anordnung::{self, Anordnung};
 use crate::ansicht::{Ansicht, Werkzeug};
 use crate::bild::Fenster;
+use crate::farbe::Farbe;
 use crate::felder::{Felder, Start};
 use crate::modell::{self, Serie};
 use crate::mpr::Art;
@@ -139,6 +140,11 @@ impl Teile {
             ("pet-angaben", felder || s.is_some_and(|s| s.dateiwerte().is_some())),
             ("kopplung", felder),
             ("kopplung-erzwingen", felder),
+            ("farbtabelle", felder),
+            ("deckkraft", felder),
+            ("deckkraft-mehr", felder),
+            ("deckkraft-weniger", felder),
+            ("mip-film", felder),
         ] {
             if let Some(a) = self.schalter(name) {
                 a.set_enabled(an);
@@ -307,6 +313,19 @@ impl Hauptfenster {
         gleichlauf.append(Some("Felder koppeln"), Some("win.kopplung"));
         gleichlauf.append(Some("Auch ohne gemeinsames Bezugssystem"), Some("win.kopplung-erzwingen"));
         anordnungen.append_section(None, &gleichlauf);
+        let farben = gio::Menu::new();
+        for (id, name, _) in Farbe::ALLE {
+            farben.append(Some(name), Some(&format!("win.farbtabelle::{id}")));
+        }
+        let deckkraft = gio::Menu::new();
+        for d in [25, 50, 75, 100] {
+            deckkraft.append(Some(&format!("{d} %")), Some(&format!("win.deckkraft::{d}")));
+        }
+        let farbig = gio::Menu::new();
+        farbig.append_submenu(Some("Farbtabelle des Feldes"), &farben);
+        farbig.append_submenu(Some("Deckkraft der Überlagerung (+ und -)"), &deckkraft);
+        farbig.append(Some("MIP drehen"), Some("win.mip-film"));
+        anordnungen.append_section(None, &farbig);
         menue.append_submenu(Some("Mehrere Felder"), &anordnungen);
         let kug = gio::Menu::new();
         for (id, name, _) in ABGRENZUNGEN {
@@ -504,7 +523,7 @@ impl Hauptfenster {
         self.aktion(app, "pacs", &["<Control>p"], |h| h.pacs().zeige(&h.0.fenster));
         self.aktion(app, "pet-angaben", &["<Control>e"], |h| {
             // Bei mehreren Feldern gilt es für die Serie im aktiven
-            if let Some((serie, ort)) = h.0.felder.aktiv() {
+            if let Some(((_, ort), serie)) = h.0.felder.aktiv().zip(h.0.felder.aktive_auflage()) {
                 if h.0.serien.borrow().get(serie).is_none_or(|s| s.dateiwerte().is_none()) {
                     return h.0.hinweis("Das aktive Feld zeigt keine PET-Serie mit Angaben zur Injektion");
                 }
@@ -607,6 +626,31 @@ impl Hauptfenster {
         self.0.fenster.add_action(&koppeln);
         self.0.fenster.add_action(&zwang);
         app.set_accels_for_action("win.kopplung", &["g"]);
+
+        let farbe = gio::SimpleAction::new("farbtabelle", Some(glib::VariantTy::STRING));
+        let fe = self.0.felder.downgrade();
+        farbe.connect_activate(move |_, p| {
+            if let (Some(f), Some(x)) = (fe.upgrade(), p.and_then(|p| Farbe::aus(p.str()?))) {
+                f.setze_farbe(x);
+            }
+        });
+        self.0.fenster.add_action(&farbe);
+        let deckt = gio::SimpleAction::new("deckkraft", Some(glib::VariantTy::STRING));
+        let fe = self.0.felder.downgrade();
+        deckt.connect_activate(move |_, p| {
+            if let (Some(f), Some(x)) = (fe.upgrade(), p.and_then(|p| p.str()?.parse::<f64>().ok())) {
+                f.setze_deckkraft(x / 100.0);
+            }
+        });
+        self.0.fenster.add_action(&deckt);
+        self.aktion(app, "mip-film", &["x"], |h| {
+            if !h.0.felder.film() && !h.0.felder.ist_leer() {
+                h.0.hinweis("Der Film braucht ein Feld mit MIP (A)");
+            }
+        });
+        for (name, tasten, um) in [("deckkraft-mehr", ["plus", "KP_Add"], 0.1), ("deckkraft-weniger", ["minus", "KP_Subtract"], -0.1)] {
+            self.aktion(app, name, &tasten, move |h| h.0.felder.setze_deckkraft(((h.0.felder.deckkraft() + um) * 10.0).round() / 10.0));
+        }
         let dicke = gio::SimpleAction::new_stateful("mpr-dicke", Some(glib::VariantTy::STRING), &"0".to_variant());
         let s = self.0.mpr.downgrade();
         dicke.connect_activate(move |a, p| {
@@ -659,11 +703,16 @@ impl Hauptfenster {
         // Die Ziffern gelten für das, was gerade zu sehen ist
         for (i, v) in VORGABEN.iter().enumerate() {
             let (ct, pet) = (ct.downgrade(), pet.downgrade());
-            self.aktion(app, &format!("vorgabe-{}", i + 1), &[&(i + 1).to_string()], move |_| {
+            self.aktion(app, &format!("vorgabe-{}", i + 1), &[&(i + 1).to_string()], move |h| {
+                let gilt = |m: &str| h.0.felder.ziffern().is_none_or(|z| z == m);
                 if let (Some(ct), Some(pet)) = (ct.upgrade(), pet.upgrade()) {
                     // Eine gesperrte Aktion tut nichts
-                    ct.activate(Some(&v.0.to_variant()));
-                    pet.activate(Some(&i.to_string().to_variant()));
+                    if gilt("CT") {
+                        ct.activate(Some(&v.0.to_variant()));
+                    }
+                    if gilt("PT") {
+                        pet.activate(Some(&i.to_string().to_variant()));
+                    }
                 }
             });
         }

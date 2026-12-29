@@ -19,12 +19,17 @@ Gebraucht werden Rust, `gtk4`, `libadwaita`, `cmake` und ein C++-Compiler.
 | Linke Taste ziehen | gewähltes Werkzeug: Fenster (W), Verschieben (V), Messen (M) |
 | Mittlere Taste ziehen | verschieben |
 | Rechte Taste ziehen, Strg + Mausrad | zoomen |
-| Doppelklick, F | einpassen |
+| Doppelklick, F | einpassen, die MIP wieder von vorn |
 | 1 bis 5, 0 | CT-Fenster, Vorgabe der Datei |
 | I / T / P | umkehren / Beschriftung / Patientendaten |
 | Entf | Messungen im Bild löschen |
 | R | drei Ebenen (MPR), Umschalt+R stellt sie gerade |
 | D, B | CT Weichteil und Lunge, CT und PET nebeneinander (mit Umschalt: ein Feld mehr) |
+| U, Umschalt+U | CT, PET und Fusion; Fusion groß |
+| A, Umschalt+A | CT, PET, Fusion und MIP; PET und MIP |
+| Umschalt + linke Taste ziehen | in der Fusion das CT fenstern (ohne Umschalt das PET), in der MIP drehen |
+| Mausrad in der MIP, X | drehen, von selbst drehen |
+| + und - | Deckkraft der Überlagerung |
 | G | gekoppelte Felder lösen und wieder koppeln |
 | F9 | Serienliste ein und aus |
 

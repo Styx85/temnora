@@ -61,10 +61,15 @@ pub struct Schnitt {
 /// Achse des Volumens, die in diese Richtung oder ihr entgegen läuft. Über die ganze Aufnahme darf die Richtung höchstens
 /// 1 % eines Bildpunkts abweichen, sonst wären Werte am Rand schon merklich gemischt.
 pub fn achse(v: &Volumen, r: V3) -> Option<usize> {
+    achse_bis(v, r, 0.01)
+}
+
+/// Wie `achse`, mit erlaubter Abweichung in Teilen eines Bildpunkts
+pub fn achse_bis(v: &Volumen, r: V3, anteil: f64) -> Option<usize> {
     let g = &v.gitter;
     let weit = (0..3).map(|a| g.schritt[a] * v.masse[a] as f64).fold(0.0, f64::max);
     let fein = g.schritt.iter().fold(f64::INFINITY, |a, b| a.min(*b));
-    (0..3).find(|a| (0..3).all(|b| b == *a || skalar(g.achsen[b], r).abs() * weit <= 0.01 * fein))
+    (0..3).find(|a| (0..3).all(|b| b == *a || skalar(g.achsen[b], r).abs() * weit <= anteil * fein))
 }
 
 /// Ausdehnung des Volumens in einer Richtung, bis zum Rand der Bildpunkte und nicht nur bis zu ihrer Mitte

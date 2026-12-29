@@ -152,6 +152,18 @@ fn foto(f: &adw::ApplicationWindow, ordner: Option<&PathBuf>, name: &str) {
     }
 }
 
+/// Farbe an einer Stelle des Fensters, wie sie auf dem Schirm steht
+fn farbpunkt(f: &adw::ApplicationWindow, (x, y): (f64, f64)) -> [i32; 3] {
+    let s = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(f)).snapshot(&s, f.width() as f64, f.height() as f64);
+    let t = f.renderer().expect("Zeichner").render_texture(s.to_node().expect("Bild"), None);
+    let mut d = gdk::TextureDownloader::new(&t);
+    d.set_format(gdk::MemoryFormat::R8g8b8a8);
+    let (b, zeile) = d.download_bytes();
+    let n = y as usize * zeile + x as usize * 4;
+    std::array::from_fn(|k| b[n + k] as i32)
+}
+
 async fn bis(sek: f64, f: impl Fn() -> bool) -> bool {
     for _ in 0..(sek * 20.0) as u32 {
         if f() {
@@ -777,6 +789,178 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     let tiefe = mp.zustand().punkt[2];
     e.taste(gdk::Key::b).await;
     p.pruefe("und B mit demselben Ort zurück", fertig().await && h.flaeche().as_deref() == Some("felder") && z()[0].tiefe.is_some_and(|t| (t - tiefe).abs() <= 2.5), &(tiefe, z()));
+
+    // Fusion
+    e.taste(gdk::Key::u).await;
+    p.pruefe("U zeigt CT, PET und Fusion", fertig().await && serie() == [1, 0, 1] && z()[2].auflage.is_some_and(|a| a.0 == 0 && a.1.is_some_and(|f| (f.mitte, f.breite) == (2.5, 5.0))) && r.volumen().len() == 2, &z());
+    let vor = tief()[2].expect("Schicht");
+    let o = stelle(2, [40.0, 0.0, 0.0]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(((vor - 40.0) / 5.0).round() as i32).await;
+    fertig().await;
+    p.pruefe("Überlagert wird genau in der Ebene des CT", z()[2].auflage.is_some_and(|a| a.2 == Some(40.0)) && tief() == [Some(40.0), Some(39.0), Some(40.0)], &z());
+    p.pruefe("Fusion zeigt beide Werte", werte()[2] == "100 HU\nSUV 10,00\n(interpoliert)", &werte());
+    // Zeiger weg, damit nichts über den Prüfstellen liegt
+    e.zeige_auf(100.0, 700.0).await;
+    let punkte = || [[40.0, 0.0], [-100.0, 20.0], [0.0, 150.0]].map(|[x, y]| farbpunkt(&f, stelle(2, [x, y, 40.0])));
+    let etwa = |a: [[i32; 3]; 3], b: [[i32; 3]; 3]| (0..3).all(|i| (0..3).all(|k| (a[i][k] - b[i][k]).abs() <= 2));
+    // CT 100 HU: 166, 0 HU: 102, Luft: 0. PET SUV 10: weiß, SUV 1: 102/0/0, SUV 0: durchsichtig
+    p.pruefe("Farben bei 50 %", etwa(punkte(), [[210, 210, 210], [102, 51, 51], [0, 0, 0]]), &punkte());
+    foto(&f, bilder.as_ref(), "25-fusion.png");
+    aktion("win.deckkraft", Some("100"));
+    warte(200).await;
+    p.pruefe("Farben bei 100 %", etwa(punkte(), [[255, 255, 255], [102, 0, 0], [0, 0, 0]]), &punkte());
+    e.taste(gdk::Key::minus).await;
+    p.pruefe("Minus nimmt 10 % weg", (r.deckkraft() - 0.9).abs() < 1e-9, &r.deckkraft());
+    aktion("win.deckkraft", Some("50"));
+    let vor = z();
+    let o = stelle(2, [-100.0, 20.0, 40.0]);
+    e.ziehe(LINKS, o, (60.0, 0.0)).await;
+    let n = z();
+    let pet = |z: &tomela::felder::Feldzustand| z.auflage.and_then(|a| a.1).map_or(f64::NAN, |f| f.breite);
+    p.pruefe("Fenstern in der Fusion gilt dem PET", pet(&n[2]) > pet(&vor[2]) * 1.1 && n[2].fenster == vor[2].fenster && n[1].fenster == vor[1].fenster, &n[2]);
+    e.taste_roh(gdk::Key::Shift_L, true);
+    e.ziehe(LINKS, o, (60.0, 0.0)).await;
+    e.taste_roh(gdk::Key::Shift_L, false);
+    warte(200).await;
+    let m = z();
+    p.pruefe("mit Umschalt dem CT", breite(&m[2]) > breite(&n[2]) * 1.1 && pet(&m[2]) == pet(&n[2]) && m[0].fenster == vor[0].fenster, &m[2]);
+    e.taste(gdk::Key::_2).await;
+    let k = z();
+    p.pruefe("Ziffer gilt in der Fusion dem PET", pet(&k[2]) == 7.0 && k[2].fenster == m[2].fenster, &k[2]);
+    e.taste(gdk::Key::_0).await;
+    p.pruefe("Taste 0 setzt beide zurück", breite(&z()[2]) == 400.0 && pet(&z()[2]) == 5.0, &z()[2]);
+    let o = stelle(1, [0.0, 0.0, 40.0]);
+    e.klick(o.0, o.1).await;
+    aktion("win.farbtabelle", Some("glut"));
+    e.zeige_auf(100.0, 700.0).await;
+    let farbe = farbpunkt(&f, stelle(1, [-100.0, 20.0, 40.0]));
+    p.pruefe("Farbtabelle im PET-Feld: SUV 1 ist dunkelrot", farbe.iter().zip([102, 0, 0]).all(|(a, b)| (a - b).abs() <= 2), &farbe);
+    foto(&f, bilder.as_ref(), "26-farbtabelle.png");
+    let o = stelle(2, [0.0, 0.0, 40.0]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(-11).await;
+    p.pruefe("Ohne PET-Schicht nur das CT, mit Hinweis", fertig().await && tief()[2] == Some(95.0) && z()[2].auflage.is_some_and(|a| a.2.is_none()) && hat(2, "PET hat hier keine Schicht"), &z()[2]);
+    e.rad(11).await;
+    fertig().await;
+    r.setze_serie(2, 2);
+    p.pruefe("Beim CT-Wechsel verschwindet das PET sofort mit", !r.fertig() && tief()[2].is_none() && z()[2].auflage.is_some_and(|a| a.2.is_none()), &z()[2]);
+    fertig().await;
+    r.setze_serie(2, 3);
+    p.pruefe("Fremdes Bezugssystem wird nie überlagert", fertig().await && z()[2].serie == 3 && z()[2].auflage.is_some_and(|a| a.2.is_none()) && hat(2, "Keine Überlagerung"), &z()[2]);
+    aktion("win.kopplung-erzwingen", None);
+    p.pruefe("auch nicht nach Koppeln von Hand", fertig().await && z()[2].auflage.is_some_and(|a| a.2.is_none()) && hat(2, "Keine Überlagerung"), &z()[2]);
+    r.setze_serie(2, 1);
+    fertig().await;
+    aktion("win.anordnung", Some("fusion-gross"));
+    fertig().await;
+    warte(300).await;
+    foto(&f, bilder.as_ref(), "27-fusion-gross.png");
+    let g = z();
+    p.pruefe("Große Fusion mit CT und PET", g.len() == 3 && g[0].auflage.is_some_and(|a| a.2.is_some()) && g[1].je_mm == g[2].je_mm && g[0].je_mm > g[1].je_mm * 1.7, &g);
+    // Klick im kleinen PET trifft im großen Feld dieselbe Stelle
+    let o = stelle(2, [-50.0, 0.0, 0.0]);
+    e.klick(o.0, o.1).await;
+    let q = z()[0].blick.punkt;
+    p.pruefe("Klick im kleinen Feld gilt im großen", (q[0] + 50.0).abs() < 1.0 && q[1].abs() < 1.0, &q);
+    aktion("win.anordnung", Some("ct-pet"));
+    fertig().await;
+
+    // Drehbare MIP: Läsionen mit SUV 10 bei (40; 0; 40) und SUV 6 bei (-50; 0; 0)
+    e.taste(gdk::Key::a).await;
+    p.pruefe("A zeigt CT, PET, Fusion und MIP", fertig().await && serie() == [1, 0, 1, 0] && r.volumen().len() == 2 && r.winkel() == Some(0.0), &z());
+    let rot = [40.0, 0.0, 40.0];
+    let o = stelle(3, rot);
+    p.pruefe("Von vorn: links im Patienten ist rechts, Kopf oben", o.0 > stelle(3, [0.0; 3]).0 && o.1 < stelle(3, [40.0, 0.0, 0.0]).1, &o);
+    e.zeige_auf(o.0, o.1).await;
+    p.pruefe("Zeiger in der MIP: SUV 10, die Schichten nennen keinen Wert", werte() == ["", "", "", "SUV 10,00"], &werte());
+    let vor = z();
+    e.knopf(LINKS, true).await;
+    e.knopf(LINKS, false).await;
+    fertig().await;
+    let q = z()[0].blick.punkt;
+    let weit = (0..3).map(|k| (q[k] - rot[k]).powi(2)).sum::<f64>().sqrt();
+    p.pruefe("Klick in der MIP springt überall in die Läsion", weit <= 15.0 && z().iter().all(|f| f.blick.punkt == q) && tief()[0].is_some_and(|t| (t - q[2]).abs() <= 2.5), &(q, tief()));
+    p.pruefe("Ausschnitt der anderen Felder bleibt", (0..4).all(|k| z()[k].je_mm == vor[k].je_mm), &z());
+    foto(&f, bilder.as_ref(), "28-alles.png");
+    // Solange das neue Bild rechnet, gehören Winkel, Lage und Wert noch zum alten
+    e.zeige_auf(o.0, o.1).await;
+    r.blaettere(3, 10.0);
+    p.pruefe("Beim Drehen passt die Beschriftung immer zum gezeigten Bild", !r.fertig() && r.winkel() == Some(0.0) && stelle(3, rot) == o && werte()[3] == "SUV 10,00", &(r.winkel(), stelle(3, rot), o, werte()));
+    fertig().await;
+    p.pruefe("Danach gilt der neue Winkel", r.winkel() == Some(60.0) && stelle(3, rot) != o, &r.winkel());
+    r.blaettere(3, -10.0);
+    fertig().await;
+    for (grad, quer) in [(90.0, 0.0), (180.0, -1.0), (270.0, 0.0)] {
+        e.rad(15).await;
+        fertig().await;
+        let o = stelle(3, rot);
+        let x = o.0 - stelle(3, [0.0; 3]).0;
+        e.zeige_auf(o.0, o.1).await;
+        p.pruefe(&format!("MIP bei {grad}°: Läsion an der richtigen Stelle"), r.winkel() == Some(grad) && werte()[3] == "SUV 10,00" && (if quer == 0.0 { x.abs() < 1.0 } else { x < -10.0 }), &(r.winkel(), x, werte()));
+        if grad == 180.0 {
+            foto(&f, bilder.as_ref(), "29-mip-hinten.png");
+        }
+    }
+    e.rad(15).await;
+    p.pruefe("Voller Umlauf", fertig().await && r.winkel() == Some(0.0), &r.winkel());
+    let vor = z();
+    e.mit_strg_rad(-2).await;
+    p.pruefe("Zoom nur in der MIP", z()[3].je_mm > vor[3].je_mm * 1.2 && z()[0].je_mm == vor[0].je_mm, &z());
+    e.taste(gdk::Key::f).await;
+    e.taste_roh(gdk::Key::Shift_L, true);
+    warte(60).await;
+    e.ziehe(LINKS, o, (40.0, 0.0)).await;
+    e.taste_roh(gdk::Key::Shift_L, false);
+    warte(200).await;
+    p.pruefe("Umschalt und nach rechts ziehen dreht die Vorderseite nach rechts", r.winkel() == Some(340.0), &r.winkel());
+    let vor = z();
+    e.ziehe(LINKS, o, (60.0, 0.0)).await;
+    p.pruefe("Fenstern dreht nicht und gilt nur der MIP", r.winkel() == Some(340.0) && breite(&z()[3]) > breite(&vor[3]) * 1.1 && z()[1].fenster == vor[1].fenster, &z()[3]);
+    e.taste(gdk::Key::x).await;
+    warte(1000).await;
+    let w1 = r.winkel();
+    e.taste(gdk::Key::x).await;
+    fertig().await;
+    let w2 = r.winkel();
+    warte(500).await;
+    p.pruefe("X dreht von selbst und hält wieder an", w1 != Some(340.0) && r.winkel() == w2, &(w1, w2, r.winkel()));
+    e.rad(1).await;
+    fertig().await;
+    p.pruefe("Das Rad rastet auf 6° ein", r.winkel().is_some_and(|w| w % 6.0 == 0.0), &r.winkel());
+    e.taste(gdk::Key::f).await;
+    fertig().await;
+    p.pruefe("F zeigt die MIP wieder von vorn", r.winkel() == Some(0.0), &r.winkel());
+    // Entkoppeln, CT anders zoomen, mit dem Zeiger auf der MIP wieder koppeln
+    r.kopple();
+    let c = stelle(0, [0.0; 3]);
+    e.zeige_auf(c.0, c.1).await;
+    e.mit_strg_rad(-2).await;
+    let getrennt = z();
+    let c = stelle(3, [0.0; 3]);
+    e.zeige_auf(c.0, c.1).await;
+    r.kopple();
+    fertig().await;
+    let k = z();
+    p.pruefe("Koppeln von der MIP aus gleicht die Schichten an", getrennt[0].je_mm > getrennt[1].je_mm * 1.2 && (k[0].je_mm - k[1].je_mm).abs() < 1e-9 && k[3].je_mm == getrennt[3].je_mm, &k);
+    r.setze_serie(1, 1);
+    r.setze_serie(1, 0);
+    fertig().await;
+    p.pruefe("Neue Serie übernimmt den Ausschnitt der Schichten, nicht der MIP", (z()[1].je_mm - k[0].je_mm).abs() < 1e-9 && z()[3].je_mm == k[3].je_mm, &z());
+    e.taste(gdk::Key::x).await;
+    // Anordnung bei gehaltener Maustaste wechseln: Das Ziehen gilt nicht mehr
+    let o = stelle(3, [0.0; 3]);
+    e.zeige_auf(o.0, o.1).await;
+    e.knopf(LINKS, true).await;
+    e.bewege(20.0, 0.0).await;
+    aktion("win.anordnung", Some("ct-pet"));
+    fertig().await;
+    let vor = z();
+    e.bewege(-40.0, 0.0).await;
+    e.knopf(LINKS, false).await;
+    warte(200).await;
+    p.pruefe("Ziehen endet mit der alten Anordnung", z().len() == 2 && z()[0].fenster == vor[0].fenster && z()[1].fenster == vor[1].fenster && z()[0].blick == vor[0].blick, &z());
+    p.pruefe("Ohne MIP kein Film", !r.film(), &r.winkel());
 
     // Neue Bilder in derselben Anordnung: Das PET hat kein Gewicht, und die Bildfelder haben verschiedene Mitten
     let vorher = h.serien();

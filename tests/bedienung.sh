@@ -12,7 +12,7 @@ for ablauf in ${TOMELA_ABLAUF:-alles felder}; do
   # Jeder Ablauf mit frischem HOME und eigener Sitzung
   L="$A/$ablauf"; mkdir -m 700 "$L" "$L/run" "$L/home"
   env -i PATH="$PATH" LANG="${LANG:-C.UTF-8}" HOME="$L/home" XDG_RUNTIME_DIR="$L/run" GSETTINGS_BACKEND=memory GTK_A11Y=none TOMELA_ISOLIERT=ja TOMELA_ABLAUF="$ablauf" \
-    timeout 170 dbus-run-session -- mutter --headless --wayland --no-x11 --wayland-display tomela-test --virtual-monitor 1400x900 -- \
+    timeout 240 dbus-run-session -- mutter --headless --wayland --no-x11 --wayland-display tomela-test --virtual-monitor 1400x900 -- \
     env WAYLAND_DISPLAY=tomela-test GDK_BACKEND=wayland "$E/bedienung" "$A/bilder" ${1:+"$(realpath "$1")"} 2>"$L/fehler" | tee "$L/aus"
   grep -iE 'panicked|critical' -A3 "$L/fehler" || true
   grep -q ' 0 schlecht$' "$L/aus"

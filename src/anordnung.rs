@@ -11,6 +11,10 @@ pub enum Rolle {
     Lunge,
     Knochen,
     Pet,
+    /// PET farbig über dem CT
+    Fusion,
+    /// Drehbare Maximumprojektion des PET
+    Mip,
 }
 
 impl Rolle {
@@ -20,20 +24,27 @@ impl Rolle {
             Rolle::Lunge => "CT Lunge",
             Rolle::Knochen => "CT Knochen",
             Rolle::Pet => "PET",
+            Rolle::Fusion => "Fusion",
+            Rolle::Mip => "PET-MIP",
         }
     }
 
+    fn ist_pet(self) -> bool {
+        matches!(self, Rolle::Pet | Rolle::Mip)
+    }
+
+    /// Bei der Fusion die des Grundbilds
     pub fn modalitaet(self) -> &'static str {
-        if self == Rolle::Pet { "PT" } else { "CT" }
+        if self.ist_pet() { "PT" } else { "CT" }
     }
 
     /// Fenster in HU; beim PET hängt es davon ab, ob es einen SUV gibt
     pub fn fenster(self) -> Option<Fenster> {
         let (mitte, breite) = match self {
-            Rolle::Weichteil => (40.0, 400.0),
+            Rolle::Weichteil | Rolle::Fusion => (40.0, 400.0),
             Rolle::Lunge => (-600.0, 1500.0),
             Rolle::Knochen => (500.0, 2000.0),
-            Rolle::Pet => return None,
+            Rolle::Pet | Rolle::Mip => return None,
         };
         Some(Fenster { mitte, breite })
     }
@@ -66,15 +77,25 @@ fn nebeneinander(rollen: &[Rolle]) -> Vec<Feldplan> {
 
 pub fn vorgaben() -> Vec<Anordnung> {
     use Rolle::*;
-    [
+    let mut v: Vec<Anordnung> = [
         ("ct-2", "CT Weichteil | Lunge", "d", vec![Weichteil, Lunge]),
         ("ct-3", "CT Weichteil | Lunge | Knochen", "<Shift>d", vec![Weichteil, Lunge, Knochen]),
         ("ct-pet", "CT | PET", "b", vec![Weichteil, Pet]),
         ("ct-ct-pet", "CT Weichteil | CT Lunge | PET", "<Shift>b", vec![Weichteil, Lunge, Pet]),
+        ("fusion", "CT | PET | Fusion", "u", vec![Weichteil, Pet, Fusion]),
     ]
     .into_iter()
     .map(|(id, name, taste, rollen)| Anordnung { id, name, taste, fenster: vec![nebeneinander(&rollen)] })
-    .collect()
+    .collect();
+    // Fusion groß, daneben CT und PET übereinander
+    let feld = |rolle, platz| Feldplan { rolle, ebene: Ebene::Axial, gruppe: 0, platz };
+    let (b, c) = (2.0 / 3.0, 1.0 / 3.0);
+    let gross = vec![feld(Fusion, [0.0, 0.0, b, 1.0]), feld(Weichteil, [b, 0.0, c, 0.5]), feld(Pet, [b, 0.5, c, 0.5])];
+    v.push(Anordnung { id: "fusion-gross", name: "Fusion groß | CT, PET", taste: "<Shift>u", fenster: vec![gross] });
+    v.push(Anordnung { id: "pet-mip", name: "PET | MIP", taste: "<Shift>a", fenster: vec![vec![feld(Pet, [0.0, 0.0, 0.6, 1.0]), feld(Mip, [0.6, 0.0, 0.4, 1.0])]] });
+    let alles = vec![feld(Weichteil, [0.0, 0.0, 0.35, 0.5]), feld(Pet, [0.35, 0.0, 0.35, 0.5]), feld(Fusion, [0.0, 0.5, 0.7, 0.5]), feld(Mip, [0.7, 0.0, 0.3, 1.0])];
+    v.push(Anordnung { id: "alles", name: "CT | PET | Fusion | MIP", taste: "a", fenster: vec![alles] });
+    v
 }
 
 /// Axiale Schichten mit bekannter Lage: Zahl und abgedeckter Bereich in mm
@@ -117,11 +138,11 @@ pub fn passende(serien: &[Serie], gezeigt: usize, rolle: Rolle) -> Vec<usize> {
         (
             !s.bezug.is_empty() && s.bezug == da.bezug,
             // Unkorrigiertes PET täuscht Aktivität am Rand vor und taugt nicht für den SUV
-            rolle != Rolle::Pet || s.schwaechungskorrigiert,
-            rolle != Rolle::Pet || matches!(s.suv(), Some(Ok(_))),
+            !rolle.ist_pet() || s.schwaechungskorrigiert,
+            !rolle.ist_pet() || matches!(s.suv(), Some(Ok(_))),
             i == gezeigt,
             // Scharfe Kerne rauschen im Weichteilfenster; andere Rollen beginnen mit derselben Serie wie das Weichteilfeld
-            rolle == Rolle::Pet || !(fuer_lunge(s) || fuer_knochen(s)),
+            rolle.ist_pet() || !(fuer_lunge(s) || fuer_knochen(s)),
         )
     };
     let mut v: Vec<_> = serien
@@ -149,6 +170,14 @@ pub fn lungenserie(serien: &[Serie], gewaehlt: usize) -> Option<(usize, String)>
     let anders = |s: &Serie| !s.kern.is_empty() && !da.kern.is_empty() && s.kern != da.kern && !fuer_knochen(s);
     let i = andere.into_iter().find(|i| anders(&serien[*i]))?;
     Some((i, format!("CT mit anderem Kern vorhanden: {} statt {}", serien[i].kern, da.kern)))
+}
+
+/// PET zu einem CT für die Überlagerung: das schon gezeigte, wenn es dasselbe Bezugssystem hat, sonst das beste.
+/// Ob überlagert werden darf, entscheidet erst die Anzeige.
+pub fn auflage(serien: &[Serie], grund: usize, gezeigt: &[usize]) -> Option<usize> {
+    let passend = passende(serien, grund, Rolle::Pet);
+    let gleich = |i: &&usize| serien[**i].bezug == serien[grund].bezug;
+    passend.iter().filter(gleich).find(|i| gezeigt.contains(i)).or(passend.first()).copied()
 }
 
 /// Serien zu allen Feldern. Err: Welche Rolle niemand füllen kann
@@ -219,6 +248,10 @@ mod tests {
         let plan = |id: &str| v.iter().find(|a| a.id == id).unwrap().fenster[0].clone();
         assert_eq!(besetze(&plan("ct-pet"), &s, 7), Ok(vec![4, 7]));
         assert_eq!(besetze(&plan("ct-pet"), &s, 3), Ok(vec![3, 6]));
+        assert_eq!(besetze(&plan("fusion"), &s, 3), Ok(vec![3, 6, 3]));
+        assert_eq!(auflage(&s, 3, &[3, 6]), Some(6));
+        assert_eq!(auflage(&s, 3, &[3, 5]), Some(5), "das gezeigte PET");
+        assert_eq!(auflage(&s, 3, &[7]), Some(6), "nie eines aus fremdem Bezugssystem, wenn es ein passendes gibt");
         // Lunge beginnt mit derselben Serie; die Lungenserie wird nur angeboten
         assert_eq!(besetze(&plan("ct-2"), &s, 3), Ok(vec![3, 3]));
         assert_eq!(lungenserie(&s, 3), Some((2, "Eigene Lungenserie vorhanden: Thorax Lunge".into())));

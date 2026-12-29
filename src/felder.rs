@@ -1,13 +1,15 @@
 //! Mehrere Felder im Gleichlauf: verschiedene Serien oder dieselbe in verschiedenen Fenstern. Gekoppelt wird nach dem Ort
 //! im Patienten in mm, nie nach der Bildnummer.
-use crate::anordnung::{Feldplan, Rolle, lungenserie};
+use crate::anordnung::{Feldplan, Rolle, auflage, lungenserie};
 use crate::ansicht::{Ansicht, GEAENDERT, PET_FENSTER, Werkzeug, komma, schrift, zahl};
 use crate::bild::Fenster;
 use crate::eigene::Eigene;
+use crate::farbe::{Farbe, faerbe};
 use crate::geometrie::{Lage, V3, kreuz, skalar};
+use crate::mip;
 use crate::modell::Serie;
 use crate::mpr::{Schnitt, achse, echt, gerade, raster, schneide, spanne};
-use crate::mpransicht::{grau, name};
+use crate::mpransicht::name;
 use crate::volumen::Volumen;
 use adw::subclass::prelude::*;
 use gtk::prelude::*;
@@ -45,41 +47,169 @@ enum Laden {
     Fehler(String),
 }
 
-struct Feld {
-    plan: Feldplan,
+/// Eine Serie in einem Feld, als Grundbild oder als Auflage darüber
+struct Inhalt {
+    ueberlagert: bool,
     serie: Cell<usize>,
     /// Eigene PET-Angaben, mit denen das Volumen geladen ist
     eigene: Cell<Eigene>,
     laden: RefCell<Laden>,
     wartet: RefCell<Option<glib::JoinHandle<()>>>,
-    blick: Cell<Blick>,
-    /// Nur die Schicht ist bekannt; das Kreuz kommt in die Bildmitte, sobald das Volumen da ist
-    mittig: Cell<bool>,
     /// Vom Benutzer eingestellt; None: Vorgabe der Rolle
     fenster: Cell<Option<Fenster>>,
     /// Aus dem Inhalt, wenn es keine Vorgabe gibt
     berechnet: Cell<Option<Fenster>>,
+    farbe: Cell<Farbe>,
     umkehren: Cell<Option<bool>>,
     /// Hatte das zuletzt geladene Volumen dieser Serie einen SUV?
     hat_suv: Cell<Option<bool>>,
     bild: RefCell<Option<(Schnitt, Vec<f32>)>>,
+    /// Nur bei der MIP: woher jeder Bildpunkt stammt
+    stellen: RefCell<Vec<u32>>,
     textur: RefCell<Option<gdk::Texture>>,
 }
 
-impl Feld {
+impl Inhalt {
+    fn neu(serie: usize, ueberlagert: bool) -> Self {
+        Inhalt {
+            ueberlagert,
+            serie: Cell::new(serie),
+            eigene: Cell::default(),
+            laden: RefCell::default(),
+            wartet: RefCell::default(),
+            fenster: Cell::default(),
+            berechnet: Cell::default(),
+            farbe: Cell::new(if ueberlagert { Farbe::Glut } else { Farbe::Grau }),
+            umkehren: Cell::default(),
+            hat_suv: Cell::default(),
+            bild: RefCell::default(),
+            stellen: RefCell::default(),
+            textur: RefCell::default(),
+        }
+    }
+
     fn volumen(&self) -> Option<Arc<Volumen>> {
         match &*self.laden.borrow() {
             Laden::Da(v) => Some(v.clone()),
             _ => None,
         }
     }
+
+    fn wechsle(&self, serie: usize) {
+        self.farbe.set(if self.ueberlagert { Farbe::Glut } else { Farbe::Grau });
+        self.serie.set(serie);
+        self.fenster.set(None);
+        self.umkehren.set(None);
+        self.hat_suv.set(None);
+        self.berechnet.set(None);
+    }
+
+    /// Dunkel für viel ist beim PET in Grau üblich
+    fn dunkelt(&self) -> bool {
+        let ueblich = || !self.ueberlagert && self.farbe.get() == Farbe::Grau && self.volumen().is_some_and(|v| suv(&v).is_some());
+        self.umkehren.get().unwrap_or_else(ueblich)
+    }
+
+    /// Bildpunkt an einem Ort, wenn dort ein Messwert steht
+    fn bildpunkt(&self, ort: V3) -> Option<usize> {
+        let bild = self.bild.borrow();
+        let (s, werte) = bild.as_ref()?;
+        let [x, y] = s.punkt_von(ort).0.map(f64::round);
+        let innen = x >= 0.0 && y >= 0.0 && x < s.masse[0] as f64 && y < s.masse[1] as f64;
+        innen.then(|| y as usize * s.masse[0] + x as usize).filter(|n| werte[*n].is_finite())
+    }
+
+    /// Messwert an einem Ort des gezeigten Schnitts
+    fn wert(&self, ort: V3) -> Option<String> {
+        let (v, bild) = (self.volumen()?, self.bild.borrow());
+        let (s, werte) = bild.as_ref()?;
+        let (mut p, _) = s.punkt_von(ort);
+        // Entlang der Aufnahme den nächsten echten Bildpunkt nennen
+        let echt = echt(&v, s);
+        if echt {
+            p = s.punkt_von(v.gitter.ort(v.gitter.index(s.ort_von(p[0], p[1])).map(f64::round))).0;
+        }
+        let t = self.beschrifte(&v, werte[self.bildpunkt(s.ort_von(p[0], p[1]))?]);
+        Some(if echt { t } else { t + "\n(interpoliert)" })
+    }
+
+    fn beschrifte(&self, v: &Volumen, w: f32) -> String {
+        if suv(v).is_some() { format!("SUV {}", komma(w as f64, 2)) } else { format!("{} {}", zahl(w as f64), v.einheit) }
+    }
+
+    fn fenstertext(&self, f: Fenster) -> Option<String> {
+        let (v, von, bis) = (self.volumen()?, f.mitte - f.breite / 2.0, f.mitte + f.breite / 2.0);
+        Some(match suv(&v) {
+            Some(_) => format!("SUV {} bis {}", zahl(von), zahl(bis)),
+            None => format!("Fenster {} / {} {}", zahl(f.mitte), zahl(f.breite), v.einheit),
+        })
+    }
 }
 
-impl Drop for Feld {
+impl Drop for Inhalt {
     fn drop(&mut self) {
         if let Some(w) = self.wartet.take() {
             w.abort();
         }
+    }
+}
+
+struct Feld {
+    plan: Feldplan,
+    blick: Cell<Blick>,
+    /// Nur die Schicht ist bekannt; das Kreuz kommt in die Bildmitte, sobald das Volumen da ist
+    mittig: Cell<bool>,
+    grund: Inhalt,
+    /// Bei der Fusion das PET
+    auflage: Option<Inhalt>,
+    /// Gewünschter Blickwinkel der MIP in Grad
+    winkel: Cell<f64>,
+    /// Winkel des gezeigten Bilds. Beschriftung, Zeiger und Klick richten sich danach, bis das neue Bild da ist
+    gezeigt: Cell<f64>,
+}
+
+/// Ohne Zusatz ist immer das Grundbild gemeint
+impl std::ops::Deref for Feld {
+    type Target = Inhalt;
+    fn deref(&self) -> &Inhalt {
+        &self.grund
+    }
+}
+
+impl Feld {
+    fn ist_mip(&self) -> bool {
+        self.plan.rolle == Rolle::Mip
+    }
+
+    /// Richtung des Bilds nach rechts und unten im Patienten
+    fn achsen(&self) -> [V3; 2] {
+        if self.ist_mip() { mip::achsen(self.gezeigt.get()) } else { self.plan.ebene.achsen() }
+    }
+
+    /// Gewünschter Winkel in ganzen Grad
+    fn soll_winkel(&self) -> f64 {
+        self.winkel.get().round().rem_euclid(360.0)
+    }
+
+    /// Das Bild unter diesem Winkel ist da. Der Ausschnitt bleibt auf dem Schirm stehen, der Patient dreht sich um die Mitte
+    fn zeige_winkel(&self, winkel: f64) {
+        let alt = self.achsen();
+        self.gezeigt.set(winkel);
+        if let (Some(v), Some(m)) = (self.volumen(), self.blick.get().mitte) {
+            let (neu, vm) = (self.achsen(), v.gitter.ort(v.masse.map(|n| (n as f64 - 1.0) / 2.0)));
+            let d = std::array::from_fn(|k| m[k] - vm[k]);
+            let (a, b) = (skalar(d, alt[0]), skalar(d, alt[1]));
+            self.blick.set(Blick { mitte: Some(std::array::from_fn(|k| vm[k] + neu[0][k] * a + neu[1][k] * b)), ..self.blick.get() });
+        }
+    }
+
+    fn inhalte(&self) -> impl Iterator<Item = &Inhalt> {
+        std::iter::once(&self.grund).chain(&self.auflage)
+    }
+
+    /// Worum es im Feld geht: bei der Fusion das PET
+    fn oberster(&self) -> &Inhalt {
+        self.auflage.as_ref().unwrap_or(&self.grund)
     }
 }
 
@@ -89,6 +219,7 @@ enum Ziehen {
     Fenstern,
     Verschieben,
     Zoomen,
+    Drehen,
 }
 
 #[derive(Default)]
@@ -103,8 +234,14 @@ pub struct Innen {
     maus: Cell<Option<Punkt>>,
     rad: Cell<f64>,
     getrennt: Cell<bool>,
+    /// Dreht die MIP von selbst
+    film: RefCell<Option<glib::SourceId>>,
     /// Auch ohne gemeinsames Bezugssystem koppeln
     erzwungen: Cell<bool>,
+    /// Der Überlagerungen, 0 bis 1
+    deckkraft: Cell<f64>,
+    /// Zählt neue Anordnungen; ein begonnenes Ziehen gilt nur für die alte
+    belegung: Cell<u64>,
     rechnet: Cell<bool>,
     dauer: Cell<Duration>,
 }
@@ -119,6 +256,7 @@ impl ObjectSubclass for Innen {
 impl ObjectImpl for Innen {
     fn constructed(&self) {
         self.parent_constructed();
+        self.deckkraft.set(0.5);
         let o = self.obj();
         o.set_focusable(true);
         o.set_hexpand(true);
@@ -162,13 +300,23 @@ pub struct Feldzustand {
     pub je_mm: f64,
     pub hinweise: Vec<String>,
     pub gekoppelt: bool,
+    pub farbe: Farbe,
+    /// Serie, Fenster und Tiefe der Auflage; Tiefe None: nichts überlagert
+    pub auflage: Option<(usize, Option<Fenster>, Option<f64>)>,
+}
+
+/// Drehung der MIP je Raste des Mausrads und je Bild des Films, in Grad
+const SCHRITT: f64 = 6.0;
+
+fn gleicher_patient(serien: &[Serie], a: usize, b: usize) -> bool {
+    let person = |i: usize| serien.get(i).map(|s| (&s.patient_id, &s.patient));
+    person(a) == person(b)
 }
 
 /// Haben beide Serien dasselbe, bekannte Bezugssystem? Zwei Patienten nie, auch nicht bei gleicher Kennung.
 fn gleicher_bezug(serien: &[Serie], a: usize, b: usize) -> bool {
     let bezug = |i: usize| serien.get(i).map(|s| s.bezug.as_str()).filter(|b| !b.is_empty());
-    let person = |i: usize| serien.get(i).map(|s| (&s.patient_id, &s.patient));
-    a == b || (person(a) == person(b) && bezug(a).is_some_and(|x| bezug(b) == Some(x)))
+    a == b || (gleicher_patient(serien, a, b) && bezug(a).is_some_and(|x| bezug(b) == Some(x)))
 }
 
 /// Eine Stelle der mittleren Schicht
@@ -200,15 +348,16 @@ fn schnitt_bei(v: &Volumen, achsen: [V3; 2], punkt: V3) -> Option<Schnitt> {
             i[a] = i[a].round().clamp(0.0, letzte);
             v.gitter.ort(i)
         }
-        None => {
-            let (s, d) = (spanne(v, n), skalar(punkt, n));
-            if d < s.0 || d > s.1 {
-                return None;
-            }
-            punkt
-        }
+        None => return schnitt_durch(v, achsen, punkt),
     };
     Some(Schnitt::durch(v, achsen, ort, raster(v, achsen)))
+}
+
+/// Schnitt genau durch diesen Ort, zwischen den Schichten interpoliert. None: außerhalb der Aufnahme
+fn schnitt_durch(v: &Volumen, achsen: [V3; 2], ort: V3) -> Option<Schnitt> {
+    let n = kreuz(achsen[0], achsen[1]);
+    let (s, d) = (spanne(v, n), skalar(ort, n));
+    (d >= s.0 && d <= s.1).then(|| Schnitt::durch(v, achsen, ort, raster(v, achsen)))
 }
 
 /// Abstand der Schichten quer zum Bild
@@ -224,12 +373,16 @@ fn suv(v: &Volumen) -> Option<&[f64]> {
 impl Innen {
     /// (links, oben, Breite, Höhe) eines Feldes mit schmalem Rand zum Nachbarn
     fn flaeche(&self, i: usize) -> (f64, f64, f64, f64) {
+        let (x, y, b, t) = self.flaeche_mit_rand(i);
+        let rand = |ende: f64, ganz: i32| if ende < ganz as f64 - 0.5 { 3.0 } else { 0.0 };
+        (x, y, (b - rand(x + b, self.obj().width())).max(1.0), (t - rand(y + t, self.obj().height())).max(1.0))
+    }
+
+    fn flaeche_mit_rand(&self, i: usize) -> (f64, f64, f64, f64) {
         let (w, h) = (self.obj().width() as f64, self.obj().height() as f64);
         let f = self.felder.borrow();
         let Some([x, y, b, t]) = f.get(i).map(|f| f.plan.platz) else { return (0.0, 0.0, 1.0, 1.0) };
-        let (x, y, b, t) = if w >= h { (x * w, y * h, b * w, t * h) } else { (y * w, x * h, t * w, b * h) };
-        let rand = |ende: f64, ganz: f64| if ende < ganz - 0.5 { 3.0 } else { 0.0 };
-        (x, y, (b - rand(x + b, w)).max(1.0), (t - rand(y + t, h)).max(1.0))
+        if w >= h { (x * w, y * h, b * w, t * h) } else { (y * w, x * h, t * w, b * h) }
     }
 
     fn feld_bei(&self, p: Punkt) -> Option<usize> {
@@ -255,7 +408,7 @@ impl Innen {
         }
         if gleicher_bezug(&self.serien.borrow(), a.serie.get(), b.serie.get()) {
             Kopplung::Ja
-        } else if self.erzwungen.get() {
+        } else if self.erzwungen.get() && gleicher_patient(&self.serien.borrow(), a.serie.get(), b.serie.get()) {
             Kopplung::Erzwungen
         } else {
             Kopplung::Fremd
@@ -276,7 +429,9 @@ impl Innen {
     fn schaue(&self, i: usize, b: Blick) {
         let felder = self.felder.borrow();
         for j in self.gruppe(i) {
-            felder[j].blick.set(b);
+            // Ausschnitt und Maßstab einer MIP sind andere als die der Schichten; gemeinsam ist der Ort
+            let gleich = felder[i].ist_mip() == felder[j].ist_mip();
+            felder[j].blick.set(if gleich { b } else { Blick { punkt: b.punkt, ..felder[j].blick.get() } });
             felder[j].mittig.set(felder[i].mittig.get());
         }
         drop(felder);
@@ -284,24 +439,30 @@ impl Innen {
         self.obj().queue_draw();
     }
 
-    /// Mitte des Bildausschnitts und Bildschirmpunkte je mm. Eingepasst wird so, dass jede Serie der Gruppe in ihr Feld passt.
+    /// Mitte des Bildausschnitts und Bildschirmpunkte je mm. Eingepasst wird so, dass jede Serie der Gruppe in dieses Feld
+    /// passt: Gleich große Felder haben dann denselben Maßstab, ein größeres zeigt dasselbe größer.
     fn ausschnitt(&self, i: usize) -> Option<(V3, f64)> {
         let b = self.blick(i)?;
         let gruppe = self.gruppe(i);
         let felder = self.felder.borrow();
-        let volumen: Vec<(usize, Arc<Volumen>)> = gruppe.iter().filter_map(|j| Some((*j, felder[*j].volumen()?))).collect();
-        let (_, erstes) = volumen.first()?;
+        let mip = felder[i].ist_mip();
+        // Die MIP füllt ihr Feld nach dem eigenen Volumen und bleibt beim Drehen gleich groß
+        let volumen: Vec<Arc<Volumen>> = gruppe.iter().filter(|j| !mip || **j == i).filter(|j| mip || !felder[**j].ist_mip()).filter_map(|j| felder[*j].volumen()).collect();
+        let erstes = volumen.first()?;
         let mitte = erstes.gitter.ort(erstes.masse.map(|n| (n as f64 - 1.0) / 2.0));
+        let [r, u] = felder[i].achsen();
+        // Der Rand zum Nachbarn fehlt beim letzten Feld; hier zählt er überall, damit der Maßstab gleich ist
+        let (_, _, w, h) = self.flaeche_mit_rand(i);
+        let (w, h) = ((w - 3.0).max(1.0), (h - 3.0).max(1.0));
         let passt = volumen
             .iter()
-            .map(|(j, v)| {
-                let (_, _, w, h) = self.flaeche(*j);
+            .map(|v| {
                 let halb = |a: V3| {
                     let (s, m) = (spanne(v, a), skalar(mitte, a));
                     (s.1 - m).max(m - s.0).max(1e-3)
                 };
-                let [r, u] = felder[*j].plan.ebene.achsen();
-                (w / 2.0 / halb(r)).min(h / 2.0 / halb(u))
+                let quer = if mip { (0..12).map(|k| halb(mip::achsen(k as f64 * 15.0)[0])).fold(0.0, f64::max) } else { halb(r) };
+                (w / 2.0 / quer).min(h / 2.0 / halb(u))
             })
             .fold(f64::INFINITY, f64::min);
         Some((b.mitte.unwrap_or(mitte), passt * b.zoom))
@@ -309,7 +470,7 @@ impl Innen {
 
     fn auf_flaeche(&self, i: usize, ort: V3) -> Option<Punkt> {
         let (mitte, je) = self.ausschnitt(i)?;
-        let [r, u] = self.felder.borrow().get(i)?.plan.ebene.achsen();
+        let [r, u] = self.felder.borrow().get(i)?.achsen();
         let (x, y, w, h) = self.flaeche(i);
         let d: V3 = std::array::from_fn(|k| ort[k] - mitte[k]);
         Some((x + w / 2.0 + skalar(d, r) * je, y + h / 2.0 + skalar(d, u) * je))
@@ -318,7 +479,7 @@ impl Innen {
     /// Ort unter einer Stelle der Fläche, in der Tiefe des gewählten Punkts
     fn ort_bei(&self, i: usize, p: Punkt) -> Option<V3> {
         let (mitte, je) = self.ausschnitt(i)?;
-        let [r, u] = self.felder.borrow().get(i)?.plan.ebene.achsen();
+        let [r, u] = self.felder.borrow().get(i)?.achsen();
         let n = kreuz(r, u);
         let (x, y, w, h) = self.flaeche(i);
         let (a, b) = ((p.0 - x - w / 2.0) / je, (p.1 - y - h / 2.0) / je);
@@ -327,48 +488,104 @@ impl Innen {
         Some(std::array::from_fn(|k| mitte[k] + r[k] * a + u[k] * b + n[k] * tief))
     }
 
-    fn soll(&self, i: usize) -> Option<(Arc<Volumen>, Schnitt)> {
-        let f = self.felder.borrow();
-        let f = f.get(i)?;
-        let v = f.volumen()?;
-        let s = schnitt_bei(&v, f.plan.ebene.achsen(), f.blick.get().punkt)?;
-        Some((v, s))
+    /// Ort im Patienten, um den es an dieser Stelle geht: in der MIP der des Maximums, sonst der in der Schicht
+    fn treffer(&self, i: usize, p: Punkt) -> Option<V3> {
+        let ort = self.ort_bei(i, p)?;
+        let felder = self.felder.borrow();
+        let f = felder.get(i)?;
+        if !f.ist_mip() {
+            return Some(ort);
+        }
+        mip::ort(&*f.volumen()?, f.stellen.borrow().get(f.bildpunkt(ort)?).copied()?)
     }
 
-    /// Rechnet alle geänderten Felder und zeigt sie erst zusammen: Keines läuft den anderen nach
+    /// Dreht die MIP; ohne Bild gibt es nichts zu drehen
+    fn drehe(&self, i: usize, grad: f64) {
+        let felder = self.felder.borrow();
+        let Some(f) = felder.get(i).filter(|f| f.ist_mip() && f.bild.borrow().is_some()) else { return };
+        f.winkel.set((f.winkel.get() + grad).rem_euclid(360.0));
+        drop(felder);
+        self.rechne();
+    }
+
+    /// Dreht um ganze Schritte und rastet auf ihnen ein, damit „von vorn“ immer wieder erreichbar ist
+    fn drehe_schritte(&self, i: usize, um: f64) {
+        let Some(w) = self.felder.borrow().get(i).map(|f| f.winkel.get()) else { return };
+        self.drehe(i, ((w / SCHRITT + um).round() * SCHRITT) - w);
+    }
+
+    /// Was die Inhalte eines Feldes zeigen sollen, Grundbild zuerst
+    fn soll(&self, i: usize) -> Vec<Option<(Arc<Volumen>, Schnitt)>> {
+        let felder = self.felder.borrow();
+        let Some(f) = felder.get(i) else { return Vec::new() };
+        if f.ist_mip() {
+            return vec![f.volumen().and_then(|v| Some((mip::bild(&v, f.soll_winkel())?, v))).map(|(s, v)| (v, s))];
+        }
+        let achsen = f.achsen();
+        let grund = f.volumen().and_then(|v| Some((schnitt_bei(&v, achsen, f.blick.get().punkt)?, v))).map(|(s, v)| (v, s));
+        let mut z = vec![grund];
+        if let Some(a) = &f.auflage {
+            // Genau in der Ebene des Grundbilds: Die nächste PET-Schicht läge bis zu einem halben Abstand daneben
+            let darf = gleicher_bezug(&self.serien.borrow(), f.serie.get(), a.serie.get());
+            let ebene = z[0].as_ref().map(|(_, s)| s.ort).filter(|_| darf);
+            z.push(a.volumen().zip(ebene).and_then(|(v, ort)| Some((schnitt_durch(&v, achsen, ort)?, v))).map(|(s, v)| (v, s)));
+        }
+        z
+    }
+
+    /// Rechnet alle geänderten Bilder und zeigt sie erst zusammen: Keines läuft den anderen nach
     fn rechne(&self) {
         if self.rechnet.get() {
             return;
         }
-        let n = self.felder.borrow().len();
-        let soll: Vec<_> = (0..n).map(|i| self.soll(i)).collect();
-        let ist = |i: usize| self.felder.borrow()[i].bild.borrow().as_ref().map(|b| b.0);
-        if (0..n).all(|i| soll[i].as_ref().map(|s| s.1) == ist(i)) {
+        let felder = self.felder.borrow();
+        let soll: Vec<_> = (0..felder.len()).flat_map(|i| self.soll(i)).collect();
+        let ist: Vec<_> = felder.iter().flat_map(Feld::inhalte).map(|f| f.bild.borrow().as_ref().map(|b| b.0)).collect();
+        let mips: Vec<bool> = felder.iter().flat_map(|f| f.inhalte().map(|_| f.ist_mip())).collect();
+        let winkel: Vec<f64> = felder.iter().map(Feld::soll_winkel).collect();
+        drop(felder);
+        if soll.iter().map(|s| s.as_ref().map(|s| s.1)).eq(ist.iter().copied()) {
             return;
         }
-        let auftrag: Vec<_> = (0..n).map(|i| soll[i].clone().filter(|s| Some(s.1) != ist(i))).collect();
         let leer: Vec<bool> = soll.iter().map(Option::is_none).collect();
+        let auftrag: Vec<_> = soll.into_iter().zip(ist).zip(mips).map(|((s, ist), mip)| (s.filter(|s| Some(s.1) != ist), mip)).collect();
         self.rechnet.set(true);
         let (stand, beginn, schwach) = (self.stand.get(), Instant::now(), self.obj().downgrade());
         glib::spawn_future_local(async move {
             let r = gio::spawn_blocking(move || {
                 let nie = AtomicBool::new(false);
-                auftrag.into_iter().map(|a| a.and_then(|(v, s)| Some((s, schneide(&v, suv(&v), &s, &nie)?)))).collect::<Vec<_>>()
+                let eines = |((v, s), mip): ((Arc<Volumen>, Schnitt), bool)| {
+                    if mip {
+                        return mip::rechne(&v, suv(&v), &s).map(|m| (s, m.werte, m.stellen));
+                    }
+                    Some((s, schneide(&v, suv(&v), &s, &nie)?, Vec::new()))
+                };
+                auftrag.into_iter().map(|(a, mip)| a.and_then(|a| eines((a, mip)))).collect::<Vec<_>>()
             })
             .await;
-            let Some(o) = schwach.upgrade() else { return };
+            let Some(o) = schwach.upgrade() else { return crate::vorrat::raeume() };
             let ich = o.imp();
             ich.rechnet.set(false);
+            if ich.stand.get() != stand {
+                // Die Rechnung hielt bis eben Volumen fest, die niemand mehr zeigt
+                crate::vorrat::raeume();
+            }
             if ich.stand.get() == stand {
                 let felder = ich.felder.borrow();
+                let inhalte = felder.iter().flat_map(Feld::inhalte);
                 match r {
                     Ok(bilder) => {
-                        for (i, b) in bilder.into_iter().enumerate().filter(|(i, b)| b.is_some() || leer[*i]) {
-                            felder[i].bild.replace(b);
-                            felder[i].textur.replace(None);
+                        for ((f, b), _) in inhalte.zip(bilder).zip(leer).filter(|((_, b), leer)| b.is_some() || *leer) {
+                            let (bild, stellen) = b.map_or((None, Vec::new()), |(s, w, x)| (Some((s, w)), x));
+                            f.bild.replace(bild);
+                            f.stellen.replace(stellen);
+                            f.textur.replace(None);
+                        }
+                        for (f, w) in felder.iter().zip(winkel).filter(|(f, _)| f.ist_mip()) {
+                            f.zeige_winkel(w);
                         }
                     }
-                    Err(_) => felder.iter().for_each(|f| {
+                    Err(_) => inhalte.for_each(|f| {
                         f.bild.replace(None);
                         f.laden.replace(Laden::Fehler("Schnitt konnte nicht gerechnet werden".into()));
                     }),
@@ -381,16 +598,22 @@ impl Innen {
     }
 
     /// Lädt das Volumen eines Feldes; dieselbe Serie liegt auch in mehreren Feldern nur einmal im Speicher
-    fn lade(&self, i: usize) {
+    fn lade(&self, i: usize, auflage: bool) {
         self.stand.set(self.stand.get() + 1);
         let felder = self.felder.borrow();
-        let f = &felder[i];
+        let Some(f) = felder[i].inhalte().nth(auflage as usize) else { return };
         let (serien, serie) = (self.serien.borrow().clone(), f.serie.get());
         let eigene = self.quelle.upgrade().map(|q| q.eigene_von(serie)).unwrap_or_default();
         f.eigene.set(eigene);
         f.laden.replace(Laden::Laeuft);
         f.bild.replace(None);
+        f.stellen.take();
         f.textur.replace(None);
+        // Eine Auflage gehört zu genau diesem Grundbild
+        if let Some(a) = felder[i].auflage.as_ref().filter(|_| !auflage) {
+            a.bild.replace(None);
+            a.textur.replace(None);
+        }
         let schwach = self.obj().downgrade();
         let wartet = glib::spawn_future_local(async move {
             let r = crate::vorrat::hole(&serien, serie, eigene).await;
@@ -398,21 +621,24 @@ impl Innen {
             let ich = o.imp();
             {
                 let felder = ich.felder.borrow();
-                let f = &felder[i];
+                let (feld, Some(f)) = (&felder[i], felder[i].inhalte().nth(auflage as usize)) else { return };
                 f.wartet.take();
                 f.laden.replace(match r {
                     // Richtungen bedeuten bei Tieren etwas anderes, eine Kopplung nach Ort wäre irreführend
                     Ok(v) if v.tier => Laden::Fehler("Mehrere Felder gibt es nur für Menschen, die Richtungen sind bei Tieren andere".into()),
                     Ok(v) => {
-                        if f.mittig.get() {
-                            let [r, u] = f.plan.ebene.achsen();
-                            let (m, mut b) = (v.gitter.ort(v.masse.map(|n| (n as f64 - 1.0) / 2.0)), f.blick.get());
+                        if feld.mittig.get() && !auflage && !feld.ist_mip() {
+                            let [r, u] = feld.achsen();
+                            let (m, mut b) = (v.gitter.ort(v.masse.map(|n| (n as f64 - 1.0) / 2.0)), feld.blick.get());
                             let weg = skalar(b.punkt, kreuz(r, u)) - skalar(m, kreuz(r, u));
                             b.punkt = std::array::from_fn(|k| m[k] + kreuz(r, u)[k] * weg);
                             // Für alle, die mitlaufen: Ihre Bildfelder können andere Mitten haben
                             for j in ich.gruppe(i).into_iter().filter(|j| felder[*j].mittig.take()) {
                                 felder[j].blick.set(b);
                             }
+                        }
+                        if feld.ist_mip() && feld.mittig.get() && ich.gruppe(i).len() == 1 {
+                            feld.blick.set(Blick { punkt: v.gitter.ort(v.masse.map(|n| (n as f64 - 1.0) / 2.0)), ..feld.blick.get() });
                         }
                         // Ein Fenster in SUV gilt nicht für Bq/ml und umgekehrt
                         let suv = suv(&v).is_some();
@@ -435,52 +661,42 @@ impl Innen {
     }
 
     /// Geltendes Fenster und woher es kommt
-    fn fenster(&self, i: usize) -> Option<(Fenster, &'static str)> {
-        let f = self.felder.borrow();
-        let f = f.get(i)?;
-        if let Some(x) = f.fenster.get() {
+    fn fenster(&self, f: &Feld, inhalt: &Inhalt) -> Option<(Fenster, &'static str)> {
+        if let Some(x) = inhalt.fenster.get() {
             return Some((x, ""));
         }
-        let ct = self.serien.borrow().get(f.serie.get())?.modalitaet == "CT";
-        if ct {
+        if self.serien.borrow().get(inhalt.serie.get())?.modalitaet == "CT" {
             return f.plan.rolle.fenster().or(Rolle::Weichteil.fenster()).map(|x| (x, ""));
         }
-        if suv(&*f.volumen()?).is_some() {
+        if suv(&*inhalt.volumen()?).is_some() {
             return Some((PET_FENSTER, ""));
         }
-        Some((f.berechnet.get()?, " (berechnet)"))
+        Some((inhalt.berechnet.get()?, " (berechnet)"))
     }
 
-    fn dunkelt(&self, f: &Feld) -> bool {
-        f.umkehren.get().unwrap_or_else(|| f.volumen().is_some_and(|v| suv(&v).is_some()))
-    }
-
-    /// Wert dieses Feldes an einem Ort seiner gezeigten Schicht
-    fn wert(&self, i: usize, ort: V3) -> Option<String> {
+    /// Werte dieses Feldes unter dem Zeiger, der über Feld `von` steht; bei der Fusion beide
+    fn wert(&self, i: usize, von: usize, ort: V3) -> Option<String> {
         let felder = self.felder.borrow();
-        let f = felder.get(i)?;
-        let (v, bild) = (f.volumen()?, f.bild.borrow());
-        let (s, werte) = bild.as_ref()?;
-        let (mut p, _) = s.punkt_von(ort);
-        // Entlang der Aufnahme den nächsten echten Bildpunkt nennen
-        let echt = echt(&v, s);
-        if echt {
-            p = s.punkt_von(v.gitter.ort(v.gitter.index(s.ort_von(p[0], p[1])).map(f64::round))).0;
+        let (f, g) = (felder.get(i)?, felder.get(von)?);
+        if f.ist_mip() || g.ist_mip() {
+            // Ein Ort aus der MIP liegt meist nicht in der gezeigten Schicht, und einer aus der Schicht ist selten das
+            // Maximum seiner Linie: Jede Seite nennt nur ihren eigenen Wert
+            if i != von {
+                return None;
+            }
+            let punkt = f.bildpunkt(self.ort_bei(i, self.maus.get()?)?)?;
+            let bild = f.bild.borrow();
+            return Some(f.beschrifte(&*f.volumen()?, bild.as_ref()?.1[punkt]));
         }
-        let (x, y) = (p[0].round(), p[1].round());
-        if x < 0.0 || y < 0.0 || x >= s.masse[0] as f64 || y >= s.masse[1] as f64 {
-            return None;
-        }
-        let w = Some(werte[y as usize * s.masse[0] + x as usize] as f64).filter(|w| w.is_finite())?;
-        let t = if suv(&v).is_some() { format!("SUV {}", komma(w, 2)) } else { format!("{} {}", zahl(w), v.einheit) };
-        Some(if echt { t } else { t + "\n(interpoliert)" })
+        let z: Vec<String> = felder.get(i)?.inhalte().filter_map(|f| f.wert(ort)).collect();
+        (!z.is_empty()).then(|| z.join("\n"))
     }
 
     /// Ort unter dem Zeiger und das Feld, in dem er steht
     fn zeiger(&self) -> Option<(usize, V3)> {
         let m = self.maus.get()?;
         let i = self.feld_bei(m)?;
-        Some((i, self.ort_bei(i, m)?))
+        Some((i, self.treffer(i, m)?))
     }
 
     /// Einschränkungen, die immer im Feld stehen
@@ -493,7 +709,11 @@ impl Innen {
             Laden::Laeuft => z.push("Bilder werden geladen …".into()),
             Laden::Fehler(e) => z.push(format!("Geht hier nicht: {e}")),
             Laden::Da(v) => {
-                if schnitt_bei(v, f.plan.ebene.achsen(), f.blick.get().punkt).is_none() {
+                if f.ist_mip() {
+                    if mip::bild(v, f.soll_winkel()).is_none() {
+                        z.push("MIP geht nur, wenn die Schichten quer zur Längsachse stehen".into());
+                    }
+                } else if schnitt_bei(v, f.achsen(), f.blick.get().punkt).is_none() {
                     z.push("Diese Serie hat hier keine Schicht".into());
                 }
                 z.extend(v.hinweise.iter().map(|h| h.to_string()));
@@ -505,10 +725,38 @@ impl Innen {
         if f.eigene.get().aendert_suv() {
             z.push(GEAENDERT.into());
         }
+        if let Some(a) = &f.auflage {
+            let gleich = gleicher_bezug(&serien, f.serie.get(), a.serie.get());
+            match &*a.laden.borrow() {
+                _ if !gleicher_patient(&serien, f.serie.get(), a.serie.get()) => z.push("Keine Überlagerung: Name oder Patientennummer von CT und PET verschieden".into()),
+                _ if !gleich => z.push("Keine Überlagerung: CT und PET haben kein gemeinsames Bezugssystem".into()),
+                Laden::Laeuft => z.push("PET wird geladen …".into()),
+                Laden::Fehler(e) => z.push(format!("Keine Überlagerung: {e}")),
+                Laden::Da(v) => {
+                    let ort = f.volumen().and_then(|g| schnitt_bei(&g, f.achsen(), f.blick.get().punkt));
+                    if ort.is_some_and(|s| schnitt_durch(v, f.achsen(), s.ort).is_none()) {
+                        z.push("Das PET hat hier keine Schicht".into());
+                    }
+                    z.extend(v.hinweise.iter().map(|h| format!("PET: {h}")));
+                    if let Some(Err(e)) = &v.suv {
+                        z.push(format!("Kein SUV: {e}"));
+                    }
+                }
+            }
+            if let (Some(ct), Some(pet)) = (serien.get(f.serie.get()), serien.get(a.serie.get()))
+                && gleich
+                && ct.studie_uid != pet.studie_uid
+            {
+                z.push(format!("PET aus anderer Untersuchung ({})", if pet.datum.is_empty() { "ohne Datum" } else { &pet.datum }));
+            }
+            if gleich && a.eigene.get().aendert_suv() {
+                z.push(GEAENDERT.into());
+            }
+        }
         let von = |f: &Feld| serien.get(f.serie.get());
         if let (Some(a), Some(b)) = (von(f), von(&felder[0])) {
             if (&a.patient, &a.patient_id) != (&b.patient, &b.patient_id) {
-                z.push("Anderer Patient als im ersten Feld".into());
+                z.push("Name oder Patientennummer anders als im ersten Feld".into());
             } else if a.studie_uid != b.studie_uid {
                 z.push(format!("Andere Untersuchung als im ersten Feld ({})", if a.datum.is_empty() { "ohne Datum" } else { &a.datum }));
             }
@@ -518,7 +766,8 @@ impl Innen {
             z.push("Von Hand gekoppelt, gleiche Lage ist nicht gesichert".into());
         } else if andere(Kopplung::Fremd) {
             let unbekannt = von(f).is_some_and(|s| s.bezug.is_empty());
-            z.push(if unbekannt { "Bezugssystem unbekannt, läuft nicht mit" } else { "Kein gemeinsames Bezugssystem, läuft nicht mit" }.into());
+            let person = (0..felder.len()).any(|j| self.kopplung(i, j) == Kopplung::Fremd && gleicher_patient(&serien, f.serie.get(), felder[j].serie.get()));
+            z.push(if !person { "Andere Patientenangaben, läuft nicht mit" } else if unbekannt { "Bezugssystem unbekannt, läuft nicht mit" } else { "Kein gemeinsames Bezugssystem, läuft nicht mit" }.into());
         }
         if i == 0 {
             if let Some(q) = self.quelle.upgrade() {
@@ -557,22 +806,30 @@ impl Innen {
         let weiss = gdk::RGBA::new(0.95, 0.95, 0.95, 1.0);
         let orange = gdk::RGBA::new(1.0, 0.7, 0.3, 1.0);
         let bild = f.bild.borrow();
-        let fenster = self.fenster(i);
-        if let (Some((schnitt, werte)), Some((fe, _)), Some((_, je))) = (bild.as_ref(), fenster, self.ausschnitt(i)) {
-            let t = f
+        for inhalt in f.inhalte() {
+            let bild = inhalt.bild.borrow();
+            let (Some((schnitt, werte)), Some((fe, _)), Some((_, je))) = (bild.as_ref(), self.fenster(f, inhalt), self.ausschnitt(i)) else { continue };
+            let t = inhalt
                 .textur
                 .borrow_mut()
                 .get_or_insert_with(|| {
                     let [b, h] = schnitt.masse;
-                    let g = glib::Bytes::from_owned(grau(werte, fe, self.dunkelt(f)));
-                    gdk::MemoryTexture::new(b as i32, h as i32, gdk::MemoryFormat::G8, &g, b).upcast()
+                    let g = glib::Bytes::from_owned(faerbe(werte, fe, inhalt.dunkelt(), inhalt.farbe.get(), inhalt.ueberlagert));
+                    gdk::MemoryTexture::new(b as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &g, b * 4).upcast()
                 })
                 .clone();
             // Lage aus dem Ort im Patienten: So liegen verschieden große Bildfelder richtig zueinander
             if let Some((l, ob)) = self.auf_flaeche(i, schnitt.ort_von(-0.5, -0.5)) {
                 let (bw, bh) = (schnitt.masse[0] as f64 * schnitt.punkt[0] * je, schnitt.masse[1] as f64 * schnitt.punkt[1] * je);
-                let filter = if je * schnitt.punkt[0] > 8.0 { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
+                let nah = je * schnitt.punkt[0] > 8.0 && !inhalt.ueberlagert;
+                let filter = if nah { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
+                if inhalt.ueberlagert {
+                    s.push_opacity(self.deckkraft.get());
+                }
                 s.append_scaled_texture(&t, filter, &graphene::Rect::new(l as f32, ob as f32, bw as f32, bh as f32));
+                if inhalt.ueberlagert {
+                    s.pop();
+                }
             }
         }
         // Fadenkreuz am gewählten Punkt, in der Mitte offen. Der Zeiger der anderen Felder erscheint als kleines Kreuz.
@@ -589,7 +846,9 @@ impl Innen {
             kreuz_an(f.blick.get().punkt, 10.0, 26.0, &gdk::RGBA::new(0.4, 0.9, 0.5, 0.8));
         }
         let hier = zeiger.filter(|(j, _)| self.gruppe(*j).contains(&i));
-        if let Some((j, ort)) = hier.filter(|z| z.0 != i && bild.is_some()) {
+        // Ein Ort aus der MIP liegt meist nicht in der gezeigten Schicht, dort stünde das Kreuz falsch
+        let in_schicht = |j: usize| f.ist_mip() || !felder[j].ist_mip();
+        if let Some((j, ort)) = hier.filter(|z| z.0 != i && bild.is_some() && in_schicht(z.0)) {
             debug_assert_ne!(i, j);
             kreuz_an(ort, 0.0, 6.0, &gelb);
         }
@@ -598,19 +857,39 @@ impl Innen {
         let Some(serie) = serien.get(f.serie.get()) else { return };
         // Name der Rolle nur, wenn die Serie auch dazu passt
         // und ihr Fenster nicht verstellt ist
-        let passt = serie.modalitaet == f.plan.rolle.modalitaet() && (serie.modalitaet != "CT" || f.fenster.get().is_none());
-        let rolle = if passt { f.plan.rolle.name() } else { &serie.modalitaet };
-        let mut kopf = rolle.to_string();
-        let [r, u] = f.plan.ebene.achsen();
+        let passt = serie.modalitaet == f.plan.rolle.modalitaet() && (serie.modalitaet != "CT" || f.auflage.is_some() || f.fenster.get().is_none());
+        let mut kopf = match f.plan.rolle {
+            _ if passt => f.plan.rolle.name().to_string(),
+            Rolle::Mip => format!("{}-MIP", serie.modalitaet),
+            _ => serie.modalitaet.clone(),
+        };
+        let [r, u] = f.achsen();
         let (titel, buchstabe) = name(f.plan.ebene);
-        if let Some((schnitt, _)) = bild.as_ref() {
+        if f.ist_mip() {
+            let w = f.gezeigt.get();
+            let seite = match w {
+                0.0 => "von vorn, ",
+                90.0 => "von links, ",
+                180.0 => "von hinten, ",
+                270.0 => "von rechts, ",
+                _ => "",
+            };
+            kopf += &format!("\n{seite}{}°", zahl(w));
+        } else if let Some((schnitt, _)) = bild.as_ref() {
             kopf += &format!("\n{titel}, {buchstabe} {} mm", komma(skalar(schnitt.ort, kreuz(r, u)), 1));
             if f.volumen().is_some_and(|v| !echt(&v, schnitt)) {
                 kopf += "\ninterpoliert";
             }
+            if let Some(a) = &f.auflage
+                && a.volumen().zip(a.bild.borrow().as_ref()).is_some_and(|(v, b)| !echt(&v, &b.0))
+            {
+                kopf += "\nPET interpoliert";
+            }
         }
         if q.beschriftung() {
-            kopf += &format!("\n{}", if serie.name.is_empty() { "Ohne Bezeichnung" } else { &serie.name });
+            for x in f.inhalte().filter_map(|x| serien.get(x.serie.get())) {
+                kopf += &format!("\n{}", if x.name.is_empty() { "Ohne Bezeichnung" } else { &x.name });
+            }
         }
         let aktiv = i == self.ziel();
         let breite = ((flaeche.2 * 0.55) as i32).max(80);
@@ -641,21 +920,23 @@ impl Innen {
         }
 
         // Messwert und Fenster mit Einheit
-        let mut unten: Vec<String> = hier.and_then(|(_, ort)| self.wert(i, ort)).into_iter().collect();
-        if let Some((fe, zusatz)) = fenster {
-            let v = f.volumen();
-            unten.push(match v.as_deref() {
-                Some(v) if suv(v).is_some() => format!("SUV {} bis {}{zusatz}", zahl(fe.mitte - fe.breite / 2.0), zahl(fe.mitte + fe.breite / 2.0)),
-                Some(v) => format!("Fenster {} / {} {}{zusatz}", zahl(fe.mitte), zahl(fe.breite), v.einheit),
-                None => String::new(),
-            });
+        let mut unten: Vec<String> = hier.and_then(|(j, ort)| self.wert(i, j, ort)).into_iter().collect();
+        for x in f.inhalte() {
+            let Some((fe, zusatz)) = self.fenster(f, x).filter(|_| !x.ueberlagert || x.bild.borrow().is_some()) else { continue };
+            let deckt = if x.ueberlagert { format!(", Deckkraft {} %", (self.deckkraft.get() * 100.0).round()) } else { String::new() };
+            unten.extend(x.fenstertext(fe).map(|t| t + &deckt + zusatz));
+            if x.farbe.get() != Farbe::Grau && x.bild.borrow().is_some() {
+                self.zeichne_balken(s, flaeche, fe, x);
+            }
         }
         schrift(&*o, s, flaeche, unten.join("\n").trim_end(), 0.0, 1.0, &weiss);
         if q.beschriftung() && bild.is_some() {
             let lage = Lage { ort: [0.0; 3], rechts: r, unten: u };
             let [li, re, ob, un] = lage.raender();
             // Oben und unten steht Text in den Ecken; diese beiden liegen deshalb etwas tiefer und höher
-            for (t, x, y) in [(li, 0.0, 0.5), (re, 1.0, 0.5), (ob, 0.5, 0.16), (un, 0.5, 0.88)] {
+            // Die MIP füllt die ganze Höhe, dort lägen sie auf dem Patienten
+            let (hoch, tief) = if f.ist_mip() { (0.0, 1.0) } else { (0.16, 0.88) };
+            for (t, x, y) in [(li, 0.0, 0.5), (re, 1.0, 0.5), (ob, 0.5, hoch), (un, 0.5, tief)] {
                 schrift(&*o, s, flaeche, &t, x, y, &gelb);
             }
         }
@@ -671,19 +952,40 @@ impl Innen {
         }
     }
 
+    /// Farbskala rechts unten mit den Werten an den Enden
+    fn zeichne_balken(&self, s: &gtk::Snapshot, (x, y, w, h): (f64, f64, f64, f64), fe: Fenster, inhalt: &Inhalt) {
+        let (hoehe, breite) = ((h * 0.25).min(140.0), 10.0);
+        if hoehe < 40.0 {
+            return;
+        }
+        let stufen: Vec<f32> = (0..256).rev().map(|i| i as f32).collect();
+        let g = glib::Bytes::from_owned(faerbe(&stufen, Fenster { mitte: 127.5, breite: 255.0 }, inhalt.dunkelt(), inhalt.farbe.get(), false));
+        let t = gdk::MemoryTexture::new(1, 256, gdk::MemoryFormat::R8g8b8a8, &g, 4);
+        let (l, o) = (x + w - breite - 12.0, y + h - hoehe - 20.0);
+        s.append_texture(&t, &graphene::Rect::new(l as f32, o as f32, breite as f32, hoehe as f32));
+        for (wert, mitte) in [(fe.mitte + fe.breite / 2.0, o), (fe.mitte - fe.breite / 2.0, o + hoehe)] {
+            let p = self.obj().create_pango_layout(Some(&zahl(wert)));
+            let (tw, th) = p.pixel_size();
+            crate::ansicht::schriftzug(s, &p, (l - 6.0 - tw as f64) as f32, (mitte - th as f64 / 2.0) as f32, &gdk::RGBA::new(0.95, 0.95, 0.95, 1.0));
+        }
+    }
+
     /// Zur nächsten Schicht dieses Feldes; die anderen zeigen denselben Ort
     fn blaettere(&self, i: usize, um: f64) {
+        if self.felder.borrow().get(i).is_some_and(Feld::ist_mip) {
+            return self.drehe_schritte(i, um);
+        }
         let Some(mut b) = self.blick(i) else { return };
         let gruppe = self.gruppe(i);
         let felder = self.felder.borrow();
         let Some(v) = felder[i].volumen() else { return };
-        let [r, u] = felder[i].plan.ebene.achsen();
+        let [r, u] = felder[i].achsen();
         let n = kreuz(r, u);
         let schritt = schichtabstand(&v, n);
         // Von der Mitte der gezeigten Schicht aus, damit nie eine übersprungen wird
         let von = schnitt_bei(&v, [r, u], b.punkt).map_or(skalar(b.punkt, n), |s| skalar(s.ort, n));
         // Bis zum Ende der längsten Serie der Gruppe, denn dort zeigt noch ein anderes Feld etwas
-        let grenzen = gruppe.iter().filter_map(|j| felder[*j].volumen()).map(|v| (spanne(&v, n), schichtabstand(&v, n) / 2.0));
+        let grenzen = gruppe.iter().filter(|j| !felder[**j].ist_mip()).filter_map(|j| felder[*j].volumen()).map(|v| (spanne(&v, n), schichtabstand(&v, n) / 2.0));
         let (a, z) = grenzen.fold((f64::INFINITY, f64::NEG_INFINITY), |g, (s, h)| (g.0.min(s.0 + h), g.1.max(s.1 - h)));
         // Im Bild nach unten heißt auf axialen Bildern fußwärts
         let ziel = (von - um * schritt).clamp(a.min(z), z.max(a));
@@ -693,8 +995,8 @@ impl Innen {
         self.schaue(i, b);
     }
 
-    fn klick(&self, i: usize, p: Punkt) {
-        if let (Some(mut b), Some(ort)) = (self.blick(i), self.ort_bei(i, p)) {
+    fn springe(&self, i: usize, ort: V3) {
+        if let Some(mut b) = self.blick(i) {
             b.punkt = ort;
             self.felder.borrow()[i].mittig.set(false);
             self.schaue(i, b);
@@ -713,19 +1015,21 @@ impl Innen {
 
     fn verschiebe(&self, i: usize, dx: f64, dy: f64) {
         let (Some(mut b), Some((mitte, je))) = (self.blick(i), self.ausschnitt(i)) else { return };
-        let [r, u] = self.felder.borrow()[i].plan.ebene.achsen();
+        let [r, u] = self.felder.borrow()[i].achsen();
         b.mitte = Some(std::array::from_fn(|k| mitte[k] - (r[k] * dx + u[k] * dy) / je));
         self.schaue(i, b);
     }
 
-    fn fenstere(&self, i: usize, dx: f64, dy: f64) {
-        let Some((f, _)) = self.fenster(i) else { return };
+    fn fenstere(&self, i: usize, dx: f64, dy: f64, grund: bool) {
         let felder = self.felder.borrow();
-        let richtung = if self.dunkelt(&felder[i]) { -1.0 } else { 1.0 };
+        let Some(feld) = felder.get(i) else { return };
+        let x = if grund { &feld.grund } else { feld.oberster() };
+        let Some((f, _)) = self.fenster(feld, x) else { return };
+        let richtung = if x.dunkelt() { -1.0 } else { 1.0 };
         // Wie im Einzelbild
         let breite = (f.breite * (dx / 250.0).exp()).clamp(1e-6, 1e9);
-        felder[i].fenster.set(Some(Fenster { breite, mitte: f.mitte + dy * f.breite / 400.0 * richtung }));
-        felder[i].textur.replace(None);
+        x.fenster.set(Some(Fenster { breite, mitte: f.mitte + dy * f.breite / 400.0 * richtung }));
+        x.textur.replace(None);
         self.obj().queue_draw();
     }
 }
@@ -751,27 +1055,22 @@ impl Felder {
         };
         let felder = plan.iter().zip(belegung).map(|(p, s)| Feld {
             plan: *p,
-            serie: Cell::new(*s),
-            eigene: Cell::default(),
-            laden: RefCell::default(),
-            wartet: RefCell::default(),
             blick: Cell::new(blick(*s).0),
             mittig: Cell::new(blick(*s).1),
-            fenster: Cell::default(),
-            berechnet: Cell::default(),
-            umkehren: Cell::default(),
-            hat_suv: Cell::default(),
-            bild: RefCell::default(),
-            textur: RefCell::default(),
+            grund: Inhalt::neu(*s, false),
+            winkel: Cell::default(),
+            gezeigt: Cell::default(),
+            auflage: (p.rolle == Rolle::Fusion).then(|| auflage(&serien, *s, belegung)).flatten().map(|a| Inhalt::neu(a, true)),
         });
         let felder: Vec<_> = felder.collect();
         drop(i.felder.replace(felder));
         i.serien.replace(serien);
+        i.belegung.set(i.belegung.get() + 1);
         i.aktiv.set(0);
         i.getrennt.set(false);
         i.erzwungen.set(false);
         i.stand.set(i.stand.get() + 1);
-        (0..belegung.len()).for_each(|k| i.lade(k));
+        (0..belegung.len()).for_each(|k| [false, true].into_iter().for_each(|a| i.lade(k, a)));
         self.queue_draw();
     }
 
@@ -781,6 +1080,7 @@ impl Felder {
         i.stand.set(i.stand.get() + 1);
         drop(i.felder.take());
         i.serien.take();
+        self.halte_film_an();
         i.getrennt.set(false);
         i.erzwungen.set(false);
         crate::vorrat::raeume();
@@ -795,33 +1095,47 @@ impl Felder {
         let i = self.imp();
         let Some(q) = i.quelle.upgrade() else { return };
         // Geänderte PET-Angaben gelten sofort auch hier
-        let neu: Vec<usize> = i.felder.borrow().iter().enumerate().filter(|(_, f)| f.eigene.get() != q.eigene_von(f.serie.get())).map(|x| x.0).collect();
-        neu.into_iter().for_each(|k| i.lade(k));
+        let mut neu = Vec::new();
+        for (k, f) in i.felder.borrow().iter().enumerate() {
+            neu.extend(f.inhalte().filter(|f| f.eigene.get() != q.eigene_von(f.serie.get())).map(|x| (k, x.ueberlagert)));
+        }
+        neu.into_iter().for_each(|(k, a)| i.lade(k, a));
         self.queue_draw();
     }
 
-    /// Hängt eine andere Serie in ein Feld
+    /// Hängt eine andere Serie in ein Feld, ein PET bei der Fusion als Auflage
     pub fn setze_serie(&self, feld: usize, serie: usize) {
         let i = self.imp();
-        if feld >= i.felder.borrow().len() || i.felder.borrow()[feld].serie.get() == serie || serie >= i.serien.borrow().len() {
-            return;
-        }
-        {
-            let f = &i.felder.borrow()[feld];
-            f.serie.set(serie);
-            f.fenster.set(None);
-            f.umkehren.set(None);
-            f.hat_suv.set(None);
-            f.berechnet.set(None);
+        let Some(pet) = i.serien.borrow().get(serie).map(|s| s.modalitaet == "PT") else { return };
+        let auflage = {
+            let felder = i.felder.borrow();
+            let Some(f) = felder.get(feld) else { return };
+            let (x, auflage) = f.auflage.as_ref().filter(|_| pet).map_or((&f.grund, false), |a| (a, true));
+            if x.serie.get() == serie {
+                return;
+            }
+            x.wechsle(serie);
+            auflage
+        };
+        if auflage {
+            i.lade(feld, true);
+            return self.queue_draw();
         }
         // Läuft es mit, übernimmt es den Blick der anderen; sonst beginnt es in der Mitte seiner Serie
-        let andere = i.gruppe(feld).into_iter().find(|j| *j != feld).and_then(|j| Some((i.blick(j)?, i.felder.borrow()[j].mittig.get())));
+        let andere = {
+            let (gruppe, felder) = (i.gruppe(feld), i.felder.borrow());
+            let gleich = |j: &usize| felder[*j].ist_mip() == felder[feld].ist_mip();
+            let mut andere = gruppe.into_iter().filter(|j| *j != feld).collect::<Vec<_>>();
+            andere.sort_by_key(|j| !gleich(j));
+            // Zwischen MIP und Schicht ist nur der Ort gemeinsam
+            andere.first().map(|j| (felder[*j].blick.get(), felder[*j].mittig.get(), gleich(j))).map(|(b, m, g)| (if g { b } else { Blick { mitte: None, zoom: 1.0, ..b } }, m))
+        };
         let eigener = mittlere_schicht(&i.serien.borrow()[serie]).map(|punkt| Blick { punkt, mitte: None, zoom: 1.0 });
         if let Some((b, mittig)) = andere.or(eigener.map(|b| (b, true))) {
             i.felder.borrow()[feld].blick.set(b);
             i.felder.borrow()[feld].mittig.set(mittig);
         }
-        i.lade(feld);
+        i.lade(feld, false);
         self.queue_draw();
     }
 
@@ -834,6 +1148,18 @@ impl Felder {
         let i = self.imp();
         let f = i.felder.borrow();
         f.get(i.ziel()).map(|f| (f.serie.get(), Start { punkt: f.blick.get().punkt, mittig: f.mittig.get() }))
+    }
+
+    /// Die Serie, um die es im aktiven Feld geht: bei der Fusion das PET
+    pub fn aktive_auflage(&self) -> Option<usize> {
+        let i = self.imp();
+        i.felder.borrow().get(i.ziel()).map(|f| f.oberster().serie.get())
+    }
+
+    /// Modalität, für die die Zifferntasten gelten: bei der Fusion das PET, wie beim Ziehen
+    pub fn ziffern(&self) -> Option<String> {
+        let serie = self.aktive_auflage()?;
+        self.imp().serien.borrow().get(serie).map(|s| s.modalitaet.clone())
     }
 
     /// Feld, Serie und Text: eine Serie, die statt der gewählten ins Lungenfeld passen könnte
@@ -874,7 +1200,48 @@ impl Felder {
         let k = i.ziel();
         if let Some(b) = i.blick(k) {
             i.schaue(k, b);
+            // Eine MIP gibt nur den Ort weiter; die Schichten gleichen sich untereinander an
+            let art = |j: usize| i.felder.borrow()[j].ist_mip();
+            if let Some(j) = i.gruppe(k).into_iter().find(|j| art(*j) != art(k))
+                && let Some(b) = i.blick(j)
+            {
+                i.schaue(j, b);
+            }
         }
+    }
+
+    /// Dreht die MIP von selbst, ein Umlauf in 6 s; noch einmal hält an. false: Hier gibt es keine
+    pub fn film(&self) -> bool {
+        if self.halte_film_an() {
+            return true;
+        }
+        let i = self.imp();
+        if !i.felder.borrow().iter().any(Feld::ist_mip) {
+            return false;
+        }
+        let a = self.downgrade();
+        let uhr = glib::timeout_add_local(Duration::from_millis(100), move || {
+            let Some(a) = a.upgrade() else { return glib::ControlFlow::Break };
+            let i = a.imp();
+            // Lieber langsamer drehen als Aufträge stauen
+            let zu_sehen = a.is_mapped() && !a.root().and_downcast::<gtk::Window>().is_some_and(|w| w.is_suspended());
+            if zu_sehen && !i.rechnet.get() {
+                let alle: Vec<usize> = i.felder.borrow().iter().enumerate().filter(|(_, f)| f.ist_mip()).map(|x| x.0).collect();
+                alle.into_iter().for_each(|k| i.drehe_schritte(k, 1.0));
+            }
+            glib::ControlFlow::Continue
+        });
+        i.film.replace(Some(uhr));
+        true
+    }
+
+    fn halte_film_an(&self) -> bool {
+        self.imp().film.take().map(glib::SourceId::remove).is_some()
+    }
+
+    /// Winkel, unter dem die erste MIP gerade zu sehen ist
+    pub fn winkel(&self) -> Option<f64> {
+        self.imp().felder.borrow().iter().find(|f| f.ist_mip()).map(|f| f.gezeigt.get())
     }
 
     /// Fenster des aktiven Feldes, wenn es zu seiner Serie passt
@@ -883,11 +1250,12 @@ impl Felder {
         let k = i.ziel();
         let felder = i.felder.borrow();
         let Some(feld) = felder.get(k) else { return };
-        let passt = i.serien.borrow().get(feld.serie.get()).is_some_and(|s| s.modalitaet == modalitaet);
+        let serien = i.serien.borrow();
+        let Some(x) = feld.inhalte().find(|x| serien.get(x.serie.get()).is_some_and(|s| s.modalitaet == modalitaet)) else { return };
         // Ohne SUV wären es Bq/ml
-        if passt && (modalitaet != "PT" || feld.volumen().is_some_and(|v| suv(&v).is_some())) {
-            feld.fenster.set(Some(f));
-            feld.textur.replace(None);
+        if modalitaet != "PT" || x.volumen().is_some_and(|v| suv(&v).is_some()) {
+            x.fenster.set(Some(f));
+            x.textur.replace(None);
             self.queue_draw();
         }
     }
@@ -895,12 +1263,15 @@ impl Felder {
     pub fn fenster_vorgabe(&self) {
         let i = self.imp();
         if let Some(f) = i.felder.borrow().get(i.ziel()) {
-            f.fenster.set(None);
-            f.textur.replace(None);
+            for x in f.inhalte() {
+                x.fenster.set(None);
+                x.textur.replace(None);
+            }
             self.queue_draw();
         }
     }
 
+    /// Bei der Fusion das Grundbild
     pub fn umkehren(&self) {
         let i = self.imp();
         if let Some(f) = i.felder.borrow().get(i.ziel()) {
@@ -908,10 +1279,31 @@ impl Felder {
             if f.volumen().is_none() {
                 return;
             }
-            f.umkehren.set(Some(!i.dunkelt(f)));
+            f.umkehren.set(Some(!f.dunkelt()));
             f.textur.replace(None);
             self.queue_draw();
         }
+    }
+
+    /// Farbtabelle des aktiven Feldes, bei der Fusion des PET
+    pub fn setze_farbe(&self, farbe: Farbe) {
+        let i = self.imp();
+        if let Some(f) = i.felder.borrow().get(i.ziel()) {
+            let x = f.oberster();
+            x.farbe.set(farbe);
+            x.umkehren.set(None);
+            x.textur.replace(None);
+            self.queue_draw();
+        }
+    }
+
+    pub fn deckkraft(&self) -> f64 {
+        self.imp().deckkraft.get()
+    }
+
+    pub fn setze_deckkraft(&self, d: f64) {
+        self.imp().deckkraft.set(d.clamp(0.0, 1.0));
+        self.queue_draw();
     }
 
     pub fn einpassen(&self) {
@@ -919,6 +1311,9 @@ impl Felder {
         let k = i.ziel();
         if let Some(b) = i.blick(k) {
             i.schaue(k, Blick { mitte: None, zoom: 1.0, ..b });
+            // Die MIP zeigt dann auch wieder von vorn
+            let w = i.felder.borrow()[k].winkel.get();
+            i.drehe(k, -w);
         }
     }
 
@@ -928,16 +1323,18 @@ impl Felder {
         (0..i.felder.borrow().len())
             .map(|k| {
                 let f = &i.felder.borrow()[k];
-                let [r, u] = f.plan.ebene.achsen();
+                let [r, u] = f.achsen();
                 Feldzustand {
                     serie: f.serie.get(),
                     blick: f.blick.get(),
-                    tiefe: f.bild.borrow().as_ref().map(|b| skalar(b.0.ort, kreuz(r, u))),
-                    wert: zeiger.filter(|(j, _)| i.gruppe(*j).contains(&k)).and_then(|(_, ort)| i.wert(k, ort)),
-                    fenster: i.fenster(k).map(|x| x.0),
+                    tiefe: f.bild.borrow().as_ref().filter(|_| !f.ist_mip()).map(|b| skalar(b.0.ort, kreuz(r, u))),
+                    wert: zeiger.filter(|(j, _)| i.gruppe(*j).contains(&k)).and_then(|(j, ort)| i.wert(k, j, ort)),
+                    fenster: i.fenster(f, f).map(|x| x.0),
                     je_mm: i.ausschnitt(k).map_or(0.0, |a| a.1),
                     hinweise: i.hinweise(k),
                     gekoppelt: i.gruppe(k).len() > 1,
+                    farbe: f.oberster().farbe.get(),
+                    auflage: f.auflage.as_ref().map(|a| (a.serie.get(), i.fenster(f, a).map(|x| x.0), a.bild.borrow().as_ref().map(|b| skalar(b.0.ort, kreuz(r, u))))),
                 }
             })
             .collect()
@@ -955,7 +1352,9 @@ impl Felder {
         !felder.is_empty()
             && !i.rechnet.get()
             && felder.iter().enumerate().all(|(k, f)| {
-                !matches!(&*f.laden.borrow(), Laden::Laeuft) && i.soll(k).map(|s| s.1) == f.bild.borrow().as_ref().map(|b| b.0)
+                f.inhalte().zip(i.soll(k)).all(|(f, soll)| {
+                    !matches!(&*f.laden.borrow(), Laden::Laeuft) && soll.map(|s| s.1) == f.bild.borrow().as_ref().map(|b| b.0)
+                })
             })
     }
 
@@ -967,7 +1366,7 @@ impl Felder {
     /// Zahl der verschiedenen Volumen im Speicher
     pub fn volumen(&self) -> Vec<Weak<Volumen>> {
         let mut v: Vec<Weak<Volumen>> = Vec::new();
-        for w in self.imp().felder.borrow().iter().filter_map(|f| f.volumen()) {
+        for w in self.imp().felder.borrow().iter().flat_map(Feld::inhalte).filter_map(Inhalt::volumen) {
             if !v.iter().any(|x| x.as_ptr() == Arc::as_ptr(&w)) {
                 v.push(Arc::downgrade(&w));
             }
@@ -1035,25 +1434,36 @@ impl Felder {
             let z = gtk::GestureDrag::new();
             z.set_button(taste);
             let stand = std::rc::Rc::new(Cell::new((0usize, Ziehen::Nichts, (0.0, 0.0), true)));
-            let (a, st) = (self.downgrade(), stand.clone());
-            z.connect_drag_begin(move |_, x, y| {
+            let belegung = std::rc::Rc::new(Cell::new(0));
+            // Beim Loslassen kann die MIP schon weitergedreht sein; es gilt, was beim Drücken zu sehen war
+            let treffer = std::rc::Rc::new(Cell::new(None));
+            let (a, st, bel, tr) = (self.downgrade(), stand.clone(), belegung.clone(), treffer.clone());
+            z.connect_drag_begin(move |g, x, y| {
                 let Some(a) = a.upgrade() else { return };
                 a.grab_focus();
                 let i = a.imp();
+                bel.set(i.belegung.get());
                 let Some(f) = i.feld_bei((x, y)) else { return st.set((0, Ziehen::Nichts, (0.0, 0.0), true)) };
                 i.aktiv.set(f);
+                tr.set(i.treffer(f, (x, y)));
+                let mip = i.felder.borrow()[f].ist_mip();
+                let umschalt = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
                 let was = match (taste, i.quelle.upgrade().map(|q| q.werkzeug())) {
                     (gdk::BUTTON_SECONDARY, _) => Ziehen::Zoomen,
+                    (gdk::BUTTON_PRIMARY, _) if mip && umschalt => Ziehen::Drehen,
                     (gdk::BUTTON_MIDDLE, _) | (_, Some(Werkzeug::Verschieben)) => Ziehen::Verschieben,
                     (_, Some(Werkzeug::Fenstern)) => Ziehen::Fenstern,
                     _ => Ziehen::Nichts,
                 };
                 st.set((f, was, (0.0, 0.0), false));
             });
-            let (a, st) = (self.downgrade(), stand.clone());
+            let (a, st, bel) = (self.downgrade(), stand.clone(), belegung.clone());
             z.connect_drag_update(move |g, x, y| {
                 let Some(a) = a.upgrade() else { return };
                 let i = a.imp();
+                if bel.get() != i.belegung.get() {
+                    return;
+                }
                 let (f, was, (vx, vy), weit) = st.get();
                 let weit = weit || x.hypot(y) > 3.0;
                 // Bis dahin könnte es ein Klick sein; danach zählt der ganze Weg
@@ -1066,15 +1476,19 @@ impl Felder {
                     Ziehen::Nichts => {}
                     Ziehen::Zoomen => i.zoome(f, (-dy / 150.0).exp(), g.start_point().unwrap_or_default()),
                     Ziehen::Verschieben => i.verschiebe(f, dx, dy),
-                    Ziehen::Fenstern => i.fenstere(f, dx, dy),
+                    // Nach rechts ziehen dreht die Vorderseite nach rechts
+                    Ziehen::Drehen => i.drehe(f, -dx * 0.5),
+                    // Bei der Fusion das PET, mit Umschalt das CT
+                    Ziehen::Fenstern => i.fenstere(f, dx, dy, g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK)),
                 }
             });
             let a = self.downgrade();
-            z.connect_drag_end(move |g, _, _| {
+            z.connect_drag_end(move |_, _, _| {
                 let Some(a) = a.upgrade() else { return };
                 let (f, _, _, weit) = stand.get();
-                if taste == gdk::BUTTON_PRIMARY && !weit {
-                    a.imp().klick(f, g.start_point().unwrap_or_default());
+                let gilt = taste == gdk::BUTTON_PRIMARY && !weit && belegung.get() == a.imp().belegung.get();
+                if let Some(ort) = treffer.take().filter(|_| gilt) {
+                    a.imp().springe(f, ort);
                 }
             });
             self.add_controller(z);
