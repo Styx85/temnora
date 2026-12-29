@@ -97,6 +97,7 @@ Zusätzlich zum Abschnitt „Import und Senden“: ZIP auch mit Kennwort.
 ### Später entscheiden
 - Eigenes lokales Archiv mit Schlagwörtern (widerspricht bisher „keine eigene Datenbank“)
 - Viewer zum Mitbrennen auf CD, Aufruf über ein URL-Schema, viele maschinell übersetzte Sprachen
+- Webserver zum Teilen von Studien, Druck auf DICOM-Druckern (aus dem Umfang von OsiriX und Horos)
 
 ## Import und Senden (Schritt 5)
 Fremde Aufnahmen übernehmen und unter dem richtigen Patienten ins eigene PACS geben.
@@ -140,7 +141,64 @@ Bis dahin gilt: Nicht Unterstütztes wird mit Meldung abgelehnt, nie falsch oder
    strukturierte Berichte, eingebettete PDFs, Registrierungen
 4. **Später zu entscheiden:** EKG und andere Kurven, digitale Pathologie
 
-Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Archivbetrieb, Arbeitslisten bereitstellen, Drucken über DICOM.
+Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Arbeitslisten bereitstellen. Archivbetrieb und Drucken über DICOM sind
+seit dem Wunsch nach dem Umfang von OsiriX wieder offen (siehe unten).
+
+### Funktionsumfang von OsiriX und Horos
+Wunsch: Auf lange Sicht kann Tomela, was diese beiden können. Die Reihenfolge der Schritte bleibt, Volumen, SUV und VOI
+zuerst. Belegt am 29.12.2026 mit:
+- **O:** Produktseiten von OsiriX MD (<https://www.osirix-viewer.com/osirix/osirix-md/>, <https://www.osirix-viewer.com/osirix/overview/>)
+- **H:** Quellcode von Horos (<https://github.com/horosproject/horos>, Stand `29fb927`): Datei- und Bezeichnernamen, die Funktionen
+  wurden nicht ausprobiert. Die Webseite horosproject.org war nicht erreichbar.
+
+Stufe **A** braucht die Nuklearmedizin täglich, **B** regelmäßig, **C** selten. Stufen und Schritte sind ein Vorschlag.
+
+| Stufe | Funktion | Quelle | In Tomela |
+|---|---|---|---|
+| A | 2D-Ansicht, Fenster, Zoom, Strecken | O, H | vorhanden |
+| A | PACS suchen und laden, nur lesend | O, H | vorhanden über DICOMweb; klassisches DICOM geplant (2) |
+| A | SUV | H | geplant (3) |
+| A | ROI (Fläche, Polygon, Winkel), Kugel | O, H | geplant (3, 4) |
+| A | PET/CT- und SPECT/CT-Fusion, MIP | O, H | geplant (8) |
+| A | MPR, dicke Schichten | O, H | geplant (7) |
+| A | Hängeprotokolle, mehrere Bildschirme | O, H | **neu** (6) |
+| A | Schlüsselbilder markieren (Key Objects) | O, H | **neu** (4), ans PACS erst mit Schritt 5 |
+| A | Messungen speichern und wieder laden | O | **neu** (4) |
+| A | Dynamische und 4D-Serien: Zeitachse, Film | O, H | Film (4) und Zeitkurven (10) geplant, Zeitachse **neu** (4) |
+| B | Region Growing und Pinsel zum Abgrenzen | O, H | **neu** (nach 3) |
+| B | Serien aufeinander ausrichten (Registrierung), zunächst starr über Punktpaare | H | **neu** (8), Ergebnis immer gekennzeichnet |
+| B | Import (CD, USB, Ordner), Senden und Empfangen | O, H | geplant (2, 5) |
+| B | Anonymisieren | H | geplant (9) |
+| B | Export als Bild, Film, DICOM; Druck auf Papier | O, H | geplant (9) |
+| B | Befundbericht: Vorlage mit Messwerten und Schlüsselbildern | O (Plugin), H | **neu** (9) |
+| B | Filter (Schärfen, Glätten) | O | geplant (4) |
+| B | Histogramm, Linienprofil, Lupe | H | **neu** (4) |
+| C | Gekrümmte MPR entlang eines Pfads | O, H | **neu** (7) |
+| C | Volumendarstellung mit Schnittwerkzeug, STL | O, H | geplant (10) |
+| C | Oberflächendarstellung, Knochen entfernen | O, H | **neu** (10) |
+| C | Virtuelle Endoskopie mit Kameraflug | O (nur Bildtitel), H | **neu** (10) |
+| C | Subtraktion (DSA) | H | geplant (10) |
+| C | Kalziumscore | H | **neu** (10) |
+| C | Stereodarstellung | H | **neu** (10), Bedarf fraglich |
+| C | Andere Bildformate einlesen (TIFF, PNG, JPEG, PDF, ANALYZE, Mikroskopie) | O | PDF im Fernziel, Rest **neu** (5) |
+| C | DICOM-Felder bearbeiten | O | beim Import geplant (5), sonst **neu** (5), nur an Kopien |
+| C | Automatisch weiterleiten (Autorouting) | H | **neu** (5) |
+| C | Erweiterungen (Plugins) | O, H | **neu** (nach 10) |
+| C | CD brennen mit Viewer | O, H | „Später entscheiden“ |
+| C | Lokale Datenbank mit Alben | O, Alben nur H | „Später entscheiden“ |
+| C | Webserver zum Teilen von Studien | O, H | **neu**, „Später entscheiden“ |
+| C | Druck auf DICOM-Druckern | O, H | **neu**, „Später entscheiden“ |
+
+**Noch offen, weil es früheren Festlegungen widerspricht:** Lokale Datenbank („keine eigene Datenbank“), Webserver
+(Archivbetrieb) und DICOM-Druck waren bisher nicht vorgesehen. Der Wunsch nach vollem Umfang schließt sie ein; gebaut
+werden sie erst nach ausdrücklicher Entscheidung.
+
+**Schlank bleiben:** 3D-Darstellung, Datenbank, Erweiterungen und andere große Teile werden erst geladen, wenn man sie
+benutzt. Startzeit und Speicher ohne diese Teile vor und nach dem Einbau messen.
+
+**Rechte:** OsiriX MD ist geschlossen: nur Funktionen als Anregung, kein Code, keine Symbole, keine Namen. Horos steht laut
+`LICENSE` unter LGPL-3.0, der Text selbst nennt aber unvollständige Dateiköpfe und eine frühere GPL-Zeit. Deshalb Code nur
+nach Prüfung der jeweiligen Datei und mit Quellenangabe. Die Namen Horos und OsiriX werden nicht zur Werbung benutzt.
 
 ## Regeln
 - Testbilder sind künstlich (`src/testdaten.rs`) oder öffentlich und anonymisiert. Nie echte Patientendaten ins Repo.
