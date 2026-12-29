@@ -10,13 +10,14 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 |---|---|---|
 | 1 Ansehen | Ordner öffnen, Serienliste, Blättern, Fenster, Zoom, Strecken | fertig |
 | 2 PACS | Studien suchen und laden: zuerst DICOMweb, dann klassisches DICOM; Zwischenspeicher | begonnen (DICOMweb) |
-| 2a Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
-| 2b Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
-| 3 Vergleichen | mehrere Serien nebeneinander, nach Lage gekoppelt blättern, Referenzlinien | offen |
-| 4 MPR | axial, koronar, sagittal, schräg | offen |
-| 5 PET/CT | Überlagerung, SUV, MIP | offen |
-| 6 Ausgeben | Bilder, Film, Drucken, DICOM-Export, Anonymisieren | offen |
-| 7 3D und Spezielles | Volumendarstellung, Zeitkurven, DSA, Tomosynthese | offen |
+| 3 Volumen, SUV, VOI | geprüftes Volumen aus Schichten, SUV nach Körpergewicht, Messen im Volumen | offen, als Nächstes nach PACS |
+| 4 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
+| 5 Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
+| 6 Vergleichen | mehrere Serien nebeneinander, nach Lage gekoppelt blättern, Referenzlinien | offen |
+| 7 MPR | axial, koronar, sagittal, schräg | offen |
+| 8 PET/CT-Überlagerung | Fusion, MIP, Farbtabellen | offen |
+| 9 Ausgeben | Bilder, Film, Drucken, DICOM-Export, Anonymisieren | offen |
+| 10 3D und Spezielles | Volumendarstellung, Zeitkurven, DSA, Tomosynthese | offen |
 
 Einzelheiten stehen unter „Funktionen je Schritt“.
 
@@ -35,7 +36,7 @@ Wer lokal ein Archiv will, nimmt Orthanc; das kann selbst PostgreSQL nutzen.
 - Eine Liste „zuletzt geöffnet“ käme später höchstens als kleine SQLite-Datei
 
 ## Funktionen je Schritt
-Die ersten fünf Werkzeuge in Schritt 2a sind fest gewünscht. Der Rest stammt aus einem Vergleich mit den
+Die ersten fünf Werkzeuge in Schritt 4 sind fest gewünscht. Der Rest stammt aus einem Vergleich mit den
 Funktionslisten von RadiAnt; die Einordnung ist ein Vorschlag. Übernommen werden nur Funktionen und Bedienideen,
 nicht Name, Symbole, Texte oder Aussehen.
 
@@ -45,7 +46,17 @@ nicht Name, Symbole, Texte oder Aussehen.
 - Ladeliste mit Abbruch je Studie; Verbindungstest (bei klassischem DICOM C-ECHO)
 - Studien empfangen, die das PACS schickt (C-STORE-Empfänger), nur von erlaubten Gegenstellen
 
-### Schritt 2a: Werkzeuge für den Alltag
+### Schritt 3: Volumen, SUV, VOI
+Auf Wunsch weit nach vorne gezogen. Reihenfolge fest, jeder Teil setzt den vorigen voraus:
+1. **Volumen:** Schichten einer Serie zusammensetzen und prüfen: gleiche Ausrichtung, gleicher Abstand, keine fehlenden
+   oder doppelten Schichten, gleiche Einheit. Sonst kein Volumen, mit Begründung.
+2. **SUV** nach Körpergewicht (SUVbw), auch am Mauszeiger und im Fenster; Fenstervorgaben für PET
+3. **VOI im Volumen:** frei setzbare Kugel; darin wahlweise alles, eine Isokontur (z. B. 41 % vom Maximum) oder eine
+   feste SUV-Schwelle. Ausgabe: SUVmax, SUVmean, SUVpeak, Volumen in ml, TLG
+
+„VOI“ meint hier das Messvolumen (volume of interest), nicht die VOI-Tabellen der Norm (Kontrast).
+
+### Schritt 4: Werkzeuge für den Alltag
 Zuerst:
 1. Flächen messen (Ellipse, Rechteck): Mittelwert, Standardabweichung, Minimum, Maximum, Fläche
 2. Winkel messen
@@ -61,25 +72,25 @@ Danach:
   Overlays, Vollbild, Sortierung der Serie wählbar
 - Bedienung: anpassbare Tasten, Touch-Gesten
 
-### Schritt 2b: Import
+### Schritt 5: Import
 Zusätzlich zum Abschnitt „Import und Senden“: ZIP auch mit Kennwort.
 
-### Schritt 3: Vergleichen
+### Schritt 6: Vergleichen
 - Serien gleicher Ebene automatisch koppeln, verschiedene Studien von Hand
 - 3D-Cursor, mehrere Fenster, mehrere Serien in einem Feld hintereinander
 
-### Schritt 4: MPR
+### Schritt 7: MPR
 - Dicke Schichten mit MIP, MinIP oder Mittelwert; Schnittpunkt zwischen den Ansichten gekoppelt
 
-### Schritt 5: PET/CT
+### Schritt 8: PET/CT-Überlagerung
 - Überlagerung auch für andere Paare (z. B. T2 und DWI), Farbtabellen
-- SUVbw in Flächenmessung und Fenster, Fenstervorgaben für PET
+- MIP; SUVbw auch in der Flächenmessung
 
-### Schritt 6: Ausgeben
+### Schritt 9: Ausgeben
 - PNG, JPEG, Film, Zwischenablage, Drucken, DICOM-Export
 - Anonymisieren nach PS3.15; Gesichter und eingebrannte Texte gesondert beachten, denn das Ändern der Kopfdaten entfernt sie nicht
 
-### Schritt 7: 3D und Spezielles
+### Schritt 10: 3D und Spezielles
 - Volumendarstellung mit Schnittwerkzeug, STL-Export
 - Zeit-Intensitäts-Kurven, DSA mit Maske und Pixelverschiebung, Tomosynthese
 
@@ -87,7 +98,7 @@ Zusätzlich zum Abschnitt „Import und Senden“: ZIP auch mit Kennwort.
 - Eigenes lokales Archiv mit Schlagwörtern (widerspricht bisher „keine eigene Datenbank“)
 - Viewer zum Mitbrennen auf CD, Aufruf über ein URL-Schema, viele maschinell übersetzte Sprachen
 
-## Import und Senden (Schritt 2b)
+## Import und Senden (Schritt 5)
 Fremde Aufnahmen übernehmen und unter dem richtigen Patienten ins eigene PACS geben.
 
 - **Quellen:** CD/DVD und USB (mit `DICOMDIR`, sonst Ordner durchsuchen), Ordner, ZIP, QR-Code oder Link.
@@ -142,12 +153,18 @@ Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Archivbetrieb, Arbeitsliste
   keine festen Verzeichnisse); neue Abhängigkeiten nur, wenn es sie für alle drei gibt. Was unvermeidbar
   systemabhängig ist, kommt in eine eigene Datei mit `cfg`.
 - Messwerte: siehe „Pflichttests“. Ohne diese Tests geht keine Messfunktion und kein SUV in Betrieb.
-- Schritt 5: SUV gegen einen unabhängigen Betrachter prüfen (Zerfallskorrektur, Einheit, Injektionszeit).
+- Schritt 3: SUV gegen einen unabhängigen Betrachter prüfen (Zerfallskorrektur, Einheit, Injektionszeit).
+- SUV bei Decay Correction NONE: Die Dosis zerfällt bis zu Acquisition Date/Time des einzelnen Bildes, nicht bis zur
+  Series Time. Mittelung über die Actual Frame Duration t: (1 − exp(−λt)) / (λt).
+- Bei NONE hat jede Bettposition einen eigenen Faktor. Vor jeder VOI, MIP oder Volumenrechnung alle Schichten auf einen
+  Stand bringen; die gespeicherten Bq/ml bleiben dabei unverändert.
+- Fehlt einer Schicht der Faktor, hat das ganze Volumen keinen SUV. Die Einheit ist dann Bq/ml, nie „SUV“.
+- Kein SUV bei fehlender Halbwertszeit oder Zeit, unklarem UTC-Versatz oder NONE in Mehrbilddateien ohne eigene Zeiten.
 
 ## Pflichttests
 Das erwartete Ergebnis wird unabhängig berechnet, nie mit der eigenen Formel.
 
-**SUV und PET (Schritt 5)**
+**SUV, VOI und PET (Schritt 3; Nr. 9 erst in Schritt 8)**
 1. Decay Correction START, ADMIN und NONE getrennt. NONE darf nicht mit der vollen Injektionsdosis rechnen
    (F-18, 60 min: sonst rund 32 % zu niedrig)
 2. Nachbearbeitete Serie, deren Series Time nach der Acquisition Time liegt: richtiger Bezugszeitpunkt oder Ablehnung
@@ -161,6 +178,19 @@ Das erwartete Ergebnis wird unabhängig berechnet, nie mit der eigenen Formel.
 8. MTV und TLG nur für die gewählte Läsion, 41 % bezogen auf deren Maximum; ohne SUV steht nirgends „SUV“
 9. Fusion nur bei gleicher Frame of Reference, sonst Warnung; keine automatische Streckung
 
+Prüfwerte zu 1 und 3: 370 MBq F-18 (Halbwertszeit 6586,2 s), 70 kg, SUV 1. Auf die Injektion bezogen
+5285,71 Bq/ml, nach 60 min 3618,77, nach 80 min 3189,4 (Zeitpunktwerte ohne Mittelung über die Aufnahmedauer).
+
+Weitere (Nummern 10 bis 13 stehen unter „Allgemein“):
+
+14. NONE mit zwei Betten zu verschiedenen Zeiten: Eine VOI über beide ergibt SUVmean 1,0
+15. NONE mit langer Aufnahmedauer: Mittelung über die Actual Frame Duration
+16. Einer Schicht fehlt der Faktor: ganzes Volumen in Bq/ml, kein „SUV“
+17. Unklarer UTC-Versatz, NONE in Mehrbilddatei ohne eigene Zeiten: kein SUV, mit Begründung
+18. Kugelvolumen gegen 4/3·π·r³, auch bei nicht kubischen Voxeln
+19. Isokontur und feste Schwelle an einer künstlichen Läsion; nichts außerhalb der Kugel zählt mit
+20. Volumen: fehlende, doppelte, ungleich entfernte oder verkippte Schicht wird abgelehnt
+
 **Allgemein**
 
 | Nr. | Regel | Stand |
@@ -173,8 +203,8 @@ Das erwartete Ergebnis wird unabhängig berechnet, nie mit der eigenen Formel.
 ## Fremde Bausteine
 Tomela bleibt eigenständig. Aus SekhmetX (<https://github.com/CosmicTaco22/SekhmetX>, Rust, LGPL-3.0-or-later,
 geprüft wurde 0.9.50) kommen nur einzelne Teile in Frage, denn die Messkette dort ist nicht verlässlich:
-- `src/geometry/orientation.rs`: Seitenangaben beim Drehen und Spiegeln (Schritt 2a)
-- `SliceRegularity` aus `src/volume.rs`: fehlende oder ungleiche Schichten erkennen (Schritt 4)
+- `src/geometry/orientation.rs`: Seitenangaben beim Drehen und Spiegeln (Schritt 4)
+- `SliceRegularity` aus `src/volume.rs`: fehlende oder ungleiche Schichten erkennen (Schritt 3)
 
 Vorher prüfen, ob Selberschreiben nicht kürzer ist. Wenn übernommen: Urheber und Herkunft nennen (auch IsiX und
 Horos), Lizenztext LGPL-3 beilegen, eigene Tests schreiben.
