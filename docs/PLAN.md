@@ -141,7 +141,44 @@ Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Archivbetrieb, Arbeitsliste
 - Betriebssystemoffen (Linux, Windows, macOS), Linux/GNOME zuerst: keine Linux-Eigenheiten im Code (Pfade nur über `Path`, kein D-Bus,
   keine festen Verzeichnisse); neue Abhängigkeiten nur, wenn es sie für alle drei gibt. Was unvermeidbar
   systemabhängig ist, kommt in eine eigene Datei mit `cfg`.
+- Messwerte: siehe „Pflichttests“. Ohne diese Tests geht keine Messfunktion und kein SUV in Betrieb.
 - Schritt 5: SUV gegen einen unabhängigen Betrachter prüfen (Zerfallskorrektur, Einheit, Injektionszeit).
+
+## Pflichttests
+Das erwartete Ergebnis wird unabhängig berechnet, nie mit der eigenen Formel.
+
+**SUV und PET (Schritt 5)**
+1. Decay Correction START, ADMIN und NONE getrennt. NONE darf nicht mit der vollen Injektionsdosis rechnen
+   (F-18, 60 min: sonst rund 32 % zu niedrig)
+2. Nachbearbeitete Serie, deren Series Time nach der Acquisition Time liegt: richtiger Bezugszeitpunkt oder Ablehnung
+   (30 min: sonst rund 21 % zu hoch)
+3. Datum und Uhrzeit immer aus derselben Ebene; Zeitzone; Injektion vor Mitternacht; unplausibel langer Abstand
+   wird abgelehnt
+4. Fehlt Gewicht, Dosis, Halbwertszeit oder Zeit: kein SUV, mit Begründung
+5. Units BQML, CNTS (Philips-Faktor nur bei passendem Private Creator) und GML
+6. Umrechnungsfaktor je Schicht, auch im Volumen
+7. SUVpeak: höchstes Mittel einer 1-cm³-Kugel suchen, nicht nur am SUVmax; bekanntes Phantom
+8. MTV und TLG nur für die gewählte Läsion, 41 % bezogen auf deren Maximum; ohne SUV steht nirgends „SUV“
+9. Fusion nur bei gleicher Frame of Reference, sonst Warnung; keine automatische Streckung
+
+**Allgemein**
+
+| Nr. | Regel | Stand |
+|---|---|---|
+| 10 | VOI-Tabellen verändern nur die Anzeige, nie Messwerte | geprüft (`kontrasttabelle_gilt_bis_zum_eigenen_fenster`) |
+| 11 | Füllwerte (Pixel Padding) zählen nicht in Mittelwert und Minimum | offen: Flächenmessung fehlt noch; beim berechneten Fenster werden sie übergangen, aber ohne Test und ohne Pixel Padding Range Limit |
+| 12 | Pixelabstand nie ersetzen oder schätzen, auch bei sehr länglichen Pixeln oder unter 0,1 mm | teilweise: Längen mit üblichem und fehlendem Abstand geprüft, Extremwerte nicht |
+| 13 | „HU“ nur mit Rescale und passendem Rescale Type | geprüft (`einheiten_nur_mit_grundlage`) |
+
+## Fremde Bausteine
+Tomela bleibt eigenständig. Aus SekhmetX (<https://github.com/CosmicTaco22/SekhmetX>, Rust, LGPL-3.0-or-later,
+geprüft wurde 0.9.50) kommen nur einzelne Teile in Frage, denn die Messkette dort ist nicht verlässlich:
+- `src/geometry/orientation.rs`: Seitenangaben beim Drehen und Spiegeln (Schritt 2a)
+- `SliceRegularity` aus `src/volume.rs`: fehlende oder ungleiche Schichten erkennen (Schritt 4)
+
+Vorher prüfen, ob Selberschreiben nicht kürzer ist. Wenn übernommen: Urheber und Herkunft nennen (auch IsiX und
+Horos), Lizenztext LGPL-3 beilegen, eigene Tests schreiben.
+Immer selbst schreiben: SUV, SUVpeak, MTV/TLG, Fusion.
 
 ## Aufbau
 - `modell.rs` Dateien lesen, Serien bilden, sortieren (nur Kopfdaten)
