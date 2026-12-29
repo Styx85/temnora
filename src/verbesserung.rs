@@ -1,7 +1,7 @@
-//! Rauschen und Streifen in Low-Dose-CT für die Anzeige mindern. Das Original bleibt, wie es ist: Messwerte, VOI und SUV
+//! CT für die Anzeige verbessern: `verbessere` mindert Rauschen und Streifen, `schaerfe` hebt Kanten an. Das Original bleibt, wie es ist: Messwerte, VOI und SUV
 //! kommen nie aus diesem Ergebnis.
 //!
-//! Verfahren: nicht-lokale Mittel (Buades, Coll, Morel, <https://www.ipol.im/pub/art/2011/bcm_nlm/>), Stärke nach dem
+//! Rauschminderung: nicht-lokale Mittel (Buades, Coll, Morel, <https://www.ipol.im/pub/art/2011/bcm_nlm/>), Stärke nach dem
 //! örtlichen Rauschen wie bei Li u. a., Med Phys 2014, <https://doi.org/10.1118/1.4851635>. Eigene Umsetzung ohne fremden
 //! Code. Anders als dort kommt das örtliche Rauschen aus der Differenz benachbarter Schichten: Streifen durch zu wenige
 //! Photonen sehen in jeder Schicht anders aus und zählen so als Rauschen, durchgehende Anatomie nicht.
@@ -270,6 +270,73 @@ fn glaette(masse: [usize; 3], werte: &[f32], art: Art, abbruch: &AtomicBool, for
     (!abbruch.load(Ordering::Relaxed)).then_some(aus)
 }
 
+/// Kantenanhebung wie bei einem schärferen Rekonstruktionskern, für Knochenfenster aus Weichteilserien
+const KANTE_MM: f64 = 1.0;
+const KANTE_STAERKE: f32 = 2.0;
+/// Überschwingen über die Werte der direkten Nachbarn: höchstens dieser Teil ihrer Spanne und höchstens so viele HU
+const SAUM_TEIL: f32 = 0.3;
+const SAUM_HU: f32 = 100.0;
+
+/// Hebt Kanten in jeder Schicht an (Unscharfmaskierung auf den HU-Werten), nur für die Anzeige. `original` liefert das
+/// örtliche Rauschen; `werte` sind dieselben Schichten, am besten vorher mit `verbessere` geglättet. Einzelheiten in der
+/// Höhe des Rauschens bleiben, wie sie sind. Säume sind begrenzt, denn sie täuschen Befunde vor. Feiner als der Kern der
+/// Aufnahme und ihr Bildpunkt wird es nicht: Was dort fehlt, bringt nur eine neue Rekonstruktion. None nach Abbruch.
+pub fn schaerfe(masse: [usize; 3], schritt: [f64; 3], original: &[f32], werte: &[f32], abbruch: &AtomicBool) -> Option<Vec<f32>> {
+    let [b, h, n] = masse;
+    let mut aus = werte.to_vec();
+    let faeden = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
+    let offen = std::sync::Mutex::new(aus.chunks_mut(b * h).enumerate());
+    std::thread::scope(|s| {
+        for _ in 0..faeden {
+            s.spawn(|| {
+                while !abbruch.load(Ordering::Relaxed) {
+                    let Some((z, aus)) = offen.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
+                    schaerfe_schicht([b, h], schritt, &werte[z * b * h..(z + 1) * b * h], &Rauschen::miss([b, h, n], original, z).varianz(b, h), aus);
+                }
+            });
+        }
+    });
+    (!abbruch.load(Ordering::Relaxed)).then_some(aus)
+}
+
+fn schaerfe_schicht([b, h]: [usize; 2], schritt: [f64; 3], bild: &[f32], varianz: &[f32], aus: &mut [f32]) {
+    // Gauß in mm; unter 0,6 Punkten bliebe vom Filter nichts übrig
+    let kern = |schritt: f64| -> Vec<f32> {
+        let s = (KANTE_MM / schritt).max(0.6);
+        let r = (3.0 * s).ceil() as i64;
+        let k: Vec<f64> = (-r..=r).map(|i| (-(i * i) as f64 / (2.0 * s * s)).exp()).collect();
+        let summe: f64 = k.iter().sum();
+        k.iter().map(|k| (k / summe) as f32).collect()
+    };
+    let (kx, ky) = (kern(schritt[0]), kern(schritt[1]));
+    let nah = |i: usize, k: usize, r: usize, n: usize| (i + k).saturating_sub(r).min(n - 1);
+    let mut zeilen = vec![0f32; b * h];
+    for y in 0..h {
+        for x in 0..b {
+            zeilen[y * b + x] = kx.iter().enumerate().map(|(k, g)| g * bild[y * b + nah(x, k, kx.len() / 2, b)]).sum();
+        }
+    }
+    for y in 0..h {
+        for x in 0..b {
+            let i = y * b + x;
+            let glatt: f32 = ky.iter().enumerate().map(|(k, g)| g * zeilen[nah(y, k, ky.len() / 2, h) * b + x]).sum();
+            let d = bild[i] - glatt;
+            // Neben fehlenden Werten ist auch die Glättung keiner: Punkt unverändert lassen
+            if !d.is_finite() {
+                continue;
+            }
+            let (mut klein, mut gross) = (f32::INFINITY, f32::NEG_INFINITY);
+            for k in 0..9 {
+                let w = bild[nah(y, k / 3, 1, h) * b + nah(x, k % 3, 1, b)];
+                (klein, gross) = (klein.min(w), gross.max(w));
+            }
+            let saum = (SAUM_TEIL * (gross - klein)).min(SAUM_HU);
+            let echt = d * d / (d * d + varianz[i] + 1e-6);
+            aus[i] = (bild[i] + KANTE_STAERKE * echt * d).clamp(klein - saum, gross + saum);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +385,11 @@ mod tests {
     /// Aufnahme mit parallelen Strahlen und gefilterter Rückprojektion. `photonen` je Strahl; ohne: rauschfrei.
     /// Quer durch beide Schultern kommen am wenigsten Photonen an, daraus entstehen von selbst die typischen Streifen.
     fn aufnahme(formen: &[Form], photonen: Option<f64>, saat: u64) -> Vec<f32> {
+        aufnahme_mit(formen, photonen, saat, 1)
+    }
+
+    /// `weich`: wie oft der Rampenfilter geglättet wird; 0 ist ein scharfer Kern
+    fn aufnahme_mit(formen: &[Form], photonen: Option<f64>, saat: u64, weich: usize) -> Vec<f32> {
         const WINKEL: usize = 180;
         const D: usize = 260;
         let mut zufall = Zufall(saat);
@@ -327,7 +399,12 @@ mod tests {
             n if n % 2 == 0 => 0.0,
             n => -1.0 / (std::f64::consts::PI * n as f64).powi(2),
         };
-        let kern: Vec<f64> = (0..D as i64).map(|n| 0.5 * rampe(n) + 0.25 * (rampe(n - 1) + rampe(n + 1))).collect();
+        // Mit Überstand, damit am Ende des Kerns nichts fehlt
+        let rand = weich as i64;
+        let mut kern: Vec<f64> = (-rand..D as i64 + rand).map(rampe).collect();
+        for _ in 0..weich {
+            kern = kern.windows(3).map(|w| 0.5 * w[1] + 0.25 * (w[0] + w[2])).collect();
+        }
         let mut aus = vec![0f32; B * H * MASSE[2]];
         for (z, bild) in aus.chunks_mut(B * H).enumerate() {
             let mut mu = vec![0f64; B * H];
@@ -484,6 +561,54 @@ mod tests {
         }
     }
 
+    /// Körper mit einem Knochen aus Rinde, Mark und fünf Bälkchen, dazu ein glatter Muskel
+    fn knochen() -> Vec<Form> {
+        let mut f = vec![Form(0.0, 0.0, 60.0, 40.0, 1040.0, ALLE), Form(0.0, 0.0, 22.0, 22.0, 900.0, ALLE), Form(0.0, 0.0, 18.0, 18.0, -800.0, ALLE)];
+        f.extend((-2..=2).map(|k| Form(k as f64 * 5.0, 0.0, 1.2, 11.0, 500.0, ALLE)));
+        f
+    }
+
+    #[test]
+    fn knochenkern_aus_weichteilkern() {
+        // Dieselben Rohdaten, einmal weich (Gauß mit etwa 1,2 mm) und einmal scharf gerechnet
+        let bild = |n: Option<f64>, weich| aufnahme_mit(&knochen(), n, 5, weich);
+        let (weich, scharf) = (bild(None, 2), bild(None, 0));
+        let ab = |v: &[f32], original: &[f32]| schaerfe(MASSE, SCHRITT, original, v, &AtomicBool::new(false)).unwrap();
+        let fern = |v: &[f32]| streuung(&stelle(v, (0.0, 0.0), (26.0, 26.0), 2..5).iter().zip(stelle(&scharf, (0.0, 0.0), (26.0, 26.0), 2..5)).map(|(a, b)| a - b).collect::<Vec<_>>());
+        // Bälkchen gegen die Lücken dazwischen
+        let balken = |v: &[f32]| {
+            let m = |x: f64| mittel(&stelle(v, (x, 0.0), (0.6, 6.0), 2..5));
+            mittel(&[m(-5.0), m(0.0), m(5.0)]) - mittel(&[m(-2.5), m(2.5)])
+        };
+        let hart = ab(&weich, &weich);
+        println!("Abstand zum scharfen Bild {:.0} -> {:.0} HU; Bälkchen weich {:.0}, angehoben {:.0}, scharf {:.0}", fern(&weich), fern(&hart), balken(&weich), balken(&hart), balken(&scharf));
+        assert!(fern(&hart) < 0.8 * fern(&weich) && balken(&hart) > 1.3 * balken(&weich) && balken(&hart) < balken(&scharf));
+        // Mit Rauschen: ruhiger als der scharfe Kern, Muskel nicht unruhiger als das weiche Original
+        let (weich, scharf) = (bild(Some(20000.0), 2), bild(Some(20000.0), 0));
+        let hart = ab(&glatt(&weich, Staerke::Leicht), &weich);
+        let ohne = ab(&weich, &weich);
+        let muskel = |v: &[f32]| streuung(&stelle(v, (0.0, 31.0), (20.0, 5.0), 0..7));
+        println!("Muskel: weich {:.0}, nur angehoben {:.0}, gemindert und angehoben {:.0}, scharfer Kern {:.0}; Bälkchen {:.0} -> {:.0}", muskel(&weich), muskel(&ohne), muskel(&hart), muskel(&scharf), balken(&weich), balken(&hart));
+        assert!(muskel(&hart) <= muskel(&weich) && muskel(&hart) < 0.5 * muskel(&scharf));
+        assert!(balken(&hart) > 1.2 * balken(&weich));
+    }
+
+    #[test]
+    fn saeume_begrenzt_und_flaechen_gleich() {
+        // Weiche Stufe Lunge zu Brustwand ohne Rauschen
+        let masse = [48, 48, 5];
+        let v = verrauscht(masse, 0.0, |x, _, _| -850.0 + 890.0 / (1.0 + (-(x as f64 - 24.0) / 1.2).exp()));
+        let g = schaerfe(masse, SCHRITT, &v, &v, &AtomicBool::new(false)).unwrap();
+        let (a, b) = g.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), w| (a.min(*w), b.max(*w)));
+        assert!(a >= -850.0 - SAUM_HU && b <= 40.0 + SAUM_HU, "{a} {b}");
+        assert!(g[25] - g[22] > 1.1 * (v[25] - v[22]) && (g[2] - v[2]).abs() < 0.1 && (g[45] - v[45]).abs() < 0.1);
+        let mut v = v;
+        v[100] = f32::NAN;
+        let g = schaerfe(masse, SCHRITT, &v, &v, &AtomicBool::new(false)).unwrap();
+        assert!(g.iter().enumerate().all(|(i, w)| w.is_nan() == (i == 100)));
+        assert!(schaerfe(masse, SCHRITT, &v, &v, &AtomicBool::new(true)).is_none());
+    }
+
     #[test]
     fn ohne_rauschen_bleibt_das_bild() {
         let masse = [48, 48, 5];
@@ -541,6 +666,9 @@ mod tests {
             ("0.5 2/4/1 1.0", nlm(0.5, [2, 4, 1], 1.0)),
             ("0.5 2/4/1 0.6", nlm(0.5, [2, 4, 1], 0.6)),
             ("1.5 4/4/2 1.0", nlm(1.5, [4, 4, 2], 1.0)),
+            ("koronar 3 mm", kasten(1, 0)),
+            ("3 mm + leicht", Box::new(move |v| kasten(1, 0)(&glatt(v, Staerke::Leicht)))),
+            ("3 mm + stark", Box::new(move |v| kasten(1, 0)(&glatt(v, Staerke::Stark)))),
             ("koronar 5 mm", kasten(2, 0)),
             ("koronar 10 mm", kasten(4, 0)),
             ("axial 3 Sch.", kasten(0, 1)),
