@@ -178,7 +178,7 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
 **5b: Überlagerung und MIP**
 Stand: CT, PET und Fusion (U, Fusion groß Umschalt+U), mit MIP (A, nur PET und MIP Umschalt+A), Rechenteil in
 `src/farbe.rs` und `src/mip.rs`. Offen: Fusion in der MPR, andere Paare (T2 und DWI), weitere Farbtabellen des Standards,
-Tiefenabschwächung, SUV in der Flächenmessung, Aufnahmeangaben der PET-Serie.
+Tiefenabschwächung, SUV in der Flächenmessung.
 Entschieden: Das PET wird genau in der CT-Ebene gerechnet und so gekennzeichnet. Es ist an der unteren Fenstergrenze
 durchsichtig und wird über das untere Fünftel des Fensters deckend. Farbtabelle ist „Hot Iron“ aus DICOM PS3.6. Die MIP
 projiziert jeden Messpunkt selbst, statt entlang von Strahlen zu interpolieren: So bleibt das Maximum bei jedem Winkel
@@ -210,8 +210,9 @@ Median 36 ms, vier Felder blättern 16 ms.
   zwei Betten mit verschiedenem Faktor
 - Von Hand am echten Prüffall (nicht im Repo): Übersicht von vorn gegen eine eigene Rechnung
 
-**Aufnahmeangaben der PET-Serie zeigen** (klein): Rekonstruktion, Filter, Voxelgröße, Zeit pro Bett, Zeit seit Injektion.
-Nur was in der Datei steht; keine Aussage zu EARL daraus ableiten.
+**Aufnahmeangaben der PET-Serie zeigen** (fertig, `src/aufnahme.rs`, Strg+Umschalt+E): Rekonstruktion, Filter, Voxelgröße, Zeit pro Bett, Zeit seit Injektion.
+Nur was in der Datei steht; keine Aussage zu EARL daraus ableiten. Verglichen werden alle Bilder der Serie, Unterschiede
+und fehlende Angaben werden genannt. Gezeigt wird die Aufnahmedauer je Bild, denn „je Bett“ steht so nicht in der Datei.
 
 ### Schritt 5c: Hängeprotokolle und mehrere Monitore (direkt nach 5b)
 Radiologische Arbeitsplätze haben mehrere Monitore oder eine große Fläche. Kommt vor den Alltagswerkzeugen; nur die

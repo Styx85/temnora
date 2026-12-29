@@ -138,6 +138,7 @@ impl Teile {
             ("fenster-ct", felder || s.is_some_and(|s| s.modalitaet == "CT")),
             ("fenster-pet", felder || s.is_some_and(|s| s.modalitaet == "PT")),
             ("pet-angaben", felder || s.is_some_and(|s| s.dateiwerte().is_some())),
+            ("pet-aufnahme", felder || s.is_some_and(|s| s.modalitaet == "PT")),
             ("kopplung", felder),
             ("kopplung-erzwingen", felder),
             ("farbtabelle", felder),
@@ -300,6 +301,7 @@ impl Hauptfenster {
         ans.append(Some("Umkehren"), Some("win.umkehren"));
         ans.append(Some("Messungen im Bild löschen"), Some("win.messungen-loeschen"));
         ans.append(Some("Angaben zur PET-Serie …"), Some("win.pet-angaben"));
+        ans.append(Some("Aufnahme der PET-Serie …"), Some("win.pet-aufnahme"));
         ans.append(Some("Beschriftung"), Some("win.beschriftung"));
         ans.append(Some("Patientendaten im Bild"), Some("win.patient"));
         menue.append_section(None, &ans);
@@ -530,6 +532,14 @@ impl Hauptfenster {
                 h.0.ansicht.zeige_serie_bei(serie, ort.punkt);
             }
             drop(crate::angaben::zeige(h));
+        });
+        self.aktion(app, "pet-aufnahme", &["<Control><Shift>e"], |h| {
+            let nr = h.0.felder.aktive_auflage().or(h.0.ansicht.serie());
+            let serie = nr.and_then(|i| h.0.serien.borrow().get(i).cloned()).filter(|s| s.modalitaet == "PT");
+            match nr.zip(serie) {
+                Some((i, s)) => drop(crate::aufnahme::zeige(&h.0.fenster, s, h.0.ansicht.eigene_von(i))),
+                None => h.0.hinweis("Das aktive Feld zeigt keine PET-Serie"),
+            }
         });
         self.aktion(app, "einpassen", &["f"], |h| {
             h.0.ansicht.einpassen();

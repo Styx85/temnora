@@ -396,6 +396,16 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     let gewebe = || z().kugeln.len() == 1 && messung().is_some_and(|m| nah(m.max, 1.0) && nah(m.mittel, 1.0));
     p.pruefe("Verschobene Kugel misst Gewebe mit SUV 1", bis(5.0, gewebe).await, &z().kugeln);
 
+    e.taste_roh(gdk::Key::Shift_L, true);
+    e.mit_strg(gdk::Key::e).await;
+    e.taste_roh(gdk::Key::Shift_L, false);
+    warte(1500).await;
+    let titel = f.visible_dialog().map(|d| d.title().to_string());
+    p.pruefe("Aufnahme der PET-Serie wird gezeigt", titel.as_deref() == Some("Aufnahme der PET-Serie"), &titel);
+    foto(&f, bilder.as_ref(), "30-aufnahme.png");
+    f.visible_dialog().inspect(|d| { d.close(); });
+    warte(500).await;
+
     // Eigene Angaben: doppeltes Gewicht, also doppelter SUV
     e.mit_strg(gdk::Key::e).await;
     warte(600).await;

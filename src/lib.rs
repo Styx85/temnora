@@ -2,6 +2,7 @@
 pub mod angaben;
 pub mod anordnung;
 pub mod ansicht;
+pub mod aufnahme;
 pub mod bild;
 pub mod datenstrom;
 pub mod dicomweb;

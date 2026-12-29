@@ -19,7 +19,9 @@ Gebraucht werden Rust, `gtk4`, `libadwaita`, `cmake` und ein C++-Compiler.
 | Linke Taste ziehen | gewähltes Werkzeug: Fenster (W), Verschieben (V), Messen (M) |
 | Mittlere Taste ziehen | verschieben |
 | Rechte Taste ziehen, Strg + Mausrad | zoomen |
-| Doppelklick, F | einpassen, die MIP wieder von vorn |
+| Strg+Umschalt+E | Aufnahmeangaben der PET-Serie: Gerät, Rekonstruktion, Filter, Dauer |
+| F | einpassen, die MIP wieder von vorn |
+| Doppelklick | im Einzelbild einpassen |
 | 1 bis 5, 0 | CT-Fenster, Vorgabe der Datei |
 | I / T / P | umkehren / Beschriftung / Patientendaten |
 | Entf | Messungen im Bild löschen |
