@@ -33,6 +33,14 @@ pub struct Serie {
     pub nummer: Option<i64>,
     pub name: String,
     pub bilder: Vec<BildRef>,
+    /// Kennung des Bezugssystems; leer, wenn unbekannt
+    pub bezug: String,
+    /// Faltungskern beim CT, Bezeichnung des Herstellers
+    pub kern: String,
+    /// Übersichtsaufnahme (Topogramm, Scout), keine Schichten
+    pub uebersicht: bool,
+    /// Nur bei PET von Bedeutung
+    pub schwaechungskorrigiert: bool,
     /// Vom Benutzer ersetzte Angaben; die Datei bleibt, wie sie ist
     pub eigene: crate::eigene::Eigene,
 }
@@ -108,6 +116,10 @@ fn serie_aus(p: &Path, o: &InMemDicomObject) -> Option<Serie> {
         nummer: tags::ganz(o, t::SERIES_NUMBER),
         name: feld(t::SERIES_DESCRIPTION),
         bilder,
+        bezug: feld(t::FRAME_OF_REFERENCE_UID),
+        kern: feld(t::CONVOLUTION_KERNEL),
+        uebersicht: feld(t::IMAGE_TYPE).split('\\').any(|x| x.trim() == "LOCALIZER"),
+        schwaechungskorrigiert: feld(t::CORRECTED_IMAGE).split('\\').any(|x| x.trim() == "ATTN"),
         eigene: Default::default(),
     })
 }

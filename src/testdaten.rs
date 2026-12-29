@@ -271,3 +271,36 @@ pub fn pet(ordner: &Path, serie: u32) -> Result<Vec<PathBuf>> {
         pet_ohne_korrektur(o, if k < 30 { 60 } else { 80 });
     })
 }
+
+/// Drei CT-Serien zum künstlichen PET, mit denselben Läsionen am selben Ort (100 HU und 300 HU, Körper 0, Luft -1000):
+/// Ganzkörper mit 5 mm (-120 bis 130 mm), Lungenserie mit 1,5 mm und umgekehrter Schichtfolge (60 bis -30 mm) und kleinerem
+/// Bildfeld, dazu eine Aufnahme in einem anderen Bezugssystem.
+pub fn ct_zum_pet(ordner: &Path, serie: u32) -> Result<()> {
+    let nah = |p: [f64; 3], m: [f64; 3], r: f64| (0..3).map(|i| (p[i] - m[i]).powi(2)).sum::<f64>() <= r * r;
+    let hu = |p: [f64; 3]| match p {
+        p if nah(p, [40.0, 0.0, 40.0], 15.0) => 100.0,
+        p if nah(p, [-50.0, 0.0, 0.0], 12.0) => 300.0,
+        [x, y, _] if (x / 160.0).powi(2) + (y / 110.0).powi(2) <= 1.0 => 0.0,
+        _ => -1000.0,
+    };
+    let ganz = Raster {
+        serie,
+        modalitaet: "CT",
+        masse: [256, 256, 51],
+        // Bildmitte bei (10; -6), beim PET bei (0; 0)
+        ort: [-194.0, -210.0, -120.0],
+        achsen: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        schritt: [1.6, 1.6, 5.0],
+    };
+    let mut lunge = Raster { serie: serie + 1, masse: [200, 200, 61], ort: [-120.0, -100.0, 60.0], schritt: [1.2, 1.2, 1.5], ..ganz.clone() };
+    lunge.achsen[2] = [0.0, 0.0, -1.0];
+    let fremd = Raster { serie: serie + 2, masse: [128, 128, 40], schritt: [3.2, 3.2, 5.0], ..ganz.clone() };
+    for (r, name, kern, bezug) in [(ganz, "CT Ganzkörper 5 mm", "B30f", "77"), (lunge, "CT Thorax Lunge", "B70f", "77"), (fremd, "CT anderes Bezugssystem", "B30f", "78")] {
+        r.schreibe(ordner, |_| 1.0, hu, |_, o| {
+            s(o, t::SERIES_DESCRIPTION, VR::LO, name);
+            s(o, t::CONVOLUTION_KERNEL, VR::SH, kern);
+            s(o, t::FRAME_OF_REFERENCE_UID, VR::UI, &format!("1.2.826.0.1.3680043.10.9999.{bezug}"));
+        })?;
+    }
+    Ok(())
+}

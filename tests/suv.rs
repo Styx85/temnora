@@ -595,3 +595,13 @@ mod eigene {
         assert_eq!(s.dateiwerte().unwrap().injektion, (Some(TAG_0), None));
     }
 }
+
+#[test]
+fn pet_mit_suv_geht_vor() {
+    // Gleich bis auf das fehlende Gewicht: ohne SUV kommt nach hinten, auch wenn die Serie zuerst steht
+    let ohne = serie("wahl-ohne", &|_, o| {
+        o.remove_element(t::PATIENT_WEIGHT);
+    });
+    let s = vec![ohne, serie("wahl-mit", &|_, _| {})];
+    assert_eq!(tomela::anordnung::passende(&s, 0, tomela::anordnung::Rolle::Pet), [1, 0]);
+}

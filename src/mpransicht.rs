@@ -31,7 +31,7 @@ fn gerade_ebenen() -> Achsen {
     EBENEN.map(Ebene::achsen)
 }
 
-fn name(e: Ebene) -> (&'static str, &'static str) {
+pub(crate) fn name(e: Ebene) -> (&'static str, &'static str) {
     match e {
         Ebene::Axial => ("Axial", "z"),
         Ebene::Koronar => ("Koronar", "y"),
@@ -167,7 +167,7 @@ pub struct MprZustand {
     pub dicke: f64,
 }
 
-fn grau(werte: &[f32], f: Fenster, dunkelt: bool) -> Vec<u8> {
+pub(crate) fn grau(werte: &[f32], f: Fenster, dunkelt: bool) -> Vec<u8> {
     let (steigung, start) = (255.0 / f.breite, 127.5 - f.mitte / f.breite * 255.0);
     werte
         .iter()
@@ -357,6 +357,8 @@ impl Innen {
         let neigung = v.gitter.achsen.map(|a| skalar(a, n).abs());
         let a = (0..3).max_by(|a, b| neigung[*a].total_cmp(&neigung[*b])).unwrap_or(0);
         let p = self.punkt.get();
+        // Wie in den gekoppelten Feldern: axial nach unten heißt fußwärts
+        let um = if EBENEN[i] == Ebene::Axial { -um } else { um };
         self.setze_punkt(std::array::from_fn(|k| p[k] + n[k] * um * v.gitter.schritt[a]));
     }
 

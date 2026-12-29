@@ -1,6 +1,8 @@
 //! Hauptfenster: Serienliste links, Bildfläche rechts.
+use crate::anordnung::{self, Anordnung};
 use crate::ansicht::{Ansicht, Werkzeug};
 use crate::bild::Fenster;
+use crate::felder::{Felder, Start};
 use crate::modell::{self, Serie};
 use crate::mpr::Art;
 use crate::mpransicht::MprAnsicht;
@@ -58,6 +60,11 @@ struct Teile {
     fenster: adw::ApplicationWindow,
     ansicht: Ansicht,
     mpr: MprAnsicht,
+    felder: Felder,
+    /// Gezeigte Anordnung; None: Einzelbild oder MPR
+    anordnung: RefCell<Option<Anordnung>>,
+    /// Offenes Angebot einer Lungenserie; gilt nur für die gezeigte Belegung
+    angebot: glib::WeakRef<adw::Toast>,
     liste: gtk::ListBox,
     stapel: gtk::Stack,
     start: Startseite,
@@ -92,11 +99,139 @@ impl Schwach {
 }
 
 impl Teile {
-    /// Einzelbild oder MPR, je nach Schalter
+    fn schalter(&self, name: &str) -> Option<gio::SimpleAction> {
+        self.fenster.lookup_action(name).and_downcast()
+    }
+
+    fn mpr_an(&self) -> bool {
+        self.fenster.action_state("mpr").and_then(|z| z.get::<bool>()).unwrap_or(false)
+    }
+
+    /// Einzelbild, MPR oder mehrere Felder, je nach Schalter
     fn zeige_flaeche(&self) {
-        let mpr = self.fenster.action_state("mpr").and_then(|z| z.get::<bool>()).unwrap_or(false);
-        self.stapel.set_visible_child_name(if mpr { "mpr" } else { "bild" });
-        if mpr { self.mpr.grab_focus() } else { self.ansicht.grab_focus() };
+        let (name, flaeche): (_, &gtk::Widget) = if self.anordnung.borrow().is_some() {
+            ("felder", self.felder.upcast_ref())
+        } else if self.mpr_an() {
+            ("mpr", self.mpr.upcast_ref())
+        } else {
+            ("bild", self.ansicht.upcast_ref())
+        };
+        self.stapel.set_visible_child_name(name);
+        flaeche.grab_focus();
+        self.sperre_aktionen();
+    }
+
+    fn setze_mpr(&self, an: bool) {
+        if let Some(a) = self.schalter("mpr") {
+            a.set_state(&an.to_variant());
+        }
+        self.mpr.setze_an(an);
+    }
+
+    /// Fenstervorgaben gelten für die gezeigte Serie, bei mehreren Feldern prüft das Feld selbst
+    fn sperre_aktionen(&self) {
+        let felder = self.anordnung.borrow().is_some();
+        let serien = self.serien.borrow();
+        let s = self.ansicht.serie().and_then(|i| serien.get(i));
+        for (name, an) in [
+            ("fenster-ct", felder || s.is_some_and(|s| s.modalitaet == "CT")),
+            ("fenster-pet", felder || s.is_some_and(|s| s.modalitaet == "PT")),
+            ("pet-angaben", felder || s.is_some_and(|s| s.dateiwerte().is_some())),
+            ("kopplung", felder),
+            ("kopplung-erzwingen", felder),
+        ] {
+            if let Some(a) = self.schalter(name) {
+                a.set_enabled(an);
+            }
+        }
+        self.zeige_kopplung();
+    }
+
+    /// Haken im Menü nach dem wirklichen Zustand der Felder
+    fn zeige_kopplung(&self) {
+        let (an, zwang) = self.felder.kopplung();
+        for (name, w) in [("kopplung", an), ("kopplung-erzwingen", zwang)] {
+            if let Some(a) = self.schalter(name) {
+                a.set_state(&w.to_variant());
+            }
+        }
+    }
+
+    /// Hängt eine Serie in ein Feld; ein Angebot für die alte Belegung gilt dann nicht mehr
+    fn belege(&self, feld: usize, serie: usize) {
+        self.verwirf_angebot();
+        self.felder.setze_serie(feld, serie);
+    }
+
+    fn verwirf_angebot(&self) {
+        if let Some(t) = self.angebot.upgrade() {
+            t.dismiss();
+        }
+        self.angebot.set(None);
+    }
+
+    /// Zurück zum Einzelbild mit der Serie und dem Ort des aktiven Feldes
+    fn verlasse_felder(&self) {
+        if self.anordnung.take().is_none() {
+            return;
+        }
+        self.verwirf_angebot();
+        if let Some(a) = self.schalter("anordnung") {
+            a.set_state(&"".to_variant());
+        }
+        if let Some((serie, ort)) = self.felder.aktiv() {
+            self.ansicht.zeige_serie_bei(serie, ort.punkt);
+            self.liste.select_row(self.liste.row_at_index(serie as i32).as_ref());
+        }
+        self.felder.leere();
+    }
+
+    fn hinweis(&self, t: &str) {
+        self.hinweise.add_toast(adw::Toast::new(t));
+    }
+
+    /// Zeigt eine Anordnung; dieselbe noch einmal führt zurück zum Einzelbild
+    fn ordne_an(&self, id: &str) {
+        let serien = self.serien.borrow().clone();
+        if serien.is_empty() {
+            return;
+        }
+        let gleiche = self.anordnung.borrow().as_ref().is_some_and(|a| a.id == id);
+        // Vom aktiven Feld oder der MPR aus weiter: Das Einzelbild kennt danach Serie und Ort
+        let aus_feld = self.felder.aktiv();
+        self.verlasse_felder();
+        let punkt = self.mpr_an().then(|| self.mpr.zustand()).filter(|z| z.fertig).map(|z| z.punkt);
+        if self.mpr_an() {
+            self.setze_mpr(false);
+        }
+        if let Some(a) = anordnung::vorgaben().into_iter().find(|a| a.id == id && !gleiche) {
+            // Erst Schritt 5c verteilt Felder auf mehrere Fenster
+            let plan = a.fenster.first().cloned().unwrap_or_default();
+            // Solange das Bild noch lädt, wäre es das der vorigen Serie
+            let z = self.ansicht.zustand();
+            let gezeigt = || self.ansicht.ort_des_bildes().filter(|_| z.gezeigt == Some(z.index));
+            let start = self.ansicht.serie().zip(punkt.or_else(gezeigt).map(|punkt| Start { punkt, mittig: false }));
+            match anordnung::besetze(&plan, &serien, self.ansicht.serie().unwrap_or(0)) {
+                Err(e) => self.hinweis(&e),
+                Ok(belegung) => {
+                    self.felder.zeige(&plan, serien, &belegung, aus_feld.or(start));
+                    if let Some(x) = self.schalter("anordnung") {
+                        x.set_state(&id.to_variant());
+                    }
+                    self.anordnung.replace(Some(a));
+                    if let Some((feld, serie, text)) = self.felder.lungenangebot() {
+                        let t = adw::Toast::new(&glib::markup_escape_text(&text));
+                        t.set_button_label(Some("Zeigen"));
+                        t.set_action_name(Some("win.feld-serie"));
+                        t.set_action_target_value(Some(&format!("{feld}:{serie}").to_variant()));
+                        t.set_timeout(10);
+                        self.angebot.set(Some(&t));
+                        self.hinweise.add_toast(t);
+                    }
+                }
+            }
+        }
+        self.zeige_flaeche();
     }
 }
 
@@ -109,6 +244,7 @@ impl Hauptfenster {
         gtk::Window::set_default_icon_name(APP_ID);
         let ansicht = Ansicht::default();
         let mpr = MprAnsicht::neu(&ansicht);
+        let felder = Felder::neu(&ansicht);
         let liste = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
         let titel = adw::WindowTitle::new("Tomela", "DICOM Viewer");
         let balken = gtk::ProgressBar::builder().css_classes(["osd"]).visible(false).valign(gtk::Align::Start).build();
@@ -118,6 +254,7 @@ impl Hauptfenster {
         stapel.add_named(&start.seite, Some("start"));
         stapel.add_named(&ansicht, Some("bild"));
         stapel.add_named(&mpr, Some("mpr"));
+        stapel.add_named(&felder, Some("felder"));
 
         let kopf = adw::HeaderBar::builder().title_widget(&titel).build();
         let leiste = gtk::ToggleButton::builder()
@@ -160,6 +297,17 @@ impl Hauptfenster {
         ans.append(Some("Beschriftung"), Some("win.beschriftung"));
         ans.append(Some("Patientendaten im Bild"), Some("win.patient"));
         menue.append_section(None, &ans);
+        let anordnungen = gio::Menu::new();
+        let vorgaben = gio::Menu::new();
+        for a in anordnung::vorgaben() {
+            vorgaben.append(Some(a.name), Some(&format!("win.anordnung::{}", a.id)));
+        }
+        anordnungen.append_section(None, &vorgaben);
+        let gleichlauf = gio::Menu::new();
+        gleichlauf.append(Some("Felder koppeln"), Some("win.kopplung"));
+        gleichlauf.append(Some("Auch ohne gemeinsames Bezugssystem"), Some("win.kopplung-erzwingen"));
+        anordnungen.append_section(None, &gleichlauf);
+        menue.append_submenu(Some("Mehrere Felder"), &anordnungen);
         let kug = gio::Menu::new();
         for (id, name, _) in ABGRENZUNGEN {
             kug.append(Some(name), Some(&format!("win.abgrenzung::{id}")));
@@ -262,6 +410,9 @@ impl Hauptfenster {
             fenster,
             ansicht,
             mpr,
+            felder,
+            anordnung: RefCell::default(),
+            angebot: glib::WeakRef::new(),
             liste,
             stapel,
             start,
@@ -313,6 +464,10 @@ impl Hauptfenster {
         &self.0.mpr
     }
 
+    pub fn felder(&self) -> &Felder {
+        &self.0.felder
+    }
+
     pub fn ansicht(&self) -> &Ansicht {
         &self.0.ansicht
     }
@@ -347,22 +502,38 @@ impl Hauptfenster {
         self.aktion(app, "oeffnen", &["<Control>o"], |h| h.waehle(true));
         self.aktion(app, "dateien", &["<Control><Shift>o"], |h| h.waehle(false));
         self.aktion(app, "pacs", &["<Control>p"], |h| h.pacs().zeige(&h.0.fenster));
-        self.aktion(app, "pet-angaben", &["<Control>e"], |h| drop(crate::angaben::zeige(h)));
+        self.aktion(app, "pet-angaben", &["<Control>e"], |h| {
+            // Bei mehreren Feldern gilt es für die Serie im aktiven
+            if let Some((serie, ort)) = h.0.felder.aktiv() {
+                if h.0.serien.borrow().get(serie).is_none_or(|s| s.dateiwerte().is_none()) {
+                    return h.0.hinweis("Das aktive Feld zeigt keine PET-Serie mit Angaben zur Injektion");
+                }
+                h.0.ansicht.zeige_serie_bei(serie, ort.punkt);
+            }
+            drop(crate::angaben::zeige(h));
+        });
         self.aktion(app, "einpassen", &["f"], |h| {
             h.0.ansicht.einpassen();
             h.0.mpr.einpassen();
+            h.0.felder.einpassen();
         });
         self.aktion(app, "mpr-gerade", &["<Shift>r"], |h| h.0.mpr.stelle_gerade());
-        self.aktion(app, "umkehren", &["i"], |h| h.0.ansicht.umkehren());
+        self.aktion(app, "umkehren", &["i"], |h| match h.0.felder.ist_leer() {
+            true => h.0.ansicht.umkehren(),
+            false => h.0.felder.umkehren(),
+        });
         self.aktion(app, "messungen-loeschen", &["Delete"], |h| {
-            // In der MPR sind die Messungen nicht zu sehen; nichts Verdecktes löschen
-            if h.0.stapel.visible_child_name().as_deref() == Some("mpr") {
-                h.0.hinweise.add_toast(adw::Toast::new("Messungen lassen sich nur in der Einzelansicht löschen (R)"));
+            // In MPR und Feldern sind die Messungen nicht zu sehen; nichts Verdecktes löschen
+            if h.0.stapel.visible_child_name().as_deref() != Some("bild") {
+                h.0.hinweise.add_toast(adw::Toast::new("Messungen lassen sich nur in der Einzelansicht löschen"));
             } else {
                 h.0.ansicht.loesche_messungen();
             }
         });
-        self.aktion(app, "fenster-datei", &["0"], |h| h.0.ansicht.setze_fenster(None));
+        self.aktion(app, "fenster-datei", &["0"], |h| match h.0.felder.ist_leer() {
+            true => h.0.ansicht.setze_fenster(None),
+            false => h.0.felder.fenster_vorgabe(),
+        });
         self.aktion(app, "info", &[], |h| h.info());
         self.aktion(app, "schliessen", &["<Control>w"], |h| h.0.fenster.close());
         self.schalter(app, "beschriftung", &["t"], |a, an| a.setze_beschriftung(an));
@@ -390,12 +561,52 @@ impl Hauptfenster {
         m.connect_activate(move |a, _| {
             let Some(t) = t.upgrade().filter(|t| !t.serien.borrow().is_empty()) else { return };
             let an = !a.state().and_then(|z| z.get::<bool>()).unwrap_or(false);
-            a.set_state(&an.to_variant());
-            t.mpr.setze_an(an);
+            t.verlasse_felder();
+            t.setze_mpr(an);
             t.zeige_flaeche();
         });
         self.0.fenster.add_action(&m);
         app.set_accels_for_action("win.mpr", &["r"]);
+
+        let an = gio::SimpleAction::new_stateful("anordnung", Some(glib::VariantTy::STRING), &"".to_variant());
+        let t = Rc::downgrade(&self.0);
+        an.connect_activate(move |_, p| {
+            if let (Some(t), Some(id)) = (t.upgrade(), p.and_then(|p| p.str())) {
+                t.ordne_an(id);
+            }
+        });
+        self.0.fenster.add_action(&an);
+        for a in anordnung::vorgaben() {
+            app.set_accels_for_action(&format!("win.anordnung::{}", a.id), &[a.taste]);
+        }
+        let wahl = gio::SimpleAction::new("feld-serie", Some(glib::VariantTy::STRING));
+        let t = Rc::downgrade(&self.0);
+        wahl.connect_activate(move |_, p| {
+            let teile = p.and_then(|p| p.str()).and_then(|p| p.split_once(':')).and_then(|(f, s)| Some((f.parse().ok()?, s.parse().ok()?)));
+            if let (Some(t), Some((feld, serie))) = (t.upgrade(), teile) {
+                t.belege(feld, serie);
+            }
+        });
+        self.0.fenster.add_action(&wahl);
+        let koppeln = gio::SimpleAction::new_stateful("kopplung", None, &true.to_variant());
+        let zwang = gio::SimpleAction::new_stateful("kopplung-erzwingen", None, &false.to_variant());
+        let t = Rc::downgrade(&self.0);
+        koppeln.connect_activate(move |_, _| {
+            if let Some(t) = t.upgrade() {
+                t.felder.kopple();
+                t.zeige_kopplung();
+            }
+        });
+        let t = Rc::downgrade(&self.0);
+        zwang.connect_activate(move |_, _| {
+            if let Some(t) = t.upgrade() {
+                t.felder.erzwinge(!t.felder.kopplung().1);
+                t.zeige_kopplung();
+            }
+        });
+        self.0.fenster.add_action(&koppeln);
+        self.0.fenster.add_action(&zwang);
+        app.set_accels_for_action("win.kopplung", &["g"]);
         let dicke = gio::SimpleAction::new_stateful("mpr-dicke", Some(glib::VariantTy::STRING), &"0".to_variant());
         let s = self.0.mpr.downgrade();
         dicke.connect_activate(move |a, p| {
@@ -419,21 +630,29 @@ impl Hauptfenster {
         let ct = gio::SimpleAction::new("fenster-ct", Some(glib::VariantTy::STRING));
         ct.set_enabled(false);
         let s = self.0.ansicht.downgrade();
+        let fe = self.0.felder.downgrade();
         ct.connect_activate(move |_, p| {
             let (Some(p), Some(s)) = (p.and_then(|p| p.str()), s.upgrade()) else { return };
             if let Some((.., mitte, breite)) = VORGABEN.iter().find(|v| v.0 == p) {
-                s.setze_fenster(Some(Fenster { mitte: *mitte, breite: *breite }));
+                let f = Fenster { mitte: *mitte, breite: *breite };
+                match fe.upgrade().filter(|f| !f.ist_leer()) {
+                    Some(x) => x.setze_fenster("CT", f),
+                    None => s.setze_fenster(Some(f)),
+                }
             }
         });
         self.0.fenster.add_action(&ct);
         let pet = gio::SimpleAction::new("fenster-pet", Some(glib::VariantTy::STRING));
         pet.set_enabled(false);
         let s = self.0.ansicht.downgrade();
+        let fe = self.0.felder.downgrade();
         pet.connect_activate(move |_, p| {
-            let bis = p.and_then(|p| p.str()?.parse::<usize>().ok()).and_then(|i| PET_VORGABEN.get(i));
-            // Ohne SUV wären es Bq/ml
-            if let (Some(bis), Some(s)) = (bis, s.upgrade().filter(|s| s.hat_suv())) {
-                s.setze_fenster(Some(Fenster { mitte: bis / 2.0, breite: *bis }));
+            let Some(bis) = p.and_then(|p| p.str()?.parse::<usize>().ok()).and_then(|i| PET_VORGABEN.get(i)) else { return };
+            let f = Fenster { mitte: bis / 2.0, breite: *bis };
+            match fe.upgrade().filter(|f| !f.ist_leer()) {
+                Some(x) => x.setze_fenster("PT", f),
+                // Ohne SUV wären es Bq/ml
+                None => s.upgrade().filter(|s| s.hat_suv()).into_iter().for_each(|s| s.setze_fenster(Some(f))),
             }
         });
         self.0.fenster.add_action(&pet);
@@ -468,18 +687,22 @@ impl Hauptfenster {
             let Some(s) = s.get(i) else { return };
             t.titel.set_title(if s.name.is_empty() { "Ohne Bezeichnung" } else { &s.name });
             t.titel.set_subtitle(&s.studie);
-            ct.set_enabled(s.modalitaet == "CT");
-            pet.set_enabled(s.modalitaet == "PT");
-            if let Some(a) = t.fenster.lookup_action("pet-angaben").and_downcast::<gio::SimpleAction>() {
-                a.set_enabled(s.dateiwerte().is_some());
+            // Bei mehreren Feldern kommt die Serie ins aktive
+            if t.anordnung.borrow().is_some() {
+                return t.belege(t.felder.aktives_feld(), i);
             }
             t.ansicht.zeige_serie(i);
+            t.sperre_aktionen();
         });
 
         // Nach einem Klick in die Liste gehen die Pfeiltasten ans Bild
         let t = Rc::downgrade(&self.0);
-        self.0.liste.connect_row_activated(move |_, _| {
+        self.0.liste.connect_row_activated(move |_, z| {
             if let Some(t) = t.upgrade() {
+                // Auch wenn die Zeile schon gewählt war: Das aktive Feld kann inzwischen ein anderes sein
+                if t.anordnung.borrow().is_some() {
+                    t.belege(t.felder.aktives_feld(), z.index() as usize);
+                }
                 t.zeige_flaeche();
             }
         });
@@ -528,7 +751,13 @@ impl Hauptfenster {
                 t.serien.take();
                 t.vorschau.take();
                 t.mpr.setze_an(false);
+                t.felder.leere();
                 t.ansicht.setze_serien(Arc::default());
+                t.liste.unset_header_func();
+                t.liste.remove_all();
+                t.titel.set_title("");
+                t.titel.set_subtitle("");
+                crate::vorrat::raeume();
             }
             glib::Propagation::Proceed
         });
@@ -619,6 +848,13 @@ impl Hauptfenster {
             return false;
         }
         let serien = Arc::new(serien);
+        // Andere Bilder beginnen in derselben Anordnung, wenn sie dafür passende Serien haben
+        let anordnung = t.anordnung.take().map(|a| a.id);
+        t.verwirf_angebot();
+        t.felder.leere();
+        if let Some(a) = t.schalter("anordnung") {
+            a.set_state(&"".to_variant());
+        }
         t.liste.remove_all();
         t.serien.replace(serien.clone());
         t.vorschau.replace(serien.iter().map(|_| gtk::Image::builder().pixel_size(64).build()).collect());
@@ -635,6 +871,9 @@ impl Hauptfenster {
         t.ansicht.setze_serien(serien);
         t.liste.select_row(t.liste.row_at_index(0).as_ref());
         t.zeige_flaeche();
+        if let Some(id) = anordnung {
+            t.ordne_an(id);
+        }
         true
     }
 

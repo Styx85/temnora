@@ -28,7 +28,7 @@ const SPEICHER: usize = 1500 << 20;
 /// Steht an jedem SUV, solange eigene Angaben gelten
 pub const GEAENDERT: &str = "SUV mit geänderten Angaben";
 /// Anfangsfenster für PET in SUV
-const PET_FENSTER: Fenster = Fenster { mitte: 2.5, breite: 5.0 };
+pub(crate) const PET_FENSTER: Fenster = Fenster { mitte: 2.5, breite: 5.0 };
 
 pub struct Innen {
     lader: OnceCell<Lader>,
@@ -63,8 +63,8 @@ pub struct Innen {
     kugeln: kugeln::Stand,
     /// Eigene Angaben je Serie; Patientendaten, nur im Speicher
     eigene: RefCell<HashMap<usize, Eigene>>,
-    /// Für die MPR, die Volumen, Fenster und Hinweise mitbenutzt
-    bei_aenderung: RefCell<Option<Box<dyn Fn()>>>,
+    /// Für MPR und Felder, die Volumen, Fenster und Hinweise mitbenutzen
+    bei_aenderung: RefCell<Vec<Box<dyn Fn()>>>,
 }
 
 /// Stand des Volumens zur gezeigten Serie
@@ -341,9 +341,7 @@ impl Innen {
     }
 
     fn melde(&self) {
-        if let Some(f) = &*self.bei_aenderung.borrow() {
-            f();
-        }
+        self.bei_aenderung.borrow().iter().for_each(|f| f());
     }
 
     /// Einschränkungen, die immer im Bild stehen
@@ -623,6 +621,41 @@ impl Ansicht {
         i.serie.get().and_then(|s| i.eigene.borrow().get(&s).copied()).unwrap_or_default()
     }
 
+    pub fn eigene_von(&self, serie: usize) -> Eigene {
+        self.imp().eigene.borrow().get(&serie).copied().unwrap_or_default()
+    }
+
+    pub fn warnung(&self) -> Option<String> {
+        self.imp().warnung.borrow().clone()
+    }
+
+    pub fn patient_zeigen(&self) -> bool {
+        self.imp().patient_zeigen.get()
+    }
+
+    /// Mitte des gezeigten Bildes im Patienten
+    pub fn ort_des_bildes(&self) -> Option<crate::geometrie::V3> {
+        let b = self.imp().bild.borrow();
+        let b = b.as_ref()?;
+        let ((zeilen, spalten), l) = (b.abstand?, b.lage?);
+        let (x, y) = ((b.breite as f64 - 1.0) / 2.0 * spalten, (b.hoehe as f64 - 1.0) / 2.0 * zeilen);
+        Some(std::array::from_fn(|k| l.ort[k] + l.rechts[k] * x + l.unten[k] * y))
+    }
+
+    /// Zeigt die Schicht einer Serie, die diesem Ort am nächsten liegt; ohne Volumen, nur nach der Lage der Bilder
+    pub fn zeige_serie_bei(&self, serie: usize, p: crate::geometrie::V3) {
+        self.zeige_serie(serie);
+        let i = self.imp();
+        let abstand = |b: &crate::modell::BildRef| b.lage.map(|l| crate::geometrie::skalar(std::array::from_fn(|k| p[k] - l.ort[k]), l.normale()).abs());
+        let naechstes = i.serien.borrow().get(serie).and_then(|s| {
+            let weg: Vec<f64> = s.bilder.iter().map(abstand).collect::<Option<_>>()?;
+            (0..weg.len()).min_by(|a, b| weg[*a].total_cmp(&weg[*b]))
+        });
+        if let Some(n) = naechstes {
+            i.setze_index(n);
+        }
+    }
+
     /// Gilt sofort für Anzeige, Fenster und alle Messkugeln der gezeigten Serie
     pub fn setze_eigene(&self, e: Eigene) {
         let i = self.imp();
@@ -748,9 +781,9 @@ impl Ansicht {
         patient.chain([&s.studie, &s.name, &s.modalitaet]).filter(|x| !x.is_empty()).cloned().collect()
     }
 
-    /// Wird nach jeder Änderung gerufen, die auch die MPR betrifft
+    /// Wird nach jeder Änderung gerufen, die auch MPR und Felder betrifft
     pub fn bei_aenderung(&self, f: impl Fn() + 'static) {
-        self.imp().bei_aenderung.replace(Some(Box::new(f)));
+        self.imp().bei_aenderung.borrow_mut().push(Box::new(f));
     }
 
     pub fn verlange_volumen(&self, an: bool) {

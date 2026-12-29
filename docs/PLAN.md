@@ -13,7 +13,7 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 | 3 Volumen, SUV, VOI | geprüftes Volumen aus Schichten, SUV nach Körpergewicht, Messen im Volumen | fertig bis auf Handprüfung und Vergleich mit einem etablierten Programm |
 | 3b Eigene PET-Angaben | Injektion, Nuklid, Gewicht, Größe, Aktivität je Serie ändern | fertig bis auf Handprüfung |
 | 4 MPR | axial, koronar, sagittal, schräg | fertig bis auf Messen in der MPR und Handprüfung |
-| 5 PET/CT-Überlagerung | gekoppelte Felder (5a), Fusion, MIP, Farbtabellen (5b), Hängeprotokolle und mehrere Monitore (5c) | offen |
+| 5 PET/CT-Überlagerung | gekoppelte Felder (5a), Fusion, MIP, Farbtabellen (5b), Hängeprotokolle und mehrere Monitore (5c) | 5a begonnen: CT-Fenster und CT neben PET |
 | 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
 | 7 Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
 | 8 Vergleichen | mehrere Serien nebeneinander, nach Lage gekoppelt blättern, Referenzlinien | offen |
@@ -25,7 +25,7 @@ Einzelheiten stehen unter „Funktionen je Schritt“.
 ## Zwischenziel: PET/CT vollständig ansehen und ausmessen
 Vom Nutzer bestätigt; kommt vor dem Fernziel. Umfasst die Schritte 3 bis 5 in dieser Reihenfolge: Volumen, SUV, VOI,
 dann MPR, Fusion, MIP. Erreicht, wenn alles davon geht:
-- [ ] PET und CT einer Untersuchung zusammen öffnen, Schichten gekoppelt
+- [x] PET und CT einer Untersuchung zusammen öffnen, Schichten gekoppelt
 - [ ] MPR axial, koronar, sagittal
 - [ ] Fusion mit Farbtabelle und Deckkraft; nur bei gleicher Frame of Reference UID, sonst deutlicher Hinweis
 - [ ] CT, PET und Fusion im Gleichlauf nebeneinander, auch zwei CT-Fenster (Weichteil und Lunge)
@@ -144,6 +144,12 @@ daneben, vermutlich gibt es den Rand statt der Mitte seiner Schicht an.
 
 ### Schritt 5: PET/CT-Überlagerung
 **5a, zuerst: mehrere Felder im Gleichlauf** (Grundlage der Fusion, nach den schrägen Ebenen).
+Stand: CT Weichteil und Lunge (D, mit Knochen Umschalt+D), CT und PET (B, mit Lungenfenster Umschalt+B), G löst die
+Kopplung, ein Klick in die Serienliste belegt das aktive Feld. Beschreibung in `src/anordnung.rs`, Felder in
+`src/felder.rs`. Offen: Farbtabelle und Filter je Feld, Messen in den Feldern, Anordnungen mit Fusion und MIP (5b).
+Entschieden: Von mehreren PET geht das mit berechenbarem SUV vor. Nennt sich keine Serie nach der Lunge, bietet Tomela
+eine mit anderem Faltungskern an und nennt nur das Kürzel, denn es ist je Hersteller verschieden.
+Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
 - 1, 2, 3 oder 4 Felder. Jedes hat Serie, Ebene, Fenster, Farbtabelle und Filter für sich. Dieselbe Serie darf mehrfach
   stehen, ihr Volumen liegt nur einmal im Speicher
 - Anordnungen auf Knopfdruck: „CT Weichteil | CT Lunge“ (auch mit Knochen) und CT neben PET zuerst, denn das geht ohne

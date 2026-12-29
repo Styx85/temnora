@@ -23,6 +23,9 @@ Gebraucht werden Rust, `gtk4`, `libadwaita`, `cmake` und ein C++-Compiler.
 | 1 bis 5, 0 | CT-Fenster, Vorgabe der Datei |
 | I / T / P | umkehren / Beschriftung / Patientendaten |
 | Entf | Messungen im Bild löschen |
+| R | drei Ebenen (MPR), Umschalt+R stellt sie gerade |
+| D, B | CT Weichteil und Lunge, CT und PET nebeneinander (mit Umschalt: ein Feld mehr) |
+| G | gekoppelte Felder lösen und wieder koppeln |
 | F9 | Serienliste ein und aus |
 
 ## Entwickeln

@@ -55,13 +55,18 @@ fn brauchbar(s: &Stand) -> bool {
     }
 }
 
+/// Vergisst, was niemand mehr braucht, auch die eigenen Angaben zur Injektion
+pub fn raeume() {
+    VORRAT.with_borrow_mut(|v| v.retain(|e| brauchbar(&e.stand)));
+}
+
 /// Volumen einer Serie mit diesen eigenen Angaben; lädt nur, wenn es noch nicht da ist. Nur im Oberflächenfaden rufen.
 /// Wird das Warten abgebrochen und wartet sonst niemand, endet das Laden.
 pub async fn hole(serien: &Arc<Vec<Serie>>, nummer: usize, eigene: Eigene) -> Ergebnis {
+    raeume();
     let (lauf, neu) = {
         let quelle = Arc::downgrade(serien);
         let vorhanden = VORRAT.with_borrow_mut(|v| {
-            v.retain(|e| brauchbar(&e.stand));
             v.iter()
                 .find(|e| e.serien.ptr_eq(&quelle) && e.nummer == nummer && e.eigene == eigene)
                 .map(|e| match &e.stand {

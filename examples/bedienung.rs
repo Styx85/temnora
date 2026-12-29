@@ -55,6 +55,14 @@ impl Eingabe {
         self.bewege(x, y).await;
     }
 
+    /// Wie eine Hand: von der jetzigen Stelle in kleinen Schritten
+    async fn fahre(&self, von: (f64, f64), nach: (f64, f64)) {
+        self.zeige_auf(von.0, von.1).await;
+        for _ in 0..25 {
+            self.bewege((nach.0 - von.0) / 25.0, (nach.1 - von.1) / 25.0).await;
+        }
+    }
+
     async fn knopf(&self, k: i32, an: bool) {
         self.rufe("NotifyPointerButton", Some((k, an).to_variant()));
         warte(40).await;
@@ -83,6 +91,14 @@ impl Eingabe {
             warte(40).await;
         }
         warte(250).await;
+    }
+
+    async fn mit_strg_rad(&self, schritte: i32) {
+        self.taste_roh(gdk::Key::Control_L, true);
+        warte(60).await;
+        self.rad(schritte).await;
+        self.taste_roh(gdk::Key::Control_L, false);
+        warte(200).await;
     }
 
     fn taste_roh(&self, k: gdk::Key, an: bool) {
@@ -592,6 +608,209 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     p.pruefe("Geschlossenes Fenster verschwindet selbst", bis(5.0, || fenster.upgrade().is_none()).await, &"noch da");
 }
 
+/// Mehrere Felder im Gleichlauf: PET (3 mm), CT (5 mm), Lungenserie (1,5 mm, umgekehrte Folge) und ein fremdes Bezugssystem
+async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<Pruefer>) {
+    let f = h.fenster().clone();
+    let a = h.ansicht().clone();
+    let r = h.felder().clone();
+    let z = || r.zustand();
+    let mut ohne = daten.clone().into_os_string();
+    ohne.push("-ohne");
+    let ohne = PathBuf::from(ohne);
+    let mut ordner = daten.into_os_string();
+    ordner.push("-petct");
+    let ordner = PathBuf::from(ordner);
+    h.lade(vec![ordner.clone()]);
+    p.pruefe("PET und drei CT laden", bis(20.0, || h.serien().len() == 4 && a.zustand().gezeigt == Some(a.zustand().index)).await, &h.serien().len());
+    warte(500).await;
+    let e = Eingabe::neu();
+    e.taste(gdk::Key::Shift_L).await;
+    warte(300).await;
+    let stelle = |feld: usize, ort: [f64; 3]| {
+        let q = r.stelle(feld, ort).expect("Feld da");
+        let o = r.compute_point(&f, &gtk::graphene::Point::new(q.0 as f32, q.1 as f32)).expect("im Fenster");
+        (o.x() as f64, o.y() as f64)
+    };
+    let tief = || z().iter().map(|f| f.tiefe).collect::<Vec<_>>();
+    let serie = || z().iter().map(|f| f.serie).collect::<Vec<_>>();
+    let fertig = || bis(15.0, || r.fertig());
+    let hat = |i: usize, t: &str| z()[i].hinweise.iter().any(|h| h.contains(t));
+    let aktion = |name: &str, w: Option<&str>| gtk::prelude::WidgetExt::activate_action(h.fenster(), name, w.map(|w| w.to_variant()).as_ref()).expect("Aktion");
+
+    // CT neben PET
+    e.taste(gdk::Key::b).await;
+    p.pruefe("B zeigt CT und PET", fertig().await && serie() == [1, 0] && h.flaeche().as_deref() == Some("felder"), &z());
+    p.pruefe("Beide beginnen auf der gezeigten Schicht", tief() == [Some(0.0), Some(0.0)], &tief());
+    p.pruefe("Gekoppelt, gleiche mm je Bildpunkt", z().iter().all(|f| f.gekoppelt) && z()[0].je_mm == z()[1].je_mm, &z());
+    let o = stelle(0, [40.0, 0.0, 0.0]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(-8).await;
+    p.pruefe("Rad im CT: 8 Schichten zu 5 mm kopfwärts, PET am selben Ort", fertig().await && tief() == [Some(40.0), Some(39.0)], &tief());
+    let werte = || z().iter().map(|f| f.wert.clone().unwrap_or_default()).collect::<Vec<_>>();
+    p.pruefe("Zeiger im CT: Läsion in beiden Feldern", werte() == ["100 HU", "SUV 10,00"], &werte());
+    let o = stelle(1, [40.0, 0.0, 40.0]);
+    e.zeige_auf(o.0, o.1).await;
+    p.pruefe("Zeiger im PET: Läsion in beiden Feldern", werte() == ["100 HU", "SUV 10,00"], &werte());
+    foto(&f, bilder.as_ref(), "20-ct-pet.png");
+    e.rad(1).await;
+    p.pruefe("Rad im PET: 1 Schicht zu 3 mm fußwärts, CT folgt", fertig().await && tief() == [Some(35.0), Some(36.0)], &tief());
+    e.rad(-1).await;
+    p.pruefe("und zurück", fertig().await && tief() == [Some(40.0), Some(39.0)], &tief());
+    e.klick(o.0, o.1).await;
+    let q = z()[0].blick.punkt;
+    p.pruefe("Klick im PET setzt das Kreuz in beiden", z()[0].blick == z()[1].blick && (q[0] - 40.0).abs() < 1.0 && q[1].abs() < 1.0, &z()[0].blick);
+    let o = stelle(0, [-50.0, 0.0, 0.0]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(8).await;
+    p.pruefe("Zweite Läsion rechts im Patienten, links im Bild", fertig().await && werte() == ["300 HU", "SUV 6,00"] && o.0 < stelle(0, [0.0; 3]).0, &(tief(), werte()));
+
+    // Zoom, Verschieben, Fenster
+    let vor = z();
+    e.mit_strg_rad(-3).await;
+    let n = z();
+    p.pruefe("Zoom gilt für beide", n[0].je_mm > vor[0].je_mm * 1.3 && n[0].je_mm == n[1].je_mm && n[0].blick == n[1].blick, &n);
+    let q = stelle(0, [-50.0, 0.0, 0.0]);
+    p.pruefe("Stelle unter dem Zeiger bleibt beim Zoomen", (q.0 - o.0).abs() < 1.5 && (q.1 - o.1).abs() < 1.5, &(o, q));
+    let (vor0, vor1) = (stelle(0, [0.0; 3]), stelle(1, [0.0; 3]));
+    e.ziehe(MITTE, o, (40.0, 30.0)).await;
+    let (n0, n1) = (stelle(0, [0.0; 3]), stelle(1, [0.0; 3]));
+    let um = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0 - 40.0).abs() < 2.0 && (b.1 - a.1 - 30.0).abs() < 2.0;
+    p.pruefe("Verschieben gilt für beide", um(vor0, n0) && um(vor1, n1), &(vor0, n0, vor1, n1));
+    let vor = z();
+    e.ziehe(LINKS, o, (60.0, 0.0)).await;
+    let n = z();
+    let breite = |f: &tomela::felder::Feldzustand| f.fenster.map_or(f64::NAN, |x| x.breite);
+    p.pruefe("Fenstern nur im CT", breite(&n[0]) > breite(&vor[0]) * 1.1 && n[1].fenster == vor[1].fenster && n[0].blick == vor[0].blick, &n);
+    e.taste(gdk::Key::_0).await;
+    p.pruefe("Taste 0: Vorgabe der Rolle", breite(&z()[0]) == 400.0, &z()[0].fenster);
+    e.taste(gdk::Key::f).await;
+    p.pruefe("F passt beide ein", z().iter().all(|f| f.blick.zoom == 1.0 && f.blick.mitte.is_none()), &z());
+
+    // Rand: Das PET endet bei 91,5 mm, das CT bei 132,5 mm
+    let o = stelle(0, [0.0; 3]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(-19).await;
+    p.pruefe("Oberhalb des PET bleibt sein Feld leer, mit Hinweis", fertig().await && tief() == [Some(95.0), None] && hat(1, "keine Schicht") && !hat(0, "keine Schicht"), &z());
+    foto(&f, bilder.as_ref(), "21-rand.png");
+    e.rad(-20).await;
+    p.pruefe("Am Ende des CT bleibt es stehen", fertig().await && tief() == [Some(130.0), None], &tief());
+    e.rad(8).await;
+    p.pruefe("Zurück im PET", fertig().await && tief() == [Some(90.0), Some(90.0)], &tief());
+
+    // Kopplung lösen
+    e.taste(gdk::Key::g).await;
+    e.rad(4).await;
+    p.pruefe("G löst: Nur das CT blättert", fertig().await && tief() == [Some(70.0), Some(90.0)] && z().iter().all(|f| !f.gekoppelt), &z());
+    e.taste(gdk::Key::g).await;
+    p.pruefe("G koppelt: PET springt zum aktiven CT", fertig().await && tief() == [Some(70.0), Some(69.0)] && z()[0].gekoppelt, &tief());
+
+    e.taste(gdk::Key::g).await;
+    let haken = |n: &str| h.fenster().action_state(n).and_then(|z| z.get::<bool>());
+    p.pruefe("Haken im Menü weg", haken("kopplung") == Some(false), &haken("kopplung"));
+
+    // Weichteil und Lunge aus derselben Serie, dann die eigene Lungenserie
+    e.taste(gdk::Key::d).await;
+    let fe = || z().iter().map(|f| f.fenster.map(|f| (f.mitte, f.breite))).collect::<Vec<_>>();
+    p.pruefe("D zeigt das CT zweimal", fertig().await && serie() == [1, 1] && fe() == [Some((40.0, 400.0)), Some((-600.0, 1500.0))], &z());
+    p.pruefe("Neue Anordnung ist gekoppelt, der Haken stimmt", haken("kopplung") == Some(true) && z()[0].gekoppelt, &haken("kopplung"));
+    p.pruefe("Volumen nur einmal im Speicher", r.volumen().len() == 1, &r.volumen().len());
+    p.pruefe("Lungenserie wird angeboten, nicht getauscht", r.lungenangebot().is_some_and(|l| (l.0, l.1) == (1, 2)), &r.lungenangebot());
+    foto(&f, bilder.as_ref(), "22-ct-ct.png");
+    aktion("win.feld-serie", Some("1:2"));
+    p.pruefe("Lungenserie endet bei 60,75 mm", fertig().await && serie() == [1, 2] && tief() == [Some(70.0), None], &z());
+    let o = stelle(0, [40.0, 0.0, 0.0]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(6).await;
+    p.pruefe("Umgekehrte Schichtfolge: gleicher Ort", fertig().await && tief() == [Some(40.0), Some(40.5)] && werte() == ["100 HU", "100 HU"], &(tief(), werte()));
+    let o = stelle(1, [40.0, 0.0, 40.0]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(1).await;
+    p.pruefe("Rad nach unten ist auch dort fußwärts", fertig().await && tief() == [Some(40.0), Some(39.0)], &tief());
+
+    // Anderes Bezugssystem über die Liste ins aktive Feld
+    let zeile = mitte(&h.liste().row_at_index(3).expect("vierte Serie"), &f);
+    // Der Weg vom rechten Feld zur Liste führt über das linke
+    e.fahre(o, zeile).await;
+    e.knopf(LINKS, true).await;
+    e.knopf(LINKS, false).await;
+    warte(250).await;
+    p.pruefe("Klick in die Liste belegt das aktive Feld", fertig().await && serie() == [1, 3], &serie());
+    p.pruefe("Fremdes Bezugssystem läuft nicht mit und sagt es", hat(1, "Kein gemeinsames Bezugssystem") && z().iter().all(|f| !f.gekoppelt), &z());
+    let vor = tief();
+    let o = stelle(0, [0.0; 3]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(2).await;
+    p.pruefe("Nur das CT blättert", fertig().await && tief() == [Some(30.0), vor[1]], &(vor, tief()));
+    p.pruefe("Kein Wert aus dem fremden Feld", z()[1].wert.is_none(), &z()[1].wert);
+    foto(&f, bilder.as_ref(), "23-fremd.png");
+    aktion("win.kopplung-erzwingen", None);
+    p.pruefe("Von Hand gekoppelt, gekennzeichnet", fertig().await && tief() == [Some(30.0), Some(30.0)] && hat(0, "Von Hand") && hat(1, "Von Hand"), &z());
+
+    p.pruefe("Haken für erzwungen", haken("kopplung-erzwingen") == Some(true), &haken("kopplung-erzwingen"));
+
+    // Drei Felder, eigene Angaben, zurück
+    aktion("win.anordnung", Some("ct-ct-pet"));
+    p.pruefe("Danach nicht mehr erzwungen", haken("kopplung-erzwingen") == Some(false), &haken("kopplung-erzwingen"));
+    p.pruefe("Drei Felder, Ort bleibt", fertig().await && serie() == [1, 1, 0] && tief() == [Some(30.0), Some(30.0), Some(30.0)] && !hat(0, "Von Hand"), &z());
+    let o = stelle(0, [40.0, 0.0, 0.0]);
+    e.zeige_auf(o.0, o.1).await;
+    e.rad(-2).await;
+    fertig().await;
+    println!("        drei Felder zusammen gerechnet in {:.1} ms", r.dauer().as_secs_f64() * 1000.0);
+    p.pruefe("Drei Felder zeigen die Läsion", werte() == ["100 HU", "100 HU", "SUV 10,00"], &werte());
+    foto(&f, bilder.as_ref(), "24-drei.png");
+    a.zeige_serie(0);
+    a.setze_eigene(tomela::eigene::Eigene { gewicht: Some(140.0), ..Default::default() });
+    p.pruefe("Eigene Angaben gelten im PET-Feld", bis(10.0, || r.fertig() && werte()[2] == "SUV 20,00").await && hat(2, tomela::ansicht::GEAENDERT) && !hat(0, tomela::ansicht::GEAENDERT), &z());
+    a.setze_eigene(Default::default());
+    fertig().await;
+    aktion("win.anordnung", Some("ct-ct-pet"));
+    let e1 = || a.zustand();
+    p.pruefe("Zurück: Einzelbild mit Serie und Ort des aktiven Feldes", bis(5.0, || e1().gezeigt == Some(e1().index)).await && h.flaeche().as_deref() == Some("bild") && e1().serie == Some(1) && a.ort_des_bildes().is_some_and(|o| (o[2] - 40.0).abs() < 1e-6), &(e1(), a.ort_des_bildes()));
+    p.pruefe("Felder geben ihre Bilder frei", r.ist_leer() && r.volumen().is_empty(), &r.volumen().len());
+    e.taste(gdk::Key::b).await;
+    fertig().await;
+    e.taste(gdk::Key::r).await;
+    p.pruefe("R wechselt zur MPR", h.flaeche().as_deref() == Some("mpr") && r.ist_leer(), &h.flaeche());
+    let mp = h.mpr().clone();
+    bis(10.0, || mp.zustand().fertig).await;
+    let tiefe = mp.zustand().punkt[2];
+    e.taste(gdk::Key::b).await;
+    p.pruefe("und B mit demselben Ort zurück", fertig().await && h.flaeche().as_deref() == Some("felder") && z()[0].tiefe.is_some_and(|t| (t - tiefe).abs() <= 2.5), &(tiefe, z()));
+
+    // Neue Bilder in derselben Anordnung: Das PET hat kein Gewicht, und die Bildfelder haben verschiedene Mitten
+    let vorher = h.serien();
+    h.lade(vec![ohne]);
+    bis(20.0, || !std::sync::Arc::ptr_eq(&vorher, &h.serien())).await;
+    fertig().await;
+    let q = z()[0].blick.punkt;
+    p.pruefe("Neue Bilder: ein Kreuz in der Bildmitte für beide", serie() == [1, 0] && z()[0].blick == z()[1].blick && (q[0].hypot(q[1]) < 0.1 || (q[0] - 10.0).hypot(q[1] + 6.0) < 0.1), &z());
+    p.pruefe("Ohne Gewicht kein SUV", hat(1, "Kein SUV"), &z()[1]);
+    a.zeige_serie(0);
+    let o = stelle(1, [0.0; 3]);
+    e.ziehe(LINKS, o, (100.0, 0.0)).await;
+    let ohne_suv = z()[1].fenster;
+    a.setze_eigene(tomela::eigene::Eigene { gewicht: Some(70.0), ..Default::default() });
+    p.pruefe("Mit Gewicht: SUV und sein Fenster, nicht das alte in Bq/ml", bis(10.0, || r.fertig() && werte()[1] == "SUV 1,00").await && fe()[1] == Some((2.5, 5.0)), &(ohne_suv, z()));
+    aktion("win.fenster-pet", Some("1"));
+    let mit = fe()[1];
+    a.setze_eigene(Default::default());
+    p.pruefe("Zurück: SUV-Fenster gilt nicht für Bq/ml", bis(10.0, || r.fertig() && werte()[1].contains("Bq/ml")).await && mit != Some((2.5, 5.0)) && fe()[1].is_some_and(|f| f.1 > 1000.0), &(mit, z()));
+
+    // Freigabe beim Schließen
+    let zweites = Hauptfenster::neu(&f.application().and_downcast::<adw::Application>().expect("Anwendung"));
+    zweites.fenster().present();
+    zweites.lade(vec![ordner]);
+    bis(10.0, || !zweites.serien().is_empty()).await;
+    gtk::prelude::WidgetExt::activate_action(zweites.fenster(), "win.anordnung", Some(&"ct-pet".to_variant())).expect("Aktion");
+    p.pruefe("Zweites Fenster mit eigenen Feldern", bis(10.0, || zweites.felder().fertig()).await, &zweites.felder().zustand());
+    // Das erste Fenster hält dieselben Bilder nicht: Es hat den Ordner selbst eingelesen
+    let (serien, volumen) = (std::sync::Arc::downgrade(&zweites.serien()), zweites.felder().volumen());
+    zweites.fenster().close();
+    drop(zweites);
+    p.pruefe("Geschlossen: Bilder und Volumen frei", bis(5.0, || serien.upgrade().is_none() && volumen.len() == 2 && volumen.iter().all(|v| v.upgrade().is_none())).await, &serien.strong_count());
+}
+
 fn main() -> glib::ExitCode {
     let a: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     // Schutz: nie in der echten Sitzung den Mauszeiger übernehmen
@@ -606,7 +825,10 @@ fn main() -> glib::ExitCode {
         h.fenster().present();
         let (app, a, q) = (app.clone(), a.clone(), q.clone());
         glib::spawn_future_local(async move {
-            ablauf(h, a[0].clone(), a.get(1).cloned(), q).await;
+            match std::env::var("TOMELA_ABLAUF").as_deref() {
+                Ok("felder") => ablauf_felder(h, a[0].clone(), a.get(1).cloned(), q).await,
+                _ => ablauf(h, a[0].clone(), a.get(1).cloned(), q).await,
+            }
             app.quit();
         });
     });

@@ -351,20 +351,7 @@ mod tests {
     #[test]
     fn warnungen_zur_studie() {
         let s = Studie { patient: "Muster, Erika".into(), patient_id: "1".into(), ..Studie::default() };
-        let serie = |name: &str, id: &str| Serie {
-            uid: String::new(),
-            studie_uid: String::new(),
-            patient: name.into(),
-            patient_id: id.into(),
-            datum: String::new(),
-            zeit: String::new(),
-            studie: String::new(),
-            modalitaet: String::new(),
-            nummer: None,
-            name: String::new(),
-            bilder: Vec::new(),
-            eigene: Default::default(),
-        };
+        let serie = |name: &str, id: &str| Serie { patient: name.into(), patient_id: id.into(), ..Default::default() };
         let g = Geladen::default();
         assert_eq!(warnung(&s, &g, &[serie("MUSTER, Erika", "1")], 0), None);
         for falsch in [serie("Muster, Eva", "1"), serie("Muster, Erika", "2"), serie("Muster, Erika", "")] {
