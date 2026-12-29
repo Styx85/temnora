@@ -1,0 +1,453 @@
+//! Hauptfenster: Serienliste links, Bildfläche rechts.
+use crate::ansicht::{Ansicht, Werkzeug};
+use crate::bild::Fenster;
+use crate::modell::{self, Serie};
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const APP_ID: &str = "io.github.Styx85.Tomela";
+
+/// Übliche CT-Fenster (Mitte, Breite) in HU
+const VORGABEN: [(&str, &str, f64, f64); 5] = [
+    ("weichteil", "Weichteil", 40.0, 400.0),
+    ("lunge", "Lunge", -600.0, 1500.0),
+    ("knochen", "Knochen", 500.0, 2000.0),
+    ("gehirn", "Gehirn", 40.0, 80.0),
+    ("mediastinum", "Mediastinum", 50.0, 350.0),
+];
+
+enum Meldung {
+    Stand(usize, usize),
+    Fertig(Vec<Serie>, usize),
+}
+
+#[derive(Clone)]
+pub struct Hauptfenster(Rc<Teile>);
+
+struct Teile {
+    fenster: adw::ApplicationWindow,
+    ansicht: Ansicht,
+    liste: gtk::ListBox,
+    stapel: gtk::Stack,
+    titel: adw::WindowTitle,
+    hinweise: adw::ToastOverlay,
+    balken: gtk::ProgressBar,
+    vorschau: RefCell<Vec<gtk::Image>>,
+    serien: RefCell<Arc<Vec<Serie>>>,
+    abbruch: RefCell<Arc<AtomicBool>>,
+    lauf: Cell<u64>,
+}
+
+impl Hauptfenster {
+    pub fn neu(app: &adw::Application) -> Self {
+        gio::resources_register_include!("tomela.gresource").expect("eingebaute Symbole");
+        if let Some(d) = gdk::Display::default() {
+            gtk::IconTheme::for_display(&d).add_resource_path("/io/github/Styx85/Tomela/icons");
+        }
+        let ansicht = Ansicht::default();
+        let liste = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
+        let titel = adw::WindowTitle::new("Tomela", "DICOM Viewer");
+        let balken = gtk::ProgressBar::builder().css_classes(["osd"]).visible(false).valign(gtk::Align::Start).build();
+
+        let start = adw::StatusPage::builder()
+            .icon_name("folder-open-symbolic")
+            .title("DICOM-Ordner öffnen")
+            .description("Ordner oder Dateien hierher ziehen oder auf „Öffnen“ klicken.\nNicht zur Befundung bestimmt.")
+            .child(
+                &gtk::Button::builder()
+                    .label("Ordner öffnen …")
+                    .halign(gtk::Align::Center)
+                    .css_classes(["suggested-action", "pill"])
+                    .action_name("win.oeffnen")
+                    .build(),
+            )
+            .build();
+        let stapel = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
+        stapel.add_named(&start, Some("start"));
+        stapel.add_named(&ansicht, Some("bild"));
+
+        let kopf = adw::HeaderBar::builder().title_widget(&titel).build();
+        let leiste = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text("Serienliste (F9)")
+            .active(true)
+            .build();
+        kopf.pack_start(&leiste);
+        let gruppe = gtk::Box::builder().css_classes(["linked"]).build();
+        for (name, tipp, bild) in [
+            ("fenstern", "Fenster einstellen (W)", "display-brightness-symbolic"),
+            ("verschieben", "Verschieben (V)", "tomela-verschieben-symbolic"),
+            ("messen", "Strecke messen (M)", "tomela-messen-symbolic"),
+        ] {
+            let k = gtk::ToggleButton::builder().icon_name(bild).tooltip_text(tipp).build();
+            k.set_detailed_action_name(&format!("win.werkzeug::{name}"));
+            gruppe.append(&k);
+        }
+        kopf.pack_start(&gruppe);
+
+        let menue = gio::Menu::new();
+        let dat = gio::Menu::new();
+        dat.append(Some("Ordner öffnen …"), Some("win.oeffnen"));
+        dat.append(Some("Dateien öffnen …"), Some("win.dateien"));
+        menue.append_section(None, &dat);
+        let ans = gio::Menu::new();
+        ans.append(Some("Einpassen"), Some("win.einpassen"));
+        ans.append(Some("Umkehren"), Some("win.umkehren"));
+        ans.append(Some("Messungen im Bild löschen"), Some("win.messungen-loeschen"));
+        ans.append(Some("Beschriftung"), Some("win.beschriftung"));
+        ans.append(Some("Patientendaten im Bild"), Some("win.patient"));
+        menue.append_section(None, &ans);
+        let hilfe = gio::Menu::new();
+        hilfe.append(Some("Info zu Tomela"), Some("win.info"));
+        menue.append_section(None, &hilfe);
+        kopf.pack_end(
+            &gtk::MenuButton::builder()
+                .icon_name("open-menu-symbolic")
+                .tooltip_text("Menü")
+                .menu_model(&menue)
+                .primary(true)
+                .build(),
+        );
+        let f_menue = gio::Menu::new();
+        let f_datei = gio::Menu::new();
+        f_datei.append(Some("Vorgabe der Datei (0)"), Some("win.fenster-datei"));
+        f_menue.append_section(None, &f_datei);
+        let f_ct = gio::Menu::new();
+        for (i, (id, name, ..)) in VORGABEN.iter().enumerate() {
+            f_ct.append(Some(&format!("{name} ({})", i + 1)), Some(&format!("win.fenster-ct::{id}")));
+        }
+        f_menue.append_section(Some("CT"), &f_ct);
+        kopf.pack_end(
+            &gtk::MenuButton::builder().label("Fenster").tooltip_text("Fenster-Vorgaben").menu_model(&f_menue).build(),
+        );
+
+        let ueber = gtk::Overlay::builder().child(&stapel).build();
+        ueber.add_overlay(&balken);
+        let inhalt = adw::ToolbarView::builder().content(&ueber).build();
+        inhalt.add_top_bar(&kopf);
+
+        let seite = adw::ToolbarView::builder()
+            .content(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&liste).build())
+            .build();
+        let seitenkopf = adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Serien", "")).build();
+        seitenkopf.pack_start(
+            &gtk::Button::builder()
+                .icon_name("folder-open-symbolic")
+                .tooltip_text("Ordner öffnen (Strg+O)")
+                .action_name("win.oeffnen")
+                .build(),
+        );
+        seite.add_top_bar(&seitenkopf);
+        let teilung = adw::OverlaySplitView::builder()
+            .sidebar(&seite)
+            .content(&inhalt)
+            .min_sidebar_width(240.0)
+            .max_sidebar_width(320.0)
+            .build();
+        leiste.bind_property("active", &teilung, "show-sidebar").bidirectional().sync_create().build();
+        app.set_accels_for_action("win.leiste", &["F9"]);
+
+        let hinweise = adw::ToastOverlay::new();
+        hinweise.set_child(Some(&teilung));
+        let fenster = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("Tomela")
+            .default_width(1200)
+            .default_height(800)
+            .width_request(360)
+            .height_request(300)
+            .content(&hinweise)
+            .build();
+        // Auf schmalen Fenstern liegt die Liste über dem Bild
+        let schmal = adw::Breakpoint::new(
+            adw::BreakpointCondition::parse("max-width: 700sp").expect("feste Bedingung"),
+        );
+        schmal.add_setter(&teilung, "collapsed", Some(&true.to_value()));
+        fenster.add_breakpoint(schmal);
+
+        let h = Hauptfenster(Rc::new(Teile {
+            fenster,
+            ansicht,
+            liste,
+            stapel,
+            titel,
+            hinweise,
+            balken,
+            vorschau: RefCell::default(),
+            serien: RefCell::default(),
+            abbruch: RefCell::default(),
+            lauf: Cell::default(),
+        }));
+        h.0.fenster.add_action(&gio::PropertyAction::new("leiste", &teilung, "show-sidebar"));
+        h.verbinde(app);
+        h
+    }
+
+    pub fn fenster(&self) -> &adw::ApplicationWindow {
+        &self.0.fenster
+    }
+
+    pub fn ansicht(&self) -> &Ansicht {
+        &self.0.ansicht
+    }
+
+    fn aktion(&self, app: &adw::Application, name: &str, tasten: &[&str], f: impl Fn(&Self) + 'static) {
+        let a = gio::SimpleAction::new(name, None);
+        let s = Rc::downgrade(&self.0);
+        a.connect_activate(move |_, _| {
+            if let Some(t) = s.upgrade() {
+                f(&Hauptfenster(t));
+            }
+        });
+        self.0.fenster.add_action(&a);
+        app.set_accels_for_action(&format!("win.{name}"), tasten);
+    }
+
+    fn schalter(&self, app: &adw::Application, name: &str, tasten: &[&str], f: impl Fn(&Ansicht, bool) + 'static) {
+        let a = gio::SimpleAction::new_stateful(name, None, &true.to_variant());
+        let s = self.0.ansicht.downgrade();
+        a.connect_activate(move |a, _| {
+            let neu = !a.state().and_then(|z| z.get::<bool>()).unwrap_or(true);
+            a.set_state(&neu.to_variant());
+            if let Some(s) = s.upgrade() {
+                f(&s, neu);
+            }
+        });
+        self.0.fenster.add_action(&a);
+        app.set_accels_for_action(&format!("win.{name}"), tasten);
+    }
+
+    fn verbinde(&self, app: &adw::Application) {
+        self.aktion(app, "oeffnen", &["<Control>o"], |h| h.waehle(true));
+        self.aktion(app, "dateien", &["<Control><Shift>o"], |h| h.waehle(false));
+        self.aktion(app, "einpassen", &["f"], |h| h.0.ansicht.einpassen());
+        self.aktion(app, "umkehren", &["i"], |h| h.0.ansicht.umkehren());
+        self.aktion(app, "messungen-loeschen", &["Delete"], |h| h.0.ansicht.loesche_messungen());
+        self.aktion(app, "fenster-datei", &["0"], |h| h.0.ansicht.setze_fenster(None));
+        self.aktion(app, "info", &[], |h| h.info());
+        self.aktion(app, "schliessen", &["<Control>w"], |h| h.0.fenster.close());
+        self.schalter(app, "beschriftung", &["t"], |a, an| a.setze_beschriftung(an));
+        self.schalter(app, "patient", &["p"], |a, an| a.setze_patient(an));
+
+        let w = gio::SimpleAction::new_stateful("werkzeug", Some(glib::VariantTy::STRING), &"fenstern".to_variant());
+        let s = self.0.ansicht.downgrade();
+        w.connect_activate(move |a, p| {
+            let (Some(p), Some(s)) = (p, s.upgrade()) else { return };
+            a.set_state(p);
+            s.setze_werkzeug(match p.str() {
+                Some("messen") => Werkzeug::Messen,
+                Some("verschieben") => Werkzeug::Verschieben,
+                _ => Werkzeug::Fenstern,
+            });
+        });
+        self.0.fenster.add_action(&w);
+        for (n, t) in [("fenstern", "w"), ("verschieben", "v"), ("messen", "m")] {
+            app.set_accels_for_action(&format!("win.werkzeug::{n}"), &[t]);
+        }
+
+        let ct = gio::SimpleAction::new("fenster-ct", Some(glib::VariantTy::STRING));
+        ct.set_enabled(false);
+        let s = self.0.ansicht.downgrade();
+        ct.connect_activate(move |_, p| {
+            let (Some(p), Some(s)) = (p.and_then(|p| p.str()), s.upgrade()) else { return };
+            if let Some((.., mitte, breite)) = VORGABEN.iter().find(|v| v.0 == p) {
+                s.setze_fenster(Some(Fenster { mitte: *mitte, breite: *breite }));
+            }
+        });
+        self.0.fenster.add_action(&ct);
+        for (i, v) in VORGABEN.iter().enumerate() {
+            app.set_accels_for_action(&format!("win.fenster-ct::{}", v.0), &[&(i + 1).to_string()]);
+        }
+
+        let t = Rc::downgrade(&self.0);
+        self.0.liste.connect_row_selected(move |_, z| {
+            let (Some(t), Some(z)) = (t.upgrade(), z) else { return };
+            let i = z.index() as usize;
+            let s = t.serien.borrow().clone();
+            let Some(s) = s.get(i) else { return };
+            t.titel.set_title(if s.name.is_empty() { "Ohne Bezeichnung" } else { &s.name });
+            t.titel.set_subtitle(&s.studie);
+            ct.set_enabled(s.modalitaet == "CT");
+            t.ansicht.zeige_serie(i);
+        });
+
+        // Nach einem Klick in die Liste gehen die Pfeiltasten ans Bild
+        let s = self.0.ansicht.downgrade();
+        self.0.liste.connect_row_activated(move |_, _| {
+            if let Some(s) = s.upgrade() {
+                s.grab_focus();
+            }
+        });
+
+        let t = Rc::downgrade(&self.0);
+        self.0.ansicht.bei_vorschau(move |i, tex| {
+            if let Some(t) = t.upgrade()
+                && let Some(b) = t.vorschau.borrow().get(i)
+            {
+                b.set_paintable(Some(&tex));
+            }
+        });
+
+        let ziel = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        let t = Rc::downgrade(&self.0);
+        ziel.connect_drop(move |_, wert, _, _| {
+            let (Some(t), Ok(l)) = (t.upgrade(), wert.get::<gdk::FileList>()) else { return false };
+            let pfade: Vec<PathBuf> = l.files().iter().filter_map(|f| f.path()).collect();
+            let da = !pfade.is_empty();
+            if da {
+                Hauptfenster(t).lade(pfade);
+            }
+            da
+        });
+        self.0.fenster.add_controller(ziel);
+
+        // Laufendes Einlesen beim Schließen beenden
+        let t = Rc::downgrade(&self.0);
+        self.0.fenster.connect_close_request(move |_| {
+            if let Some(t) = t.upgrade() {
+                t.abbruch.borrow().store(true, Ordering::Relaxed);
+            }
+            glib::Propagation::Proceed
+        });
+        // Das Fenster hält seine Teile selbst am Leben
+        let halten = RefCell::new(Some(self.0.clone()));
+        self.0.fenster.connect_destroy(move |_| {
+            halten.take();
+        });
+    }
+
+    fn waehle(&self, ordner: bool) {
+        let d = gtk::FileDialog::builder().title(if ordner { "DICOM-Ordner öffnen" } else { "DICOM-Dateien öffnen" }).build();
+        let h = self.clone();
+        glib::spawn_future_local(async move {
+            let pfade = if ordner {
+                d.select_folder_future(Some(&h.0.fenster)).await.ok().and_then(|f| f.path()).into_iter().collect()
+            } else {
+                match d.open_multiple_future(Some(&h.0.fenster)).await {
+                    Ok(l) => l.iter::<gio::File>().flatten().filter_map(|f| f.path()).collect::<Vec<_>>(),
+                    Err(_) => Vec::new(),
+                }
+            };
+            if !pfade.is_empty() {
+                h.lade(pfade);
+            }
+        });
+    }
+
+    pub fn lade(&self, pfade: Vec<PathBuf>) {
+        let abbruch = Arc::new(AtomicBool::new(false));
+        self.0.abbruch.replace(abbruch.clone()).store(true, Ordering::Relaxed);
+        let lauf = self.0.lauf.get() + 1;
+        self.0.lauf.set(lauf);
+        self.0.balken.set_fraction(0.0);
+        self.0.balken.set_visible(true);
+        let (s, r) = async_channel::unbounded();
+        std::thread::spawn(move || {
+            let (serien, kaputt) = modell::lies_pfade(&pfade, &abbruch, |i, n| {
+                let _ = s.send_blocking(Meldung::Stand(i, n));
+            });
+            let _ = s.send_blocking(Meldung::Fertig(serien, kaputt));
+        });
+        let t = Rc::downgrade(&self.0);
+        glib::spawn_future_local(async move {
+            while let Ok(m) = r.recv().await {
+                let Some(t) = t.upgrade() else { return };
+                if t.lauf.get() != lauf {
+                    return;
+                }
+                match m {
+                    Meldung::Stand(i, n) => t.balken.set_fraction(i as f64 / n.max(1) as f64),
+                    Meldung::Fertig(serien, kaputt) => {
+                        t.balken.set_visible(false);
+                        if kaputt > 0 {
+                            let text = if kaputt == 1 { "1 Datei ist".into() } else { format!("{kaputt} Dateien sind") };
+                            let h = adw::Toast::new(&format!("{text} unlesbar – Serien können unvollständig sein"));
+                            h.set_timeout(0);
+                            t.hinweise.add_toast(h);
+                        }
+                        Hauptfenster(t).zeige(serien);
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    fn zeige(&self, serien: Vec<Serie>) {
+        let t = &self.0;
+        if serien.is_empty() {
+            t.hinweise.add_toast(adw::Toast::new("Keine DICOM-Bilder gefunden"));
+            return;
+        }
+        let serien = Arc::new(serien);
+        t.liste.remove_all();
+        t.serien.replace(serien.clone());
+        t.vorschau.replace(serien.iter().map(|_| gtk::Image::builder().pixel_size(64).build()).collect());
+        for (s, b) in serien.iter().zip(t.vorschau.borrow().iter()) {
+            t.liste.append(&zeile(s, b));
+        }
+        let fuer_kopf = serien.clone();
+        t.liste.set_header_func(move |z, vor| {
+            let s = &fuer_kopf[(z.index() as usize).min(fuer_kopf.len() - 1)];
+            let neu = vor.is_none_or(|v| fuer_kopf.get(v.index() as usize).is_none_or(|v| v.studie_uid != s.studie_uid));
+            z.set_header(neu.then(|| studienkopf(s)).as_ref());
+        });
+        t.ansicht.setze_serien(serien);
+        t.stapel.set_visible_child_name("bild");
+        t.liste.select_row(t.liste.row_at_index(0).as_ref());
+        t.ansicht.grab_focus();
+    }
+
+    fn info(&self) {
+        adw::AboutDialog::builder()
+            .application_name("Tomela")
+            .version(env!("CARGO_PKG_VERSION"))
+            .developer_name("Styx85")
+            .license_type(gtk::License::Agpl30)
+            .comments("Tomela DICOM Viewer\n\nBetrachter für DICOM-Bilder.\n\nKein Medizinprodukt, nicht zur Befundung bestimmt.")
+            .build()
+            .present(Some(&self.0.fenster));
+    }
+}
+
+fn beschriftung(text: &str, klassen: &[&str]) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .tooltip_text(text)
+        .css_classes(klassen.iter().copied().collect::<Vec<_>>())
+        .build()
+}
+
+fn studienkopf(s: &Serie) -> gtk::Box {
+    let b = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .margin_top(12)
+        .margin_bottom(4)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    let name = if s.patient.is_empty() { "Ohne Namen" } else { &s.patient };
+    b.append(&beschriftung(name, &["heading"]));
+    let zusatz = [s.datum.as_str(), s.studie.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>();
+    b.append(&beschriftung(&zusatz.join(" · "), &["caption", "dim-label"]));
+    b
+}
+
+fn zeile(s: &Serie, bild: &gtk::Image) -> gtk::Box {
+    let b = gtk::Box::builder().spacing(10).margin_top(6).margin_bottom(6).build();
+    b.append(bild);
+    let t = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+    t.append(&beschriftung(if s.name.is_empty() { "Ohne Bezeichnung" } else { &s.name }, &[]));
+    let n = s.bilder.len();
+    let info = format!("{} · {n} {}", s.modalitaet, if n == 1 { "Bild" } else { "Bilder" });
+    t.append(&beschriftung(&info, &["caption", "dim-label"]));
+    b.append(&t);
+    b
+}

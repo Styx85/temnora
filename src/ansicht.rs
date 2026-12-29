@@ -1,0 +1,621 @@
+//! Die Bildfläche: zeigt ein Schnittbild, blättert, fenstert, zoomt und misst.
+use crate::bild::{Bild, Fenster};
+use crate::lader::{Lader, Schluessel};
+use crate::modell::Serie;
+use adw::prelude::*;
+use adw::subclass::prelude::*;
+use gtk::{gdk, glib, graphene, gsk, pango};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+type Punkt = (f64, f64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Werkzeug {
+    #[default]
+    Fenstern,
+    Verschieben,
+    Messen,
+}
+
+/// Obergrenze für entpackte Bilder im Speicher
+const SPEICHER: usize = 1500 << 20;
+
+pub struct Innen {
+    lader: OnceCell<Lader>,
+    serien: RefCell<Arc<Vec<Serie>>>,
+    serie: Cell<Option<usize>>,
+    index: Cell<usize>,
+    bild: RefCell<Option<Arc<Bild>>>,
+    /// Bild, zu dem `bild` und `textur` gehören
+    gezeigt: Cell<Option<Schluessel>>,
+    fehler: RefCell<Option<String>>,
+    textur: RefCell<Option<gdk::Texture>>,
+    /// Vom Benutzer eingestelltes Fenster, gilt für die ganze Serie
+    eigenes: Cell<Option<Fenster>>,
+    /// Aus dem ersten Bild der Serie berechnet, falls die Datei keins vorgibt
+    berechnet: Cell<Option<Fenster>>,
+    umkehren: Cell<bool>,
+    zoom: Cell<f64>,
+    versatz: Cell<Punkt>,
+    maus: Cell<Option<Punkt>>,
+    werkzeug: Cell<Werkzeug>,
+    messungen: RefCell<HashMap<Schluessel, Vec<(Punkt, Punkt)>>>,
+    laufend: Cell<Option<(Punkt, Punkt)>>,
+    beschriftung: Cell<bool>,
+    patient_zeigen: Cell<bool>,
+    vorschau_offen: RefCell<HashSet<usize>>,
+    bei_vorschau: RefCell<Option<Box<dyn Fn(usize, gdk::Texture)>>>,
+    rad: Cell<f64>,
+}
+
+impl Default for Innen {
+    fn default() -> Self {
+        Innen {
+            lader: OnceCell::new(),
+            serien: RefCell::default(),
+            serie: Cell::default(),
+            index: Cell::default(),
+            bild: RefCell::default(),
+            gezeigt: Cell::default(),
+            fehler: RefCell::default(),
+            textur: RefCell::default(),
+            eigenes: Cell::default(),
+            berechnet: Cell::default(),
+            umkehren: Cell::default(),
+            zoom: Cell::new(1.0),
+            versatz: Cell::default(),
+            maus: Cell::default(),
+            werkzeug: Cell::default(),
+            messungen: RefCell::default(),
+            laufend: Cell::default(),
+            beschriftung: Cell::new(true),
+            patient_zeigen: Cell::new(true),
+            vorschau_offen: RefCell::default(),
+            bei_vorschau: RefCell::default(),
+            rad: Cell::default(),
+        }
+    }
+}
+
+#[glib::object_subclass]
+impl ObjectSubclass for Innen {
+    const NAME: &'static str = "TomelaAnsicht";
+    type Type = Ansicht;
+    type ParentType = gtk::Widget;
+}
+
+impl ObjectImpl for Innen {
+    fn constructed(&self) {
+        self.parent_constructed();
+        let o = self.obj();
+        o.set_focusable(true);
+        o.set_hexpand(true);
+        o.set_vexpand(true);
+        o.set_overflow(gtk::Overflow::Hidden);
+        let (s, r) = async_channel::unbounded::<Schluessel>();
+        let faeden = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(1, 3));
+        let _ = self.lader.set(Lader::neu(faeden, SPEICHER, move |k| {
+            let _ = s.send_blocking(k);
+        }));
+        let schwach = o.downgrade();
+        glib::spawn_future_local(async move {
+            while let Ok(k) = r.recv().await {
+                let Some(a) = schwach.upgrade() else { break };
+                a.imp().angekommen(k);
+            }
+        });
+        o.baue_bedienung();
+    }
+}
+
+impl WidgetImpl for Innen {
+    fn snapshot(&self, s: &gtk::Snapshot) {
+        self.zeichne(s);
+    }
+}
+
+glib::wrapper! {
+    pub struct Ansicht(ObjectSubclass<Innen>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Default for Ansicht {
+    fn default() -> Self {
+        glib::Object::new()
+    }
+}
+
+pub fn textur(b: &Bild, f: Fenster, umkehren: bool) -> gdk::Texture {
+    let (daten, format, je) = match (b.grau(f, umkehren), &b.pixel) {
+        (Some(g), _) => (g, gdk::MemoryFormat::G8, 1),
+        (None, crate::bild::Pixel::Rgb(v)) => (v.clone(), gdk::MemoryFormat::R8g8b8, 3),
+        (None, _) => unreachable!("nur Farbbilder haben keine Graustufen"),
+    };
+    gdk::MemoryTexture::new(b.breite as i32, b.hoehe as i32, format, &glib::Bytes::from_owned(daten), b.breite * je)
+        .upcast()
+}
+
+impl Innen {
+    fn lader(&self) -> &Lader {
+        self.lader.get().expect("wird in constructed gesetzt")
+    }
+
+    fn anzahl(&self) -> usize {
+        self.serie.get().and_then(|s| self.serien.borrow().get(s).map(|s| s.bilder.len())).unwrap_or(0)
+    }
+
+    fn schluessel(&self) -> Option<Schluessel> {
+        self.serie.get().map(|s| (s, self.index.get()))
+    }
+
+    fn vorschau_bild(&self, serie: usize) -> usize {
+        self.serien.borrow().get(serie).map_or(0, |s| s.bilder.len() / 2)
+    }
+
+    /// Sichtbares Bild zuerst, dann Nachbarn, Vorschaubilder und der Rest der Serie
+    fn wuensche(&self) {
+        let mut w = Vec::new();
+        let n = self.anzahl();
+        let mut nah = Vec::new();
+        if let Some((s, i)) = self.schluessel() {
+            w.push((s, i));
+            for d in 1..n {
+                if i + d < n {
+                    nah.push((s, i + d));
+                }
+                if d <= i {
+                    nah.push((s, i - d));
+                }
+            }
+        }
+        let rest = nah.split_off(nah.len().min(12));
+        w.append(&mut nah);
+        let mut offen: Vec<usize> = self.vorschau_offen.borrow().iter().copied().collect();
+        offen.sort_unstable();
+        w.extend(offen.into_iter().map(|s| (s, self.vorschau_bild(s))));
+        w.extend(rest);
+        self.lader().wuensche(w);
+    }
+
+    fn angekommen(&self, k: Schluessel) {
+        if self.schluessel() == Some(k) {
+            self.uebernehme();
+        }
+        if k.1 == self.vorschau_bild(k.0) && self.vorschau_offen.borrow().contains(&k.0) {
+            let Some(r) = self.lader().hole(k) else { return };
+            self.vorschau_offen.borrow_mut().remove(&k.0);
+            if let (Ok(b), Some(f)) = (r, &*self.bei_vorschau.borrow()) {
+                f(k.0, textur(&b, b.fenster.unwrap_or_else(|| b.fenster_aus_inhalt()), false));
+            }
+        }
+    }
+
+    /// Holt das gewählte Bild aus dem Speicher; ist es noch nicht da, bleibt das alte stehen.
+    fn uebernehme(&self) {
+        let Some(k) = self.schluessel() else { return };
+        match self.lader().hole(k) {
+            Some(Ok(b)) => {
+                if b.fenster.is_none() && self.berechnet.get().is_none() {
+                    self.berechnet.set(Some(b.fenster_aus_inhalt()));
+                }
+                self.bild.replace(Some(b));
+                self.fehler.replace(None);
+            }
+            Some(Err(e)) => {
+                self.bild.replace(None);
+                self.fehler.replace(Some(e));
+            }
+            None => return,
+        }
+        if self.gezeigt.replace(Some(k)) != Some(k) {
+            // Eine angefangene Messung gehört zum vorigen Bild
+            self.laufend.set(None);
+        }
+        self.textur.replace(None);
+        self.obj().queue_draw();
+    }
+
+    fn fenster(&self) -> Option<Fenster> {
+        let b = self.bild.borrow();
+        let b = b.as_ref()?;
+        self.eigenes.get().or(b.fenster).or(self.berechnet.get())
+    }
+
+    /// Umrechnung Bild → Fläche: (links, oben, Skala x, Skala y)
+    fn abbildung(&self) -> Option<(f64, f64, f64, f64)> {
+        let b = self.bild.borrow();
+        let b = b.as_ref()?;
+        let (w, h) = (self.obj().width() as f64, self.obj().height() as f64);
+        let v = b.seitenverhaeltnis();
+        let (bw, bh) = (b.breite as f64, b.hoehe as f64 * v);
+        let s = (w / bw).min(h / bh) * self.zoom.get();
+        let (dx, dy) = self.versatz.get();
+        Some(((w - bw * s) / 2.0 + dx, (h - bh * s) / 2.0 + dy, s, s * v))
+    }
+
+    fn ins_bild(&self, p: Punkt) -> Option<Punkt> {
+        let (l, o, sx, sy) = self.abbildung()?;
+        Some(((p.0 - l) / sx, (p.1 - o) / sy))
+    }
+
+    fn zeichne(&self, s: &gtk::Snapshot) {
+        let o = self.obj();
+        let (w, h) = (o.width() as f32, o.height() as f32);
+        s.append_color(&gdk::RGBA::BLACK, &graphene::Rect::new(0.0, 0.0, w, h));
+        if let (Some(b), Some((l, ob, sx, sy))) = (self.bild.borrow().as_ref(), self.abbildung()) {
+            let f = self.fenster().unwrap_or(Fenster { mitte: 127.5, breite: 256.0 });
+            let t = self.textur.borrow_mut().get_or_insert_with(|| textur(b, f, self.umkehren.get())).clone();
+            let r = graphene::Rect::new(
+                l as f32,
+                ob as f32,
+                (b.breite as f64 * sx) as f32,
+                (b.hoehe as f64 * sy) as f32,
+            );
+            // Stark vergrößert die einzelnen Bildpunkte zeigen statt sie zu verwischen
+            let filter = if sx > 8.0 { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
+            s.append_scaled_texture(&t, filter, &r);
+            self.zeichne_messungen(s, b, (l, ob, sx, sy));
+        }
+        if let Some(e) = &*self.fehler.borrow() {
+            self.text(s, e, 0.5, 0.5, &gdk::RGBA::new(1.0, 0.6, 0.5, 1.0));
+        }
+        if self.beschriftung.get() && self.serie.get().is_some() {
+            self.zeichne_texte(s);
+        }
+    }
+
+    /// Text an einer relativen Stelle (0 = links/oben, 1 = rechts/unten) mit Schatten
+    fn text(&self, s: &gtk::Snapshot, t: &str, x: f32, y: f32, farbe: &gdk::RGBA) {
+        let o = self.obj();
+        let p = o.create_pango_layout(Some(t));
+        p.set_alignment(if x > 0.9 { pango::Alignment::Right } else if x > 0.1 { pango::Alignment::Center } else { pango::Alignment::Left });
+        let (tw, th) = p.pixel_size();
+        let rand = 10.0;
+        let px = rand + (o.width() as f32 - 2.0 * rand - tw as f32) * x;
+        let py = rand + (o.height() as f32 - 2.0 * rand - th as f32) * y;
+        self.layout(s, &p, px, py, farbe);
+    }
+
+    fn layout(&self, s: &gtk::Snapshot, p: &pango::Layout, x: f32, y: f32, farbe: &gdk::RGBA) {
+        for (d, f) in [(1.0, &gdk::RGBA::BLACK), (0.0, farbe)] {
+            s.save();
+            s.translate(&graphene::Point::new((x + d).round(), (y + d).round()));
+            s.append_layout(p, f);
+            s.restore();
+        }
+    }
+
+    fn zeichne_texte(&self, s: &gtk::Snapshot) {
+        let weiss = gdk::RGBA::new(0.95, 0.95, 0.95, 1.0);
+        let gelb = gdk::RGBA::new(1.0, 0.85, 0.4, 1.0);
+        let serien = self.serien.borrow();
+        let Some(se) = self.serie.get().and_then(|i| serien.get(i)) else { return };
+        let zeilen = |v: &[&str]| v.iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join("\n");
+        if self.patient_zeigen.get() {
+            self.text(s, &zeilen(&[&se.patient, &se.patient_id, &se.datum]), 0.0, 0.0, &weiss);
+        }
+        self.text(s, &zeilen(&[&se.studie, &se.name, &se.modalitaet]), 1.0, 0.0, &weiss);
+
+        let i = self.index.get();
+        // Die Nummer gehört immer zum sichtbaren Bild
+        let nr = match self.gezeigt.get() {
+            Some((_, g)) if g == i => format!("Bild {} von {}", i + 1, se.bilder.len()),
+            Some((_, g)) => format!("Bild {} von {} · lädt {} …", g + 1, se.bilder.len(), i + 1),
+            None => format!("lädt Bild {} von {} …", i + 1, se.bilder.len()),
+        };
+        let prozent = self.abbildung().map(|a| format!("Zoom {:.0} %", a.2 * 100.0)).unwrap_or_default();
+        self.text(s, &zeilen(&[&nr, &prozent]), 1.0, 1.0, &weiss);
+
+        let bild = self.bild.borrow();
+        let Some(b) = bild.as_ref() else { return };
+        let mut links = Vec::new();
+        if let Some((x, y)) = self.maus.get().and_then(|m| self.ins_bild(m))
+            && let Some(v) = b.messwert(x, y)
+        {
+            links.push(format!("x {} · y {} · {} {}", x as i64, y as i64, zahl(v), b.einheit));
+        }
+        if let (Some(f), false) = (self.fenster(), matches!(b.pixel, crate::bild::Pixel::Rgb(_))) {
+            links.push(format!("Fenster {} / {}", zahl(f.mitte), zahl(f.breite)));
+        }
+        self.text(s, &links.join("\n"), 0.0, 1.0, &weiss);
+        if let Some(l) = b.lage {
+            let [li, re, ob, un] = l.raender();
+            self.text(s, &li, 0.0, 0.5, &gelb);
+            self.text(s, &re, 1.0, 0.5, &gelb);
+            self.text(s, &ob, 0.5, 0.0, &gelb);
+            self.text(s, &un, 0.5, 1.0, &gelb);
+        }
+    }
+
+    fn zeichne_messungen(&self, s: &gtk::Snapshot, b: &Bild, (l, o, sx, sy): (f64, f64, f64, f64)) {
+        let Some(k) = self.gezeigt.get() else { return };
+        let gruen = gdk::RGBA::new(0.3, 1.0, 0.5, 1.0);
+        let alle = self.messungen.borrow();
+        for (a, e) in alle.get(&k).into_iter().flatten().copied().chain(self.laufend.get()) {
+            let f = |p: Punkt| ((l + p.0 * sx) as f32, (o + p.1 * sy) as f32);
+            let ((x1, y1), (x2, y2)) = (f(a), f(e));
+            let pfad = gsk::PathBuilder::new();
+            pfad.move_to(x1, y1);
+            pfad.line_to(x2, y2);
+            for (x, y) in [(x1, y1), (x2, y2)] {
+                pfad.add_circle(&graphene::Point::new(x, y), 3.0);
+            }
+            let pfad = pfad.to_path();
+            s.append_stroke(&pfad, &gsk::Stroke::new(3.5), &gdk::RGBA::new(0.0, 0.0, 0.0, 0.6));
+            s.append_stroke(&pfad, &gsk::Stroke::new(1.5), &gruen);
+            let (laenge, einheit) = b.strecke(a, e);
+            let p = self.obj().create_pango_layout(Some(&format!("{} {einheit}", komma(laenge, 1))));
+            self.layout(s, &p, x2 + 8.0, y2 + 4.0, &gruen);
+        }
+    }
+
+    fn setze_index(&self, i: usize) {
+        if i == self.index.get() || i >= self.anzahl() {
+            return;
+        }
+        self.index.set(i);
+        self.laufend.set(None);
+        self.wuensche();
+        self.uebernehme();
+        self.obj().queue_draw();
+    }
+
+    /// Zoomt so, dass die Stelle unter dem Zeiger stehen bleibt.
+    fn zoome(&self, faktor: f64, um: Punkt) {
+        let alt = self.zoom.get();
+        let neu = (alt * faktor).clamp(0.1, 60.0);
+        let q = neu / alt;
+        let (w, h) = (self.obj().width() as f64 / 2.0, self.obj().height() as f64 / 2.0);
+        let (dx, dy) = self.versatz.get();
+        self.zoom.set(neu);
+        self.versatz.set(((dx + w - um.0) * q + um.0 - w, (dy + h - um.1) * q + um.1 - h));
+        self.obj().queue_draw();
+    }
+}
+
+/// Zahl mit deutschem Komma
+fn komma(v: f64, stellen: usize) -> String {
+    format!("{v:.stellen$}").replace('.', ",")
+}
+
+fn zahl(v: f64) -> String {
+    komma(v, if v.abs() >= 100.0 || v == v.round() { 0 } else if v.abs() >= 1.0 { 1 } else { 3 })
+}
+
+impl Ansicht {
+    pub fn setze_serien(&self, serien: Arc<Vec<Serie>>) {
+        let i = self.imp();
+        i.vorschau_offen.replace((0..serien.len()).collect());
+        i.messungen.borrow_mut().clear();
+        i.lader().setze_serien(serien.clone());
+        i.serien.replace(serien);
+        i.serie.set(None);
+        i.bild.replace(None);
+        i.fehler.replace(None);
+        i.gezeigt.set(None);
+        i.wuensche();
+        self.queue_draw();
+    }
+
+    pub fn bei_vorschau(&self, f: impl Fn(usize, gdk::Texture) + 'static) {
+        self.imp().bei_vorschau.replace(Some(Box::new(f)));
+    }
+
+    pub fn zeige_serie(&self, serie: usize) {
+        let i = self.imp();
+        if i.serie.get() == Some(serie) {
+            return;
+        }
+        i.serie.set(Some(serie));
+        i.index.set(i.vorschau_bild(serie));
+        i.eigenes.set(None);
+        i.berechnet.set(None);
+        i.umkehren.set(false);
+        i.laufend.set(None);
+        // Altes Bild nicht unter der neuen Beschriftung stehen lassen
+        i.bild.replace(None);
+        i.fehler.replace(None);
+        i.gezeigt.set(None);
+        self.einpassen();
+        i.wuensche();
+        i.uebernehme();
+    }
+
+    pub fn serie(&self) -> Option<usize> {
+        self.imp().serie.get()
+    }
+
+    pub fn blaettere(&self, um: i64) {
+        let i = self.imp();
+        let n = i.anzahl() as i64;
+        if n > 0 {
+            i.setze_index((i.index.get() as i64).saturating_add(um).clamp(0, n - 1) as usize);
+        }
+    }
+
+    pub fn setze_werkzeug(&self, w: Werkzeug) {
+        self.imp().werkzeug.set(w);
+        self.set_cursor_from_name(Some(match w {
+            Werkzeug::Fenstern => "default",
+            Werkzeug::Verschieben => "grab",
+            Werkzeug::Messen => "crosshair",
+        }));
+    }
+
+    /// None stellt das Fenster aus der Datei wieder her
+    pub fn setze_fenster(&self, f: Option<Fenster>) {
+        let i = self.imp();
+        i.eigenes.set(f);
+        i.textur.replace(None);
+        self.queue_draw();
+    }
+
+    pub fn umkehren(&self) {
+        let i = self.imp();
+        i.umkehren.set(!i.umkehren.get());
+        i.textur.replace(None);
+        self.queue_draw();
+    }
+
+    pub fn einpassen(&self) {
+        self.imp().zoom.set(1.0);
+        self.imp().versatz.set((0.0, 0.0));
+        self.queue_draw();
+    }
+
+    pub fn loesche_messungen(&self) {
+        let i = self.imp();
+        if let Some(k) = i.gezeigt.get() {
+            i.messungen.borrow_mut().remove(&k);
+        }
+        self.queue_draw();
+    }
+
+    pub fn setze_beschriftung(&self, an: bool) {
+        self.imp().beschriftung.set(an);
+        self.queue_draw();
+    }
+
+    pub fn setze_patient(&self, an: bool) {
+        self.imp().patient_zeigen.set(an);
+        self.queue_draw();
+    }
+
+    /// Strecke in Bildkoordinaten auf dem gezeigten Bild ablegen
+    pub fn fuege_messung_hinzu(&self, a: Punkt, b: Punkt) {
+        if let Some(k) = self.imp().gezeigt.get() {
+            self.imp().messungen.borrow_mut().entry(k).or_default().push((a, b));
+            self.queue_draw();
+        }
+    }
+
+    fn baue_bedienung(&self) {
+        // Nur wenn die Bildfläche den Fokus hat, damit Liste und Menüs ihre Tasten behalten
+        let tasten = gtk::ShortcutController::new();
+        for (t, um) in [
+            ("Down|Right|KP_Down", 1),
+            ("Up|Left|KP_Up", -1),
+            ("Page_Down|space|KP_Page_Down", 10),
+            ("Page_Up|BackSpace|KP_Page_Up", -10),
+            ("End|KP_End", i64::MAX),
+            ("Home|KP_Home", i64::MIN),
+        ] {
+            let tun = gtk::CallbackAction::new(move |w, _| {
+                if let Some(a) = w.downcast_ref::<Ansicht>() {
+                    a.blaettere(um);
+                }
+                glib::Propagation::Stop
+            });
+            tasten.add_shortcut(gtk::Shortcut::new(Some(gtk::ShortcutTrigger::parse_string(t).expect("feste Tasten")), Some(tun)));
+        }
+        self.add_controller(tasten);
+
+        let rad = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        let a = self.downgrade();
+        rad.connect_scroll(move |r, _, dy| {
+            let Some(a) = a.upgrade() else { return glib::Propagation::Proceed };
+            let i = a.imp();
+            // Touchpads liefern Bruchteile in Bildpunkten, Mausräder ganze Schritte
+            let dy = if r.unit() == gdk::ScrollUnit::Surface { dy / 25.0 } else { dy };
+            if r.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
+                i.zoome(1.15f64.powf(-dy), i.maus.get().unwrap_or_default());
+            } else {
+                let sum = i.rad.get() + dy;
+                let ganz = sum.trunc();
+                i.rad.set(sum - ganz);
+                a.blaettere(ganz as i64);
+            }
+            glib::Propagation::Stop
+        });
+        self.add_controller(rad);
+
+        let maus = gtk::EventControllerMotion::new();
+        let a = self.downgrade();
+        maus.connect_motion(move |_, x, y| {
+            if let Some(a) = a.upgrade() {
+                a.imp().maus.set(Some((x, y)));
+                a.queue_draw();
+            }
+        });
+        let a = self.downgrade();
+        maus.connect_leave(move |_| {
+            if let Some(a) = a.upgrade() {
+                a.imp().maus.set(None);
+                a.queue_draw();
+            }
+        });
+        self.add_controller(maus);
+
+        let doppelt = gtk::GestureClick::new();
+        let a = self.downgrade();
+        doppelt.connect_pressed(move |_, n, _, _| {
+            let Some(a) = a.upgrade() else { return };
+            a.grab_focus();
+            if n == 2 && a.imp().werkzeug.get() != Werkzeug::Messen {
+                a.einpassen();
+            }
+        });
+        self.add_controller(doppelt);
+
+        // Links: gewähltes Werkzeug, Mitte: verschieben, rechts: zoomen
+        for taste in [gdk::BUTTON_PRIMARY, gdk::BUTTON_MIDDLE, gdk::BUTTON_SECONDARY] {
+            let z = gtk::GestureDrag::new();
+            z.set_button(taste);
+            let letzte = std::rc::Rc::new(Cell::new((0.0, 0.0)));
+            let (a, l) = (self.downgrade(), letzte.clone());
+            z.connect_drag_begin(move |_, x, y| {
+                l.set((0.0, 0.0));
+                let Some(a) = a.upgrade() else { return };
+                let i = a.imp();
+                if taste == gdk::BUTTON_PRIMARY && i.werkzeug.get() == Werkzeug::Messen {
+                    i.laufend.set(i.ins_bild((x, y)).map(|p| (p, p)));
+                }
+            });
+            let (a, l) = (self.downgrade(), letzte);
+            z.connect_drag_update(move |g, x, y| {
+                let Some(a) = a.upgrade() else { return };
+                let i = a.imp();
+                let (vx, vy) = l.replace((x, y));
+                let (dx, dy) = (x - vx, y - vy);
+                let start = g.start_point().unwrap_or_default();
+                match (taste, i.werkzeug.get()) {
+                    (gdk::BUTTON_SECONDARY, _) => i.zoome((-dy / 150.0).exp(), start),
+                    (gdk::BUTTON_MIDDLE, _) | (_, Werkzeug::Verschieben) => {
+                        let v = i.versatz.get();
+                        i.versatz.set((v.0 + dx, v.1 + dy));
+                        a.queue_draw();
+                    }
+                    (_, Werkzeug::Messen) => {
+                        if let (Some((s, _)), Some(e)) = (i.laufend.get(), i.ins_bild((start.0 + x, start.1 + y))) {
+                            i.laufend.set(Some((s, e)));
+                            a.queue_draw();
+                        }
+                    }
+                    (_, Werkzeug::Fenstern) => {
+                        // Waagerecht Breite (Kontrast), senkrecht Mitte (Helligkeit: nach oben heller)
+                        if let Some(f) = i.fenster() {
+                            let breite = (f.breite * (dx / 250.0).exp()).clamp(1e-6, 1e9);
+                            a.setze_fenster(Some(Fenster { breite, mitte: f.mitte + dy * f.breite / 400.0 }));
+                        }
+                    }
+                }
+            });
+            let a = self.downgrade();
+            z.connect_drag_end(move |_, dx, dy| {
+                let Some(a) = a.upgrade() else { return };
+                if taste == gdk::BUTTON_PRIMARY
+                    && let Some((s, e)) = a.imp().laufend.take()
+                {
+                    if dx.hypot(dy) > 3.0 {
+                        a.fuege_messung_hinzu(s, e);
+                    }
+                    a.queue_draw();
+                }
+            });
+            self.add_controller(z);
+        }
+    }
+}

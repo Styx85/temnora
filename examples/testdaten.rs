@@ -1,0 +1,11 @@
+//! `cargo run --example testdaten -- ORDNER` legt ein künstliches CT und eine zweite Serie an.
+use tomela::testdaten::{Vorlage, rumpf, schreibe};
+fn main() -> anyhow::Result<()> {
+    let p = std::path::PathBuf::from(std::env::args().nth(1).expect("Zielordner angeben"));
+    std::fs::create_dir_all(&p)?;
+    let ct = Vorlage { serie: 1, modalitaet: "CT", name: "Thorax nativ 5 mm", fenster: Some(("40", "400")), achse: "-1024" };
+    schreibe(&p, &ct, 512, 60, rumpf)?;
+    let mr = Vorlage { serie: 2, modalitaet: "MR", name: "T1 axial", fenster: None, achse: "0" };
+    schreibe(&p, &mr, 256, 30, |x, y, z| if x * x + y * y < 0.6 { (400.0 + 300.0 * (x * 9.0).sin() * (y * 9.0 + z * 4.0).cos()) as i16 } else { 0 })?;
+    Ok(())
+}

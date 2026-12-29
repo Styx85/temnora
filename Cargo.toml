@@ -1,0 +1,33 @@
+[package]
+name = "tomela"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "Tomela DICOM Viewer: schlanker DICOM-Betrachter (nicht zur Befundung)"
+
+[lib]
+name = "tomela"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tomela"
+path = "src/main.rs"
+
+[dependencies]
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+anyhow = "1"
+async-channel = "2"
+dicom-core = "0.10"
+dicom-dictionary-std = "0.10"
+dicom-object = "0.10"
+# JPEG 2000 (openjp2) und JPEG-LS (charls) kommen in PACS-Exporten häufig vor
+dicom-pixeldata = { version = "0.10", features = ["openjp2", "charls"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+walkdir = "3"
+
+[build-dependencies]
+glib-build-tools = "0.22"
+
+[profile.release]
+lto = "thin"
+strip = true

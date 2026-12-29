@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tomela
+GenericName=DICOM Viewer
+Comment=DICOM-Bilder ansehen (nicht zur Befundung)
+Exec=tomela %F
+Icon=io.github.Styx85.Tomela
+Terminal=false
+Categories=Graphics;Viewer;Science;MedicalSoftware;
+MimeType=application/dicom;
+StartupNotify=true
