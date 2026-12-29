@@ -15,7 +15,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-mod kugeln;
+pub(crate) mod kugeln;
 
 type Punkt = (f64, f64);
 
@@ -1020,6 +1020,19 @@ impl Ansicht {
         i.serie.get().map(|s| (Arc::downgrade(&i.serien.borrow()), s))
     }
 
+    /// Messkugeln einer Serie; die Felder zeigen und ändern dieselben
+    pub fn kugeln_von(&self, serie: usize) -> Vec<crate::voi::Kugel> {
+        self.imp().kugeln_von(serie)
+    }
+
+    pub fn aendere_kugeln<R>(&self, serie: usize, f: impl FnOnce(&mut Vec<crate::voi::Kugel>) -> R) -> R {
+        self.imp().aendere_kugeln(serie, f)
+    }
+
+    pub fn abgrenzung(&self, serie: usize) -> crate::voi::Abgrenzung {
+        self.imp().abgrenzung(serie)
+    }
+
     pub fn hat_kugeln(&self) -> bool {
         self.imp().hat_kugeln()
     }
@@ -1237,6 +1250,8 @@ impl Ansicht {
         });
         self.add_controller(rad);
 
+        // Inzwischen können in den Feldern Kugeln dazugekommen sein
+        self.connect_map(|a| a.imp().miss_kugeln());
         let maus = gtk::EventControllerMotion::new();
         let a = self.downgrade();
         maus.connect_motion(move |_, x, y| {

@@ -146,7 +146,8 @@ daneben, vermutlich gibt es den Rand statt der Mitte seiner Schicht an.
 **5a, zuerst: mehrere Felder im Gleichlauf** (Grundlage der Fusion, nach den schrägen Ebenen).
 Stand: CT Weichteil und Lunge (D, mit Knochen Umschalt+D), CT und PET (B, mit Lungenfenster Umschalt+B), G löst die
 Kopplung, ein Klick in die Serienliste belegt das aktive Feld. Beschreibung in `src/anordnung.rs`, Felder in
-`src/felder.rs`. Offen: Filter je Feld, Messen in den Feldern.
+`src/felder.rs`. Messkugeln gibt es auch in den Feldern
+(`src/felder/kugeln.rs`), dieselben wie in der Einzelansicht. Offen: Filter je Feld, Strecken und Flächen in den Feldern.
 Entschieden: Von mehreren PET geht das mit berechenbarem SUV vor. Nennt sich keine Serie nach der Lunge, bietet Tomela
 eine mit anderem Faltungskern an und nennt nur das Kürzel, denn es ist je Hersteller verschieden.
 Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.

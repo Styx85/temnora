@@ -689,8 +689,12 @@ impl Hauptfenster {
             false => h.0.felder.umkehren(),
         });
         self.aktion("messungen-loeschen", |h| {
-            // In MPR und Feldern sind die Messungen nicht zu sehen; nichts Verdecktes löschen
-            if h.0.stapel.visible_child_name().as_deref() != Some("bild") {
+            // Nichts löschen, was gerade nicht zu sehen ist
+            if !h.0.felder.ist_leer() && !h.0.mpr_an() {
+                if h.0.felder.loesche_kugeln() == 0 {
+                    h.0.hinweis("In diesem Feld ist keine Messkugel zu sehen");
+                }
+            } else if h.0.stapel.visible_child_name().as_deref() != Some("bild") {
                 h.0.hinweise.add_toast(adw::Toast::new("Messungen lassen sich nur in der Einzelansicht löschen"));
             } else {
                 h.0.ansicht.loesche_messungen();

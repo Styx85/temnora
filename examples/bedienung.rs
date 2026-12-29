@@ -1071,6 +1071,98 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     p.pruefe("Original ohne Kennzeichnung", (0..2).all(|i| !text(i).contains("Ansicht")), &fe.zustand());
 }
 
+/// Messkugeln in CT, PET, Fusion und MIP. Läsionen im PET: SUV 6 um (-50; 0; 0) mit 12 mm und SUV 10 um (40; 0; 40) mit 15 mm
+async fn ablauf_kugeln(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<Pruefer>) {
+    let (f, a, r) = (h.fenster().clone(), h.ansicht().clone(), h.felder().clone());
+    let mut ordner = daten.into_os_string();
+    ordner.push("-petct");
+    h.lade(vec![PathBuf::from(ordner)]);
+    p.pruefe("PET und CT laden", bis(20.0, || h.serien().len() == 4 && a.zustand().gezeigt.is_some()).await, &h.serien().len());
+    let pet = h.serien().iter().position(|s| s.modalitaet == "PT").expect("PET da");
+    warte(500).await;
+    let e = Eingabe::neu();
+    e.taste(gdk::Key::Shift_L).await;
+    let aktion = |name: &str, ziel: &str| WidgetExt::activate_action(&f, name, Some(&ziel.to_variant())).expect("Aktion");
+    aktion("win.anordnung", "alles");
+    p.pruefe("CT, PET, Fusion und MIP", bis(20.0, || r.fertig() && r.zustand().len() == 4).await, &r.zustand());
+    warte(500).await;
+    let stelle = |feld: usize, ort: [f64; 3]| {
+        let q = r.stelle(feld, ort).expect("Feld da");
+        let o = r.compute_point(&f, &gtk::graphene::Point::new(q.0 as f32, q.1 as f32)).expect("im Fenster");
+        (o.x() as f64, o.y() as f64)
+    };
+    let nah = |a: f64, b: f64| (a - b).abs() < 0.02 * b.abs().max(1.0);
+    let fertig = |n: usize| move |k: &Vec<(usize, tomela::voi::Kugel, Option<Result<tomela::voi::Messung, String>>)>| k.len() == n && k.iter().all(|k| matches!(k.2, Some(Ok(_))));
+    let blau = |q: (f64, f64)| {
+        // Der Rand ist eineinhalb Punkte breit; auf ganze Punkte genau ist er nicht zu treffen
+        (-3..=3).any(|d| {
+            let [r, g, b] = farbpunkt(&f, (q.0 + d as f64, q.1));
+            b > 180 && b > r + 60 && g > r
+        })
+    };
+    let z = |i: usize| r.zustand()[i].tiefe.unwrap_or(f64::NAN);
+    // Zur ersten Läsion
+    let o = stelle(1, [-50.0, 0.0, z(1)]);
+    e.klick(o.0, o.1).await;
+    e.taste(gdk::Key::k).await;
+    let (o, rand) = (stelle(1, [-50.0, 0.0, z(1)]), stelle(1, [-28.0, 0.0, z(1)]));
+    e.ziehe(LINKS, o, (rand.0 - o.0, rand.1 - o.1)).await;
+    p.pruefe("Kugel im PET gesetzt und gemessen", bis(20.0, || fertig(1)(&r.kugeln())).await, &r.kugeln());
+    let k = r.kugeln();
+    let lage = k.first().is_some_and(|k| k.0 == pet && (k.1.mitte[0] + 50.0).abs() < 1.5 && k.1.mitte[1].abs() < 1.5 && k.1.mitte[2].abs() <= 3.0 && (k.1.radius - 22.0).abs() < 1.5);
+    p.pruefe("um die Läsion, mit SUVmax 6", lage && matches!(&k[0].2, Some(Ok(m)) if m.suv && nah(m.max, 6.0)), &k);
+    e.bewege(-10000.0, -10000.0).await;
+    warte(300).await;
+    foto(&f, bilder.as_ref(), "56-kugel-felder.png");
+    for (i, name) in [(0, "CT"), (1, "PET"), (2, "Fusion")] {
+        // Schräg, denn auf der Achse liegt das Fadenkreuz
+        let q = stelle(i, [k[0].1.mitte[0] - k[0].1.radius * 0.7071, k[0].1.mitte[1] + k[0].1.radius * 0.7071, k[0].1.mitte[2]]);
+        p.pruefe(&format!("Rand der Kugel im {name} am selben Ort"), blau(q), &(q, farbpunkt(&f, q)));
+    }
+    // In der Fusion am Rand greifen und verkleinern
+    let m = k[0].1.mitte;
+    let (o, t) = (stelle(2, [m[0] + k[0].1.radius, m[1], m[2]]), stelle(2, [m[0] + 14.0, m[1], m[2]]));
+    e.ziehe(LINKS, o, (t.0 - o.0, t.1 - o.1)).await;
+    let klein = || fertig(1)(&r.kugeln()) && (r.kugeln()[0].1.radius - 14.0).abs() < 1.5 && r.kugeln()[0].1.mitte == m;
+    p.pruefe("In der Fusion verkleinert, Mitte bleibt", bis(10.0, klein).await, &r.kugeln());
+    // Und verschieben, mit den Messwerten von Gewebe
+    let (o, t) = (stelle(1, m), stelle(1, [m[0], m[1] + 60.0, m[2]]));
+    e.ziehe(LINKS, o, (t.0 - o.0, t.1 - o.1)).await;
+    let gewebe = || fertig(1)(&r.kugeln()) && (r.kugeln()[0].1.mitte[1] - m[1] - 60.0).abs() < 1.5 && matches!(&r.kugeln()[0].2, Some(Ok(m)) if nah(m.max, 1.0));
+    p.pruefe("Im PET verschoben: Gewebe mit SUV 1", bis(10.0, gewebe).await, &r.kugeln());
+    // Im CT misst eine neue Kugel das CT
+    let (o, t) = (stelle(0, [-50.0, 0.0, z(0)]), stelle(0, [-44.0, 0.0, z(0)]));
+    e.ziehe(LINKS, o, (t.0 - o.0, t.1 - o.1)).await;
+    let ct = || r.kugeln().into_iter().find(|k| k.0 != pet).is_some_and(|k| matches!(k.2, Some(Ok(m)) if !m.suv && nah(m.mittel, 300.0)));
+    p.pruefe("Kugel im CT: 300 HU", bis(10.0, ct).await && r.kugeln().len() == 2, &r.kugeln());
+    // In der MIP liegt die Mitte dort, wo das Maximum herkommt
+    let (o, t) = (stelle(3, [40.0, 0.0, 40.0]), stelle(3, [40.0, 0.0, 65.0]));
+    e.ziehe(LINKS, o, (t.0 - o.0, t.1 - o.1)).await;
+    let mip = || r.kugeln().len() == 3 && r.kugeln().iter().any(|k| k.0 == pet && (k.1.mitte[2] - 40.0).abs() < 4.0 && k.1.mitte[1].abs() <= 16.0 && matches!(&k.2, Some(Ok(m)) if nah(m.max, 10.0)));
+    p.pruefe("Kugel in der MIP: SUVmax 10 der zweiten Läsion", bis(10.0, mip).await, &r.kugeln());
+    e.bewege(-10000.0, -10000.0).await;
+    warte(300).await;
+    foto(&f, bilder.as_ref(), "57-kugeln.png");
+    aktion("win.abgrenzung", "41");
+    p.pruefe("Andere Abgrenzung wird neu gemessen", bis(10.0, || fertig(3)(&r.kugeln()) && a.abgrenzung(pet) != tomela::voi::Abgrenzung::Alles).await, &r.kugeln());
+    // Entf löscht nur, was im Feld unter dem Zeiger zu sehen ist
+    let o = stelle(1, [0.0, 0.0, z(1)]);
+    e.zeige_auf(o.0, o.1).await;
+    e.taste(gdk::Key::Delete).await;
+    let n = r.kugeln();
+    p.pruefe("Entf löscht die Kugeln dieser Schicht, die andere bleibt", n.len() == 1 && (n[0].1.mitte[2] - 40.0).abs() < 4.0, &n);
+    // Dieselbe Kugel im Einzelbild
+    aktion("win.anordnung", "");
+    warte(500).await;
+    p.pruefe("Die Bildansicht kennt dieselbe Kugel", a.kugeln_von(pet) == [n[0].1], &a.kugeln_von(pet));
+    let ct = h.serien().iter().position(|s| s.modalitaet == "CT").expect("CT da");
+    a.aendere_kugeln(ct, |k| k.push(tomela::voi::Kugel { mitte: [-50.0, 0.0, 5.0], radius: 6.0 }));
+    let liste = suche::<gtk::ListBox>(f.upcast_ref(), &|_| true).expect("Serienliste");
+    liste.select_row(liste.row_at_index(ct as i32).as_ref());
+    let hu = || a.zustand().kugeln.iter().any(|k| matches!(&k.1, Some(Ok(m)) if nah(m.mittel, 300.0)));
+    p.pruefe("Schwelle für das PET stört Kugeln im CT nicht", bis(10.0, hu).await, &a.zustand().kugeln);
+}
+
 /// Mehrere Felder im Gleichlauf: PET (3 mm), CT (5 mm), Lungenserie (1,5 mm, umgekehrte Folge) und ein fremdes Bezugssystem
 async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<Pruefer>) {
     let f = h.fenster().clone();
@@ -1691,6 +1783,7 @@ fn main() -> glib::ExitCode {
         glib::spawn_future_local(async move {
             match std::env::var("TOMELA_ABLAUF").as_deref() {
                 Ok("felder") => ablauf_felder(h, a[0].clone(), a.get(1).cloned(), q).await,
+                Ok("kugeln") => ablauf_kugeln(h, a[0].clone(), a.get(1).cloned(), q).await,
                 Ok("einstellungen") => ablauf_einstellungen(h, a[0].clone(), a.get(1).cloned(), q).await,
                 _ => ablauf(h, a[0].clone(), a.get(1).cloned(), q).await,
             }

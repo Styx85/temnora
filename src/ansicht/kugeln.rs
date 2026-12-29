@@ -86,12 +86,12 @@ fn abstand(a: V3, b: V3) -> f64 {
 }
 
 /// Halbmesser des Kreises, in dem die Kugel die Ebene schneidet
-fn schnitt(k: &Kugel, tiefe: f64) -> Option<f64> {
+pub(crate) fn schnitt(k: &Kugel, tiefe: f64) -> Option<f64> {
     let q = k.radius * k.radius - tiefe * tiefe;
     (q > 0.0).then(|| q.sqrt())
 }
 
-fn beschreibe(m: &Messung, einheit: &str, art: Abgrenzung) -> String {
+pub(crate) fn beschreibe(m: &Messung, einheit: &str, art: Abgrenzung) -> String {
     let mut z = Vec::new();
     if m.suv {
         z.push(format!("SUVmax {}", komma(m.max, 2)));
@@ -135,7 +135,7 @@ impl Innen {
     }
 
     pub(super) fn kugel_ergebnisse(&self) -> Vec<(Kugel, Option<Ergebnis>)> {
-        let (e, art) = (self.kugeln.ergebnisse.borrow(), self.kugeln.art.get());
+        let (e, art) = (self.kugeln.ergebnisse.borrow(), self.art_hier());
         let suche = |k: &Kugel| e.iter().find(|x| x.0 == *k && x.1 == art).map(|x| x.2.clone());
         self.kugeln_hier().into_iter().map(|k| (k, suche(&k))).collect()
     }
@@ -152,6 +152,24 @@ impl Innen {
         if k.gewuenscht.get() || !self.kugeln_hier().is_empty() {
             self.lade_volumen();
         }
+    }
+
+    pub(super) fn kugeln_von(&self, serie: usize) -> Vec<Kugel> {
+        self.kugeln.je_serie.borrow().get(&serie).cloned().unwrap_or_default()
+    }
+
+    pub(super) fn aendere_kugeln<R>(&self, serie: usize, f: impl FnOnce(&mut Vec<Kugel>) -> R) -> R {
+        f(self.kugeln.je_serie.borrow_mut().entry(serie).or_default())
+    }
+
+    /// Ein Anteil vom Maximum oder eine SUV-Schwelle hat bei HU keinen Sinn: Im CT zählt immer die ganze Kugel
+    pub(super) fn abgrenzung(&self, serie: usize) -> Abgrenzung {
+        let ct = self.serien.borrow().get(serie).is_some_and(|s| s.modalitaet == "CT");
+        if ct { Abgrenzung::Alles } else { self.kugeln.art.get() }
+    }
+
+    fn art_hier(&self) -> Abgrenzung {
+        self.serie.get().map_or(Abgrenzung::Alles, |s| self.abgrenzung(s))
     }
 
     pub(super) fn hat_kugeln(&self) -> bool {
@@ -190,6 +208,7 @@ impl Innen {
     pub(super) fn setze_abgrenzung(&self, a: Abgrenzung) {
         self.kugeln.art.set(a);
         self.miss_kugeln();
+        self.melde();
     }
 
     fn lade_volumen(&self) {
@@ -217,7 +236,7 @@ impl Innen {
     }
 
     /// Rechnet neben der Oberfläche; Ergebnisse überholter Kugeln werden nie angezeigt
-    fn miss_kugeln(&self) {
+    pub(super) fn miss_kugeln(&self) {
         self.obj().queue_draw();
         let kugeln = self.kugeln_hier();
         if kugeln.is_empty() || self.kugeln.rechnet.get() {
@@ -232,7 +251,7 @@ impl Innen {
             }))),
             _ => return,
         };
-        let art = self.kugeln.art.get();
+        let art = self.art_hier();
         self.kugeln.rechnet.set(true);
         let (schwach, w) = (self.obj().downgrade(), v.clone());
         glib::spawn_future_local(async move {
@@ -248,7 +267,7 @@ impl Innen {
                 );
             }
             // Inzwischen geändert: noch einmal
-            if !gleich || i.kugeln_hier() != gemessen || i.kugeln.art.get() != art {
+            if !gleich || i.kugeln_hier() != gemessen || i.art_hier() != art {
                 i.miss_kugeln();
             }
             a.queue_draw();
@@ -341,7 +360,7 @@ impl Innen {
             let text = match erg {
                 _ if self.kugeln.griff.get().is_some() => format!("Ø {} mm", komma(2.0 * k.radius, 1)),
                 Some(Ok(m)) => {
-                    let mut t = beschreibe(&m, &b.einheit, self.kugeln.art.get());
+                    let mut t = beschreibe(&m, &b.einheit, self.art_hier());
                     if m.suv && self.angaben_geaendert() {
                         t += &format!("\n{GEAENDERT}");
                     }

@@ -1,5 +1,7 @@
 //! Mehrere Felder im Gleichlauf: verschiedene Serien oder dieselbe in verschiedenen Fenstern. Gekoppelt wird nach dem Ort
 //! im Patienten in mm, nie nach der Bildnummer.
+mod kugeln;
+
 use crate::anordnung::{Feldplan, Rolle, auflage, lungenserie};
 use crate::ansicht::{Ansicht, GEAENDERT, Werkzeug, komma, schrift, zahl, ziehweg};
 use crate::ansicht::RADWEG;
@@ -250,7 +252,7 @@ impl Feld {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Ziehen {
     Nichts,
     /// Bei der Fusion das PET, mit `true` das CT
@@ -259,6 +261,7 @@ enum Ziehen {
     Zoomen,
     Drehen,
     Blaettern,
+    Kugel,
 }
 
 /// Anklickbare Beschriftung: öffnet die Auswahl für Fenster und Farben
@@ -278,6 +281,7 @@ impl Fleck {
 
 #[derive(Default)]
 pub struct Innen {
+    kugeln: kugeln::Stand,
     quelle: glib::WeakRef<Ansicht>,
     felder: RefCell<Vec<Feld>>,
     serien: RefCell<Arc<Vec<Serie>>>,
@@ -912,11 +916,8 @@ impl Innen {
         if erstes {
             if let Some(q) = self.quelle.upgrade() {
                 z.extend(q.warnung());
-                if q.hat_kugeln() {
-                    z.push("Messkugeln sind nur in der Einzelansicht zu sehen".into());
-                }
-                if q.werkzeug().misst() {
-                    z.push("Messen geht noch nur in der Einzelansicht".into());
+                if q.werkzeug().misst() && q.werkzeug() != Werkzeug::Kugel {
+                    z.push("Diese Messung geht noch nur in der Einzelansicht, hier geht die Messkugel".into());
                 }
             }
         }
@@ -929,6 +930,7 @@ impl Innen {
         s.append_color(&gdk::RGBA::new(0.3, 0.3, 0.3, 1.0), &graphene::Rect::new(0.0, 0.0, w, h));
         let zeiger = self.zeiger();
         self.flecken.borrow_mut().clear();
+        self.kugeln_messen();
         for i in (0..self.felder.borrow().len()).filter(|i| self.zu_sehen(*i)) {
             let (x, y, b, t) = self.flaeche(i);
             let r = graphene::Rect::new(x as f32, y as f32, b as f32, t as f32);
@@ -983,6 +985,7 @@ impl Innen {
                 }
             }
         }
+        self.zeichne_kugeln(s, i);
         // Fadenkreuz am gewählten Punkt, in der Mitte offen. Der Zeiger der anderen Felder erscheint als kleines Kreuz.
         let kreuz_an = |ort: V3, innen: f32, aussen: f32, farbe: &gdk::RGBA| {
             let Some((x, y)) = self.auf_flaeche(i, ort) else { return };
@@ -1531,6 +1534,16 @@ impl Felder {
         self.imp().flecken.borrow().iter().map(|k| (k.feld, k.ueberlagert, (k.platz.0 + k.platz.2 / 2.0, k.platz.1 + k.platz.3 / 2.0))).collect()
     }
 
+    /// Löscht die Messkugeln, die im aktiven Feld zu sehen sind
+    pub fn loesche_kugeln(&self) -> usize {
+        self.imp().loesche_kugeln(self.imp().ziel())
+    }
+
+    /// Serie, Kugel und Ergebnis, sobald gerechnet
+    pub fn kugeln(&self) -> Vec<(usize, crate::voi::Kugel, Option<Result<crate::voi::Messung, String>>)> {
+        self.imp().alle_kugeln()
+    }
+
     pub fn aktives_feld(&self) -> usize {
         self.imp().ziel()
     }
@@ -1920,6 +1933,7 @@ impl Felder {
                         Some(Werkzeug::Blaettern) => Zug::Blaettern,
                         Some(Werkzeug::Fenstern) => Zug::Fenstern,
                         Some(Werkzeug::Verschieben) => Zug::Verschieben,
+                        Some(Werkzeug::Kugel) => Zug::Kugel,
                         _ => Zug::Nichts,
                     },
                     z => z,
@@ -1931,8 +1945,12 @@ impl Felder {
                     Zug::Grundbild => Ziehen::Fenstern(true),
                     Zug::Verschieben => Ziehen::Verschieben,
                     Zug::Zoomen => Ziehen::Zoomen,
-                    Zug::Werkzeug | Zug::Messen | Zug::Kugel | Zug::Nichts => Ziehen::Nichts,
+                    Zug::Kugel => Ziehen::Kugel,
+                    Zug::Werkzeug | Zug::Messen | Zug::Nichts => Ziehen::Nichts,
                 };
+                if was == Ziehen::Kugel && fl.get().is_none() {
+                    i.kugel_beginnt(f, (x, y));
+                }
                 st.set((f, was, (0.0, 0.0), false));
             });
             let (a, st, bel) = (self.downgrade(), stand.clone(), belegung.clone());
@@ -1959,12 +1977,17 @@ impl Felder {
                     Ziehen::Drehen => i.drehe(f, -dx * 0.5),
                     Ziehen::Blaettern => i.ziehe_schichten(f, dy),
                     Ziehen::Fenstern(grund) => i.fenstere(f, dx, dy, grund),
+                    Ziehen::Kugel => {
+                        let (sx, sy) = g.start_point().unwrap_or_default();
+                        i.kugel_gezogen(f, (sx + x, sy + y), (x, y));
+                    }
                 }
             });
             let a = self.downgrade();
             z.connect_drag_end(move |_, _, _| {
                 let Some(a) = a.upgrade() else { return };
                 let (f, _, _, weit) = stand.get();
+                a.imp().kugel_fertig();
                 if !weit && belegung::klick(&a, taste, |um| a.imp().blaettere(f, um as f64)) {
                     return;
                 }
