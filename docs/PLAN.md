@@ -529,6 +529,9 @@ Weitere (Nummern 10 bis 13 stehen unter „Allgemein“):
 | 12 | Pixelabstand nie ersetzen oder schätzen, auch bei sehr länglichen Pixeln oder unter 0,1 mm | geprüft (`laengliche_und_sehr_kleine_punkte`) |
 | 13 | „HU“ nur mit Rescale und passendem Rescale Type | geprüft (`einheiten_nur_mit_grundlage`) |
 
+**Gleiche Ergebnisse überall:** SUV, VOI und MPR mit einem und mit mehreren Fäden bitgleich. Zwischen Prozessorarten gilt
+eine vorher festgelegte Toleranz. Ausgaben und Berichte nennen später Version und Build.
+
 ## Fremde Bausteine
 Tomela bleibt eigenständig. Aus SekhmetX (<https://github.com/CosmicTaco22/SekhmetX>, Rust, LGPL-3.0-or-later,
 geprüft wurde 0.9.50) kommen nur einzelne Teile in Frage, denn die Messkette dort ist nicht verlässlich:
@@ -577,6 +580,25 @@ Vorbereitet (nur unter Linux geprüft): kein Konsolenfenster (`main.rs`), alle S
 ## Vor der Veröffentlichung
 - Name „Tomela“ bei DPMA und EUIPO direkt prüfen, auch ähnlich klingende Marken
 - Vorschlag: Lizenzen aller verwendeten Pakete automatisch auf Verträglichkeit mit der AGPL prüfen
+
+### Reproduzierbare Builds
+Pflicht vor der ersten Veröffentlichung. Einen ersten Vergleich früher machen, solange Abweichungen leicht zu finden
+sind. Schon da: `Cargo.lock` im Repo (alles von crates.io mit Prüfsummen), Commit-Datum statt Bauzeit, Bau ohne Git.
+1. Rust-Version festlegen: `rust-toolchain.toml` und `rust-version` in `Cargo.toml`; bisher baut das jeweils aktuelle
+   Arch-Paket. Nur mit `--locked` bauen
+2. Pfade ersetzen: `--remap-path-prefix` für Projekt, Cargo-Registry und Rust-Quellen; für die C- und C++-Teile (cmake)
+   `-ffile-prefix-map` und `SOURCE_DATE_EPOCH` aus dem Commit
+3. Feste Umgebung für veröffentlichte Pakete, denn GTK, libadwaita, C++-Compiler und cmake gehören dazu. Linux:
+   Flatpak mit fester Laufzeitversion oder Container mit festem Digest. Windows und macOS getrennt; Signaturen beim
+   Vergleich herausnehmen
+4. gresource und Archive ohne Zeitstempel und in fester Reihenfolge
+5. Veröffentlicht wird nur aus einem sauberen, markierten Commit, nie mit „+“ am Build. Dazu SHA-256, Liste der
+   Bestandteile (SBOM, z. B. CycloneDX) und Prüfung auf bekannte Lücken und Lizenzen (cargo-audit, cargo-deny)
+6. Test: zweimal aus demselben Commit bauen, mit anderem Ordner, HOME, anderer Zeitzone, Ländereinstellung und Zahl der
+   Jobs. SHA-256 vergleichen, bei Abweichung diffoscope. Erst wenn beide gleich sind, „reproduzierbar“ schreiben. Auf
+   dem jetzigen PC nur nacheinander und gebremst
+
+Davon getrennt sind **reproduzierbare Rechenergebnisse**, siehe „Pflichttests“.
 
 ## Bekannte Lücken
 - Abgelehnt mit Meldung: segmentierte Farbpaletten, YBR mit mehr als 8 Bit, YBR 4:2:0, Graustufenbilder mit Farbüberlagerung,
