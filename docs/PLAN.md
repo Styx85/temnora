@@ -11,15 +11,33 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 | 1 Ansehen | Ordner öffnen, Serienliste, Blättern, Fenster, Zoom, Strecken | fertig |
 | 2 PACS | Studien suchen und laden: zuerst DICOMweb, dann klassisches DICOM; Zwischenspeicher | begonnen (DICOMweb) |
 | 3 Volumen, SUV, VOI | geprüftes Volumen aus Schichten, SUV nach Körpergewicht, Messen im Volumen | offen, als Nächstes nach PACS |
-| 4 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
-| 5 Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
-| 6 Vergleichen | mehrere Serien nebeneinander, nach Lage gekoppelt blättern, Referenzlinien | offen |
-| 7 MPR | axial, koronar, sagittal, schräg | offen |
-| 8 PET/CT-Überlagerung | Fusion, MIP, Farbtabellen | offen |
+| 4 MPR | axial, koronar, sagittal, schräg | offen |
+| 5 PET/CT-Überlagerung | Fusion, MIP, Farbtabellen | offen |
+| 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
+| 7 Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
+| 8 Vergleichen | mehrere Serien nebeneinander, nach Lage gekoppelt blättern, Referenzlinien | offen |
 | 9 Ausgeben | Bilder, Film, Drucken, DICOM-Export, Anonymisieren | offen |
 | 10 3D und Spezielles | Volumendarstellung, Zeitkurven, DSA, Tomosynthese | offen |
 
 Einzelheiten stehen unter „Funktionen je Schritt“.
+
+## Zwischenziel: PET/CT vollständig ansehen und ausmessen
+Vom Nutzer bestätigt; kommt vor dem Fernziel. Umfasst die Schritte 3 bis 5 in dieser Reihenfolge: Volumen, SUV, VOI,
+dann MPR, Fusion, MIP. Erreicht, wenn alles davon geht:
+- [ ] PET und CT einer Untersuchung zusammen öffnen, Schichten gekoppelt
+- [ ] MPR axial, koronar, sagittal
+- [ ] Fusion mit Farbtabelle und Deckkraft; nur bei gleicher Frame of Reference UID, sonst deutlicher Hinweis
+- [ ] Drehbare PET-MIP
+- [ ] SUV mit allen Pflichttests, auch Decay Correction NONE über mehrere Betten
+- [ ] VOI (Kugel, Isokontur, feste Schwelle) mit SUVmax, SUVmean, SUVpeak, Volumen und TLG
+- [ ] Klick auf MIP oder Schicht springt in allen Ansichten an dieselbe Stelle
+
+**Abnahme:**
+1. Künstliches PET/CT-Phantom mit bekannten Werten und Positionen und verschiedenen Voxelgrößen in PET und CT:
+   Werte, Volumen und Lage stimmen in jeder Ansicht
+2. Vergleich derselben Bilder mit einem etablierten Programm; Abweichungen erklären, nicht wegrunden
+
+Keine echten Patientendaten ins Repo, auch nicht als Ergebnis oder Bildschirmfoto.
 
 ## Bildquellen
 Tomela ist in erster Linie ein Betrachter für PACS und hat **keine eigene Datenbank** (auch kein PostgreSQL).
@@ -36,7 +54,7 @@ Wer lokal ein Archiv will, nimmt Orthanc; das kann selbst PostgreSQL nutzen.
 - Eine Liste „zuletzt geöffnet“ käme später höchstens als kleine SQLite-Datei
 
 ## Funktionen je Schritt
-Die ersten fünf Werkzeuge in Schritt 4 sind fest gewünscht. Der Rest stammt aus einem Vergleich mit den
+Die ersten fünf Werkzeuge in Schritt 6 sind fest gewünscht. Der Rest stammt aus einem Vergleich mit den
 Funktionslisten von RadiAnt; die Einordnung ist ein Vorschlag. Übernommen werden nur Funktionen und Bedienideen,
 nicht Name, Symbole, Texte oder Aussehen.
 
@@ -56,7 +74,16 @@ Auf Wunsch weit nach vorne gezogen. Reihenfolge fest, jeder Teil setzt den vorig
 
 „VOI“ meint hier das Messvolumen (volume of interest), nicht die VOI-Tabellen der Norm (Kontrast).
 
-### Schritt 4: Werkzeuge für den Alltag
+### Schritt 4: MPR
+- Dicke Schichten mit MIP, MinIP oder Mittelwert; Schnittpunkt zwischen den Ansichten gekoppelt
+
+### Schritt 5: PET/CT-Überlagerung
+- PET und CT einer Untersuchung zusammen öffnen, Schichten nach Lage gekoppelt
+- Fusion mit Farbtabelle und Deckkraft, drehbare PET-MIP; Klick springt in allen Ansichten an dieselbe Stelle
+- Überlagerung auch für andere Paare (z. B. T2 und DWI), Farbtabellen
+- MIP; SUVbw auch in der Flächenmessung
+
+### Schritt 6: Werkzeuge für den Alltag
 Zuerst:
 1. Flächen messen (Ellipse, Rechteck): Mittelwert, Standardabweichung, Minimum, Maximum, Fläche
 2. Winkel messen
@@ -72,19 +99,12 @@ Danach:
   Overlays, Vollbild, Sortierung der Serie wählbar
 - Bedienung: anpassbare Tasten, Touch-Gesten
 
-### Schritt 5: Import
+### Schritt 7: Import
 Zusätzlich zum Abschnitt „Import und Senden“: ZIP auch mit Kennwort.
 
-### Schritt 6: Vergleichen
+### Schritt 8: Vergleichen
 - Serien gleicher Ebene automatisch koppeln, verschiedene Studien von Hand
 - 3D-Cursor, mehrere Fenster, mehrere Serien in einem Feld hintereinander
-
-### Schritt 7: MPR
-- Dicke Schichten mit MIP, MinIP oder Mittelwert; Schnittpunkt zwischen den Ansichten gekoppelt
-
-### Schritt 8: PET/CT-Überlagerung
-- Überlagerung auch für andere Paare (z. B. T2 und DWI), Farbtabellen
-- MIP; SUVbw auch in der Flächenmessung
 
 ### Schritt 9: Ausgeben
 - PNG, JPEG, Film, Zwischenablage, Drucken, DICOM-Export
@@ -99,7 +119,7 @@ Zusätzlich zum Abschnitt „Import und Senden“: ZIP auch mit Kennwort.
 - Viewer zum Mitbrennen auf CD, Aufruf über ein URL-Schema, viele maschinell übersetzte Sprachen
 - Webserver zum Teilen von Studien, Druck auf DICOM-Druckern (aus dem Umfang von OsiriX und Horos)
 
-## Import und Senden (Schritt 5)
+## Import und Senden (Schritt 7)
 Fremde Aufnahmen übernehmen und unter dem richtigen Patienten ins eigene PACS geben.
 
 - **Quellen:** CD/DVD und USB (mit `DICOMDIR`, sonst Ordner durchsuchen), Ordner, ZIP, QR-Code oder Link.
@@ -158,31 +178,31 @@ Stufe **A** braucht die Nuklearmedizin täglich, **B** regelmäßig, **C** selte
 | A | 2D-Ansicht, Fenster, Zoom, Strecken | O, H | vorhanden |
 | A | PACS suchen und laden, nur lesend | O, H | vorhanden über DICOMweb; klassisches DICOM geplant (2) |
 | A | SUV | H | geplant (3) |
-| A | ROI (Fläche, Polygon, Winkel), Kugel | O, H | geplant (3, 4) |
-| A | PET/CT- und SPECT/CT-Fusion, MIP | O, H | geplant (8) |
-| A | MPR, dicke Schichten | O, H | geplant (7) |
-| A | Hängeprotokolle, mehrere Bildschirme | O, H | **neu** (6) |
-| A | Schlüsselbilder markieren (Key Objects) | O, H | **neu** (4), ans PACS erst mit Schritt 5 |
-| A | Messungen speichern und wieder laden | O | **neu** (4) |
-| A | Dynamische und 4D-Serien: Zeitachse, Film | O, H | Film (4) und Zeitkurven (10) geplant, Zeitachse **neu** (4) |
+| A | ROI (Fläche, Polygon, Winkel), Kugel | O, H | geplant (3, 6) |
+| A | PET/CT- und SPECT/CT-Fusion, MIP | O, H | geplant (5) |
+| A | MPR, dicke Schichten | O, H | geplant (4) |
+| A | Hängeprotokolle, mehrere Bildschirme | O, H | **neu** (8) |
+| A | Schlüsselbilder markieren (Key Objects) | O, H | **neu** (6), ans PACS erst mit Schritt 7 |
+| A | Messungen speichern und wieder laden | O | **neu** (6) |
+| A | Dynamische und 4D-Serien: Zeitachse, Film | O, H | Film (6) und Zeitkurven (10) geplant, Zeitachse **neu** (6) |
 | B | Region Growing und Pinsel zum Abgrenzen | O, H | **neu** (nach 3) |
-| B | Serien aufeinander ausrichten (Registrierung), zunächst starr über Punktpaare | H | **neu** (8), Ergebnis immer gekennzeichnet |
-| B | Import (CD, USB, Ordner), Senden und Empfangen | O, H | geplant (2, 5) |
+| B | Serien aufeinander ausrichten (Registrierung), zunächst starr über Punktpaare | H | **neu** (5), Ergebnis immer gekennzeichnet |
+| B | Import (CD, USB, Ordner), Senden und Empfangen | O, H | geplant (2, 7) |
 | B | Anonymisieren | H | geplant (9) |
 | B | Export als Bild, Film, DICOM; Druck auf Papier | O, H | geplant (9) |
 | B | Befundbericht: Vorlage mit Messwerten und Schlüsselbildern | O (Plugin), H | **neu** (9) |
-| B | Filter (Schärfen, Glätten) | O | geplant (4) |
-| B | Histogramm, Linienprofil, Lupe | H | **neu** (4) |
-| C | Gekrümmte MPR entlang eines Pfads | O, H | **neu** (7) |
+| B | Filter (Schärfen, Glätten) | O | geplant (6) |
+| B | Histogramm, Linienprofil, Lupe | H | **neu** (6) |
+| C | Gekrümmte MPR entlang eines Pfads | O, H | **neu** (4) |
 | C | Volumendarstellung mit Schnittwerkzeug, STL | O, H | geplant (10) |
 | C | Oberflächendarstellung, Knochen entfernen | O, H | **neu** (10) |
 | C | Virtuelle Endoskopie mit Kameraflug | O (nur Bildtitel), H | **neu** (10) |
 | C | Subtraktion (DSA) | H | geplant (10) |
 | C | Kalziumscore | H | **neu** (10) |
 | C | Stereodarstellung | H | **neu** (10), Bedarf fraglich |
-| C | Andere Bildformate einlesen (TIFF, PNG, JPEG, PDF, ANALYZE, Mikroskopie) | O | PDF im Fernziel, Rest **neu** (5) |
-| C | DICOM-Felder bearbeiten | O | beim Import geplant (5), sonst **neu** (5), nur an Kopien |
-| C | Automatisch weiterleiten (Autorouting) | H | **neu** (5) |
+| C | Andere Bildformate einlesen (TIFF, PNG, JPEG, PDF, ANALYZE, Mikroskopie) | O | PDF im Fernziel, Rest **neu** (7) |
+| C | DICOM-Felder bearbeiten | O | beim Import geplant (7), sonst **neu** (7), nur an Kopien |
+| C | Automatisch weiterleiten (Autorouting) | H | **neu** (7) |
 | C | Erweiterungen (Plugins) | O, H | **neu** (nach 10) |
 | C | CD brennen mit Viewer | O, H | „Später entscheiden“ |
 | C | Lokale Datenbank mit Alben | O, Alben nur H | „Später entscheiden“ |
@@ -222,7 +242,7 @@ nach Prüfung der jeweiligen Datei und mit Quellenangabe. Die Namen Horos und Os
 ## Pflichttests
 Das erwartete Ergebnis wird unabhängig berechnet, nie mit der eigenen Formel.
 
-**SUV, VOI und PET (Schritt 3; Nr. 9 erst in Schritt 8)**
+**SUV, VOI und PET (Schritt 3; Nr. 9 erst in Schritt 5)**
 1. Decay Correction START, ADMIN und NONE getrennt. NONE darf nicht mit der vollen Injektionsdosis rechnen
    (F-18, 60 min: sonst rund 32 % zu niedrig)
 2. Nachbearbeitete Serie, deren Series Time nach der Acquisition Time liegt: richtiger Bezugszeitpunkt oder Ablehnung
@@ -261,7 +281,7 @@ Weitere (Nummern 10 bis 13 stehen unter „Allgemein“):
 ## Fremde Bausteine
 Tomela bleibt eigenständig. Aus SekhmetX (<https://github.com/CosmicTaco22/SekhmetX>, Rust, LGPL-3.0-or-later,
 geprüft wurde 0.9.50) kommen nur einzelne Teile in Frage, denn die Messkette dort ist nicht verlässlich:
-- `src/geometry/orientation.rs`: Seitenangaben beim Drehen und Spiegeln (Schritt 4)
+- `src/geometry/orientation.rs`: Seitenangaben beim Drehen und Spiegeln (Schritt 6)
 - `SliceRegularity` aus `src/volume.rs`: fehlende oder ungleiche Schichten erkennen (Schritt 3)
 
 Vorher prüfen, ob Selberschreiben nicht kürzer ist. Wenn übernommen: Urheber und Herkunft nennen (auch IsiX und
