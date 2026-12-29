@@ -3,7 +3,9 @@ use crate::anordnung::{self, Anordnung};
 use crate::ansicht::{Ansicht, Werkzeug};
 use crate::belegung::{self, mit_taste};
 use crate::bild::Fenster;
+use crate::ctbild::Fassung;
 use crate::farbe::Farbe;
+use crate::verbesserung::Staerke;
 use crate::grenzen::Grenzen;
 use crate::felder::{Felder, Start};
 use crate::modell::{self, Serie};
@@ -377,6 +379,7 @@ impl Hauptfenster {
         menue.append_submenu(Some("Messkugel"), &kug);
         let dick = gio::Menu::new();
         let (dicken, arten) = (gio::Menu::new(), gio::Menu::new());
+        dicken.append(Some("Vorgabe (CT nach Einstellung, sonst dünn)"), Some("win.mpr-dicke::vorgabe"));
         for mm in DICKEN {
             let name = if mm == 0 { "Dünn".to_string() } else { format!("{mm} mm") };
             dicken.append(Some(&name), Some(&format!("win.mpr-dicke::{mm}")));
@@ -387,6 +390,14 @@ impl Hauptfenster {
         dick.append_section(None, &dicken);
         dick.append_section(None, &arten);
         menue.append_submenu(Some("Schichtdicke (MPR)"), &dick);
+        let (verb, stufen, kanten) = (gio::Menu::new(), gio::Menu::new(), gio::Menu::new());
+        for (id, name) in [("aus", "Rauschen wie aufgenommen"), ("leicht", "Rauschen leicht mindern"), ("stark", "Rauschen stark mindern")] {
+            stufen.append(Some(name), Some(&format!("win.ct-glatt::{id}")));
+        }
+        kanten.append(Some("Kanten anheben (Knochen)"), Some("win.ct-scharf"));
+        verb.append_section(None, &stufen);
+        verb.append_section(None, &kanten);
+        menue.append_submenu(Some("CT-Bild verbessern"), &verb);
         menue.append(Some("Ebenen gerade stellen (MPR)"), Some("win.mpr-gerade"));
         let hilfe = gio::Menu::new();
         hilfe.append(Some("Einstellungen …"), Some("win.einstellungen"));
@@ -499,8 +510,9 @@ impl Hauptfenster {
         let tipps: Vec<_> = tipps.into_iter().map(|(w, text, id)| (w.downgrade(), text, id)).collect();
         let (app, t) = (app.downgrade(), Rc::downgrade(&h.0));
         let folge = move || {
-            let (Some(app), Some(_)) = (app.upgrade(), t.upgrade()) else { return false };
+            let (Some(app), Some(t)) = (app.upgrade(), t.upgrade()) else { return false };
             belegung::wende_an(&app);
+            t.mpr.einstellungen_geaendert();
             for (w, text, id) in &tipps {
                 if let Some(w) = w.upgrade() {
                     w.set_tooltip_text(Some(&mit_taste(text, id)));
@@ -781,15 +793,50 @@ impl Hauptfenster {
         for (name, um) in [("deckkraft-mehr", 0.1), ("deckkraft-weniger", -0.1)] {
             self.aktion(name, move |h| h.0.felder.setze_deckkraft(((h.0.felder.deckkraft() + um) * 10.0).round() / 10.0));
         }
-        let dicke = gio::SimpleAction::new_stateful("mpr-dicke", Some(glib::VariantTy::STRING), &"0".to_variant());
+        let dicke = gio::SimpleAction::new_stateful("mpr-dicke", Some(glib::VariantTy::STRING), &"vorgabe".to_variant());
         let s = self.0.mpr.downgrade();
         dicke.connect_activate(move |a, p| {
-            if let (Some(s), Some(p), Some(mm)) = (s.upgrade(), p, p.and_then(|p| p.str()?.parse::<u32>().ok())) {
+            let (Some(s), Some(p)) = (s.upgrade(), p) else { return };
+            let mm = p.str().and_then(|t| t.parse::<u32>().ok()).map(f64::from);
+            if mm.is_some() || p.str() == Some("vorgabe") {
                 a.set_state(p);
-                s.setze_dicke(mm as f64);
+                s.setze_dicke(mm);
             }
         });
         self.0.fenster.add_action(&dicke);
+        let glatt = gio::SimpleAction::new_stateful("ct-glatt", Some(glib::VariantTy::STRING), &"aus".to_variant());
+        let scharf = gio::SimpleAction::new_stateful("ct-scharf", None, &false.to_variant());
+        let t = Rc::downgrade(&self.0);
+        let setze = move |aendern: &dyn Fn(&mut Fassung)| {
+            let Some(t) = t.upgrade() else { return Fassung::default() };
+            let mut f = t.ansicht.fassung();
+            aendern(&mut f);
+            t.ansicht.setze_fassung(f);
+            t.mpr.fassung_geaendert();
+            t.felder.fassung_geaendert();
+            if t.anordnung.borrow().is_none() && t.stapel.visible_child_name().as_deref() == Some("bild") && !f.original() {
+                t.hinweise.add_toast(adw::Toast::new("Verbessert werden die drei Ebenen und mehrere Felder; das Einzelbild bleibt wie aufgenommen"));
+            }
+            f
+        };
+        let s = setze.clone();
+        glatt.connect_activate(move |a, p| {
+            let Some(p) = p else { return };
+            // Dieselbe Taste noch einmal zeigt wieder das Original
+            let neu = match p.str().filter(|_| a.state().as_ref() != Some(p)) {
+                Some("leicht") => Some(Staerke::Leicht),
+                Some("stark") => Some(Staerke::Stark),
+                _ => None,
+            };
+            s(&|f| f.glatt = neu);
+            a.set_state(&match neu { None => "aus", Some(Staerke::Leicht) => "leicht", Some(Staerke::Stark) => "stark" }.to_variant());
+        });
+        scharf.connect_activate(move |a, _| {
+            let f = setze(&|f| f.scharf = !f.scharf);
+            a.set_state(&f.scharf.to_variant());
+        });
+        self.0.fenster.add_action(&glatt);
+        self.0.fenster.add_action(&scharf);
         let art = gio::SimpleAction::new_stateful("mpr-art", Some(glib::VariantTy::STRING), &ARTEN[0].0.to_variant());
         let s = self.0.mpr.downgrade();
         art.connect_activate(move |a, p| {

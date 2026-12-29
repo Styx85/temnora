@@ -5,6 +5,7 @@ pub mod ansicht;
 pub mod aufnahme;
 pub mod belegung;
 pub mod bild;
+pub mod ctbild;
 pub mod datenstrom;
 pub mod dicomweb;
 pub mod eigene;

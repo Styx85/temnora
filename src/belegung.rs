@@ -145,11 +145,13 @@ pub struct Start {
     pub farbe_spect: Farbe,
     pub farbe_fusion: Farbe,
     pub deckkraft: f64,
+    /// Schichtdicke der MPR beim CT in mm
+    pub mpr_dicke: f64,
 }
 
 impl Default for Start {
     fn default() -> Self {
-        Start { pet: Fenster::bis(5.0), farbe_pet: Farbe::Grau, farbe_spect: Farbe::Grau, farbe_fusion: Farbe::Glut, deckkraft: 0.5 }
+        Start { pet: Fenster::bis(5.0), farbe_pet: Farbe::Grau, farbe_spect: Farbe::Grau, farbe_fusion: Farbe::Glut, deckkraft: 0.5, mpr_dicke: 3.0 }
     }
 }
 
@@ -233,12 +235,18 @@ impl Belegung {
         let b = "Drei Ebenen (MPR)";
         neu(b, "mpr", "Drei Ebenen", &["r"]);
         neu(b, "mpr-gerade", "Ebenen gerade stellen", &["<Shift>r"]);
+        neu(b, "mpr-dicke::vorgabe", "Schichtdicke nach Vorgabe", &[]);
         for mm in crate::hauptfenster::DICKEN {
             neu(b, &format!("mpr-dicke::{mm}"), &if mm == 0 { "Schichtdicke dünn".into() } else { format!("Schichtdicke {mm} mm") }, &[]);
         }
         for (id, name, _) in crate::hauptfenster::ARTEN {
             neu(b, &format!("mpr-art::{id}"), &format!("Dicke Schicht: {name}"), &[]);
         }
+        let b = "CT-Bild verbessern";
+        neu(b, "ct-glatt::leicht", "Rauschen leicht mindern, noch einmal: Original", &["e"]);
+        neu(b, "ct-glatt::stark", "Rauschen stark mindern, noch einmal: Original", &["<Shift>e"]);
+        neu(b, "ct-glatt::aus", "Rauschen wie aufgenommen", &[]);
+        neu(b, "ct-scharf", "Kanten anheben", &["c"]);
         let b = "Fenster";
         neu(b, "fenster-datei", "Vorgabe der Datei", &["0"]);
         neu(b, "fenster-grenzen", "Grenzen von Hand", &["h"]);
@@ -399,6 +407,9 @@ impl Belegung {
         if a.deckkraft != b.deckkraft {
             d.set_double("start", "deckkraft", a.deckkraft);
         }
+        if a.mpr_dicke != b.mpr_dicke {
+            d.set_double("start", "mpr-dicke", a.mpr_dicke);
+        }
         d.to_data().to_string()
     }
 
@@ -443,6 +454,9 @@ impl Belegung {
         }
         if let Ok(x) = d.double("start", "deckkraft") && (0.0..=1.0).contains(&x) {
             neu.start.deckkraft = x;
+        }
+        if let Ok(x) = d.double("start", "mpr-dicke") && (0.0..=80.0).contains(&x) {
+            neu.start.mpr_dicke = x;
         }
         for k in namen("plaetze") {
             if let (Some(p), [ct, pet]) = (neu.plaetze.get_mut(&k), liste("plaetze", &k).as_slice()) {
@@ -707,7 +721,7 @@ mod tests {
         b.ct.push(CtFenster { id: "eigen-1".into(), name: "Felsenbein; fein".into(), fenster: Fenster { mitte: 600.0, breite: 4000.5 } });
         b.pet.push(Fenster { mitte: 3.0, breite: 4.0 });
         b.plaetze.insert("vorgabe-8".into(), Platz { ct: Some("eigen-1".into()), pet: gueltig(1.0, 5.0) });
-        b.start = Start { pet: Fenster::bis(7.0), farbe_pet: Farbe::Glut, farbe_spect: Farbe::RegenbogenRot, farbe_fusion: Farbe::Stahl, deckkraft: 0.75 };
+        b.start = Start { pet: Fenster::bis(7.0), farbe_pet: Farbe::Glut, farbe_spect: Farbe::RegenbogenRot, farbe_fusion: Farbe::Stahl, deckkraft: 0.75, mpr_dicke: 5.0 };
         let neu = Belegung::aus_text(&b.text()).unwrap();
         assert_eq!(neu, b);
         assert_eq!((neu.ziehen(1, 0), neu.rad(4), neu.klick("doppelt"), neu.klick("vor")), (Zug::Zoomen, Rad::Breite, String::new(), "blatt::10".into()));

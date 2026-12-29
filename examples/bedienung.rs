@@ -858,6 +858,26 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     liste.select_row(liste.row_at_index(ct as i32).as_ref());
     warte(700).await;
     p.pruefe("Das CT bleibt grau", !bunt(farbpunkt(&f, punkt)), &farbpunkt(&f, punkt));
+
+    // CT-Bild verbessern: nur die Ansicht ändert sich
+    e.klick(m.0, m.1).await;
+    e.taste(gdk::Key::r).await;
+    let r = h.mpr().clone();
+    let y = || r.zustand();
+    p.pruefe("Drei Ebenen beginnen beim CT mit 3 mm Dicke", bis(15.0, || y().fertig).await && y().dicke == 3.0, &y());
+    e.zeige_auf(m.0 - 400.0, m.1 + 60.0).await;
+    let vorher = y().zeiger;
+    p.pruefe("Messwert im CT da", vorher.as_ref().is_some_and(|z| z.contains("HU")), &vorher);
+    for (taste, nummer, was) in [(gdk::Key::e, 1, "Rauschen mindern"), (gdk::Key::c, 4, "und Kanten anheben"), (gdk::Key::e, 3, "nur Kanten"), (gdk::Key::c, 0, "wieder Original")] {
+        e.taste(taste).await;
+        p.pruefe(&format!("{was}: Bild in neuer Fassung, Messwert vom Original"), bis(30.0, || y().fertig && y().fassung == nummer).await && y().zeiger == vorher, &(vorher.clone(), y()));
+        if nummer == 4 {
+            foto(&f, bilder.as_ref(), "48-ct-verbessert.png");
+        }
+    }
+    belegung::aendere(|b| b.start.mpr_dicke = 5.0).expect("gespeichert");
+    p.pruefe("Andere Vorgabe für die Dicke gilt sofort", bis(5.0, || y().fertig && y().dicke == 5.0).await, &y());
+    e.taste(gdk::Key::r).await;
 }
 
 /// Mehrere Felder im Gleichlauf: PET (3 mm), CT (5 mm), Lungenserie (1,5 mm, umgekehrte Folge) und ein fremdes Bezugssystem

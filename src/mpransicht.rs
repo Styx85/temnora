@@ -3,6 +3,7 @@
 use crate::ansicht::{Ansicht, Volumenstand, Werkzeug, komma, schrift, schriftzug, zahl};
 use crate::ansicht::RADWEG;
 use crate::belegung::{self, Rad, Zug};
+use crate::ctbild::Fassung;
 use crate::bild::Fenster;
 use crate::geometrie::{Lage, V3, kreuz, skalar};
 use crate::modell::Serie;
@@ -94,7 +95,11 @@ pub struct Innen {
     /// Gemeinsamer Punkt aller Ebenen im Patienten
     punkt: Cell<V3>,
     achsen: Cell<Achsen>,
-    dicke: Cell<f64>,
+    /// None: Vorgabe, beim CT nach den Einstellungen, sonst dünn
+    dicke: Cell<Option<f64>>,
+    /// Verbesserte Fassung des gezeigten CT
+    besser: RefCell<Option<(Fassung, Arc<Volumen>)>>,
+    wartet: RefCell<Option<glib::JoinHandle<()>>>,
     art: Cell<Art>,
     /// Serie, zu der der Punkt gehört
     serie: RefCell<Option<(Weak<Vec<Serie>>, usize)>>,
@@ -118,6 +123,8 @@ impl Default for Innen {
             punkt: Default::default(),
             achsen: Cell::new(gerade_ebenen()),
             dicke: Default::default(),
+            besser: Default::default(),
+            wartet: Default::default(),
             art: Default::default(),
             serie: Default::default(),
             felder: Default::default(),
@@ -173,6 +180,31 @@ pub struct MprZustand {
     pub zeiger: Option<String>,
     pub zoom: [f64; 3],
     pub dicke: f64,
+    pub fassung: u8,
+}
+
+/// Steht immer im Bild, wenn das CT nicht aussieht, wie es aufgenommen wurde, oder die Rechnung noch läuft
+pub(crate) fn fassungstext(v: &Arc<Volumen>, soll: Fassung, ist: Option<Fassung>, w: &impl IsA<gtk::Widget>) -> Option<String> {
+    if v.einheit != "HU" || soll.original() {
+        return None;
+    }
+    if let Err(grund) = crate::ctbild::geht(v) {
+        return Some(grund.into());
+    }
+    if ist == Some(soll) {
+        return Some(format!("CT nur zur Ansicht {}, Messwerte vom Original", soll.name()));
+    }
+    // Fortschritt nachzeichnen; höchstens ein Wecker, sonst käme mit jeder Mausbewegung einer dazu
+    thread_local!(static WECKER: Cell<bool> = const { Cell::new(false) });
+    if !WECKER.replace(true) {
+        let w = w.downgrade();
+        glib::timeout_add_local_once(Duration::from_millis(400), move || {
+            WECKER.set(false);
+            w.upgrade().into_iter().for_each(|w| w.queue_draw());
+        });
+    }
+    let vorher = ist.map_or(String::new(), |i| format!("; noch {}", i.name()));
+    Some(format!("CT wird verbessert … {} %{vorher}", crate::ctbild::fortschritt(v, soll).unwrap_or(0)))
 }
 
 pub(crate) fn grau(werte: &[f32], f: Fenster, dunkelt: bool) -> Vec<u8> {
@@ -242,11 +274,54 @@ impl Innen {
         ((p.0 - l) / q / s.punkt[0] - 0.5, (p.1 - o) / q / s.punkt[1] - 0.5)
     }
 
+    fn schichtdicke(&self, v: &Volumen) -> f64 {
+        self.dicke.get().unwrap_or_else(|| if v.einheit == "HU" { belegung::mit(|b| b.start.mpr_dicke) } else { 0.0 })
+    }
+
+    /// Schrittweite beim Blättern: eine Schicht, in der CT-Vorgabe mindestens die halbe Dicke (3 mm Dicke, 1,5 mm Abstand)
+    fn schritt(&self, v: &Volumen, i: usize) -> f64 {
+        let schicht = v.gitter.schritt[self.blaetterachse(v, i)];
+        if self.dicke.get().is_none() { schicht.max(self.schichtdicke(v) / 2.0) } else { schicht }
+    }
+
+    /// Verbesserte Fassung holen oder wieder das Original zeigen
+    fn hole_fassung(&self) {
+        if let Some(w) = self.wartet.take() {
+            w.abort();
+        }
+        let f = self.quelle.upgrade().map(|q| q.fassung()).unwrap_or_default();
+        let v = self.volumen.borrow().clone().filter(|v| !f.original() && crate::ctbild::geht(v).is_ok());
+        let Some(v) = v else {
+            self.besser.replace(None);
+            return self.rechne_alle();
+        };
+        let schwach = self.obj().downgrade();
+        let w = glib::spawn_future_local(async move {
+            let neu = crate::ctbild::hole(v.clone(), f).await;
+            let Some(o) = schwach.upgrade() else { return };
+            let i = o.imp();
+            i.wartet.take();
+            if i.volumen.borrow().as_ref().is_some_and(|x| Arc::ptr_eq(x, &v)) {
+                i.besser.replace(neu.map(|n| (f, n)));
+                i.rechne_alle();
+                o.queue_draw();
+            }
+        });
+        self.wartet.replace(Some(w));
+        self.obj().queue_draw();
+    }
+
     fn soll(&self, i: usize) -> Option<Schnitt> {
         let v = self.volumen.borrow();
         let v = v.as_ref()?;
         let achsen = self.achsen.get()[i];
-        Some(Schnitt { dicke: self.dicke.get(), art: self.art.get(), ..Schnitt::durch(v, achsen, self.punkt.get(), raster(v, achsen)) })
+        let mut dicke = self.schichtdicke(v);
+        // Dünner als die aufgenommene Schicht hilft keine Mittelung; die Vorgabe zeigt dort die echte Schicht
+        if self.dicke.get().is_none() && achse(v, kreuz(achsen[0], achsen[1])).is_some_and(|a| v.gitter.schritt[a] >= dicke) {
+            dicke = 0.0;
+        }
+        let fassung = self.besser.borrow().as_ref().map_or(0, |b| b.0.nummer());
+        Some(Schnitt { dicke, art: self.art.get(), fassung, ..Schnitt::durch(v, achsen, self.punkt.get(), raster(v, achsen)) })
     }
 
     fn rechne_alle(&self) {
@@ -266,12 +341,13 @@ impl Innen {
         }
         if let Some(alt) = feld.rechnet.get() {
             // Andere Dicke oder Art: nicht erst zu Ende rechnen. Beim Blättern schon, sonst erschiene unterwegs kein Bild
-            if (alt.dicke, alt.art) != (s.dicke, s.art) {
+            if (alt.dicke, alt.art, alt.fassung) != (s.dicke, s.art, s.fassung) {
                 feld.abbruch.borrow().store(true, Ordering::Relaxed);
             }
             return;
         }
-        let Some(v) = self.volumen.borrow().clone() else { return };
+        let v = if s.fassung == 0 { self.volumen.borrow().clone() } else { self.besser.borrow().as_ref().map(|b| b.1.clone()) };
+        let Some(v) = v else { return };
         feld.rechnet.set(Some(s));
         let abbruch = Arc::new(AtomicBool::new(false));
         feld.abbruch.replace(abbruch.clone());
@@ -375,11 +451,11 @@ impl Innen {
     fn blaettere(&self, i: usize, um: f64) {
         let Some(v) = self.volumen.borrow().clone() else { return };
         let n = self.normale(i);
-        let a = self.blaetterachse(&v, i);
+        let schritt = self.schritt(&v, i);
         let p = self.punkt.get();
         // Wie in den gekoppelten Feldern: axial nach unten heißt fußwärts
         let um = if EBENEN[i] == Ebene::Axial { -um } else { um };
-        self.setze_punkt(std::array::from_fn(|k| p[k] + n[k] * um * v.gitter.schritt[a]));
+        self.setze_punkt(std::array::from_fn(|k| p[k] + n[k] * um * schritt));
     }
 
     fn zeigertext(&self) -> Option<String> {
@@ -400,9 +476,14 @@ impl Innen {
         if x < 0.0 || y < 0.0 || x >= s.masse[0] as f64 || y >= s.masse[1] as f64 {
             return None;
         }
-        let w = Some(werte[y as usize * s.masse[0] + x as usize] as f64).filter(|w| w.is_finite())?;
+        let w = if s.fassung == 0 { werte[y as usize * s.masse[0] + x as usize] } else { crate::mpr::einzelwert(v, Self::faktoren(v), s, x, y)? };
+        let w = Some(w as f64).filter(|w| w.is_finite())?;
         let t = if Self::faktoren(v).is_some() { format!("SUV {}", komma(w, 2)) } else { format!("{} {}", zahl(w), v.einheit) };
-        Some(if echt { t } else { t + " (interpoliert)" })
+        Some(match (echt, s.dicke > 0.0) {
+            (_, true) => t + " (dicke Schicht)",
+            (true, _) => t,
+            _ => t + " (interpoliert)",
+        })
     }
 
     fn zeichne(&self, s: &gtk::Snapshot) {
@@ -449,6 +530,7 @@ impl Innen {
         if let Some(v) = &*self.volumen.borrow() {
             zeilen.extend(v.hinweise.iter().map(|h| h.to_string()));
         }
+        zeilen.extend(self.volumen.borrow().as_ref().and_then(|v| fassungstext(v, q.fassung(), self.besser.borrow().as_ref().map(|b| b.0), &*o)));
         if q.hat_kugeln() {
             zeilen.push(belegung::mit_taste("Messkugeln sind nur in der Einzelansicht zu sehen", "mpr"));
         }
@@ -624,6 +706,8 @@ impl MprAnsicht {
             }
             // Volumen und Bilder freigeben: Es können Gigabytes sein, und Patientendaten
             i.volumen.replace(None);
+            i.besser.replace(None);
+            i.wartet.take().into_iter().for_each(|w| w.abort());
             i.serie.replace(None);
             i.vergiss_bilder();
         }
@@ -648,6 +732,7 @@ impl MprAnsicht {
         if !gleich {
             i.vergiss_bilder();
             i.volumen.replace(neu.clone());
+            i.besser.replace(None);
             if let Some(v) = neu {
                 // Dieselbe Serie, nur neu geladen (eigene PET-Angaben): Der Punkt bleibt
                 let neu = q.gezeigte_serie();
@@ -658,8 +743,10 @@ impl MprAnsicht {
                 }
                 i.setze_punkt(if bleibt { i.punkt.get() } else { q.ort_der_mitte(&v) });
                 if !bleibt {
+                    i.ganz.set(true);
                     self.einpassen();
                 }
+                i.hole_fassung();
             }
         }
         let g = q.fenster_oder_tabelle().map(|f| (f, q.dunkelt()));
@@ -669,8 +756,18 @@ impl MprAnsicht {
         self.queue_draw();
     }
 
-    /// 0 mm ist ein dünner Schnitt
-    pub fn setze_dicke(&self, mm: f64) {
+    pub fn fassung_geaendert(&self) {
+        self.imp().hole_fassung();
+    }
+
+    /// Die Vorgabe für die Schichtdicke steht in den Einstellungen
+    pub fn einstellungen_geaendert(&self) {
+        self.imp().rechne_alle();
+        self.queue_draw();
+    }
+
+    /// 0 mm ist ein dünner Schnitt, None die Vorgabe
+    pub fn setze_dicke(&self, mm: Option<f64>) {
         self.imp().dicke.set(mm);
         self.imp().rechne_alle();
     }
@@ -717,7 +814,8 @@ impl MprAnsicht {
             meldung: i.meldung.borrow().clone(),
             zeiger: i.zeigertext(),
             zoom: std::array::from_fn(|k| i.felder[k].zoom.get()),
-            dicke: i.dicke.get(),
+            dicke: i.volumen.borrow().as_ref().map_or(0.0, |v| i.schichtdicke(v)),
+            fassung: i.felder[1].bild.borrow().as_ref().map_or(0, |b| b.0.fassung),
         }
     }
 
@@ -850,7 +948,10 @@ impl MprAnsicht {
                     }
                     Ziehen::Blaettern if !weit => {}
                     Ziehen::Blaettern => {
-                        let bilder = i.volumen.borrow().as_ref().map_or(1, |v| v.masse[i.blaetterachse(v, f)]);
+                        let bilder = i.volumen.borrow().as_ref().map_or(1, |v| {
+                            let a = i.blaetterachse(v, f);
+                            ((v.masse[a] as f64 * v.gitter.schritt[a] / i.schritt(v, f)) as usize).max(1)
+                        });
                         // Der Punkt rastet auf Schichten ein: Bruchteile sammeln, sonst würde jeder auf eine ganze gerundet
                         let summe = i.rad.get() + dy / crate::ansicht::ziehweg(bilder as f64, i.flaechen()[f].3);
                         i.rad.set(summe - summe.trunc());

@@ -4,6 +4,7 @@ use crate::anordnung::{Feldplan, Rolle, auflage, lungenserie};
 use crate::ansicht::{Ansicht, GEAENDERT, Werkzeug, komma, schrift, zahl, ziehweg};
 use crate::ansicht::RADWEG;
 use crate::belegung::{self, Rad, Zug};
+use crate::ctbild::Fassung;
 use crate::bild::{Fenster, nuklear};
 use crate::grenzen::Grenzen;
 use crate::eigene::Eigene;
@@ -11,7 +12,7 @@ use crate::farbe::{Farbe, faerbe, feinheit, verfeinere};
 use crate::geometrie::{Lage, V3, kreuz, skalar};
 use crate::mip;
 use crate::modell::Serie;
-use crate::mpr::{Schnitt, achse, echt, gerade, raster, schneide, spanne};
+use crate::mpr::{einzelwert, Schnitt, achse, echt, gerade, raster, schneide, spanne};
 use crate::mpransicht::name;
 use crate::volumen::Volumen;
 use adw::subclass::prelude::*;
@@ -67,6 +68,9 @@ struct Inhalt {
     /// Hatte das zuletzt geladene Volumen dieser Serie einen SUV?
     hat_suv: Cell<Option<bool>>,
     bild: RefCell<Option<(Schnitt, Vec<f32>)>>,
+    /// Verbesserte Fassung des CT
+    besser: RefCell<Option<(Fassung, Arc<Volumen>)>>,
+    rechnet_fassung: RefCell<Option<glib::JoinHandle<()>>>,
     /// Nur bei der MIP: woher jeder Bildpunkt stammt
     stellen: RefCell<Vec<u32>>,
     textur: RefCell<Option<gdk::Texture>>,
@@ -92,6 +96,8 @@ impl Inhalt {
             umkehren: Cell::default(),
             hat_suv: Cell::default(),
             bild: RefCell::default(),
+            besser: RefCell::default(),
+            rechnet_fassung: RefCell::default(),
             stellen: RefCell::default(),
             textur: RefCell::default(),
             feinheit: Cell::new(1),
@@ -139,7 +145,9 @@ impl Inhalt {
         if echt {
             p = s.punkt_von(v.gitter.ort(v.gitter.index(s.ort_von(p[0], p[1])).map(f64::round))).0;
         }
-        let t = self.beschrifte(&v, werte[self.bildpunkt(s.ort_von(p[0], p[1]))?]);
+        let n = self.bildpunkt(s.ort_von(p[0], p[1]))?;
+        let w = if s.fassung == 0 { werte[n] } else { einzelwert(&v, suv(&v), s, (n % s.masse[0]) as f64, (n / s.masse[0]) as f64)? };
+        let t = self.beschrifte(&v, w);
         Some(if echt { t } else { t + "\n(interpoliert)" })
     }
 
@@ -162,7 +170,7 @@ fn modalitaet(serien: &[Serie], x: &Inhalt) -> String {
 
 impl Drop for Inhalt {
     fn drop(&mut self) {
-        if let Some(w) = self.wartet.take() {
+        for w in [self.wartet.take(), self.rechnet_fassung.take()].into_iter().flatten() {
             w.abort();
         }
     }
@@ -582,7 +590,10 @@ impl Innen {
             return vec![f.volumen().and_then(|v| Some((mip::bild(&v, f.soll_winkel())?, v))).map(|(s, v)| (v, s))];
         }
         let achsen = f.achsen();
-        let grund = f.volumen().and_then(|v| Some((schnitt_bei(&v, achsen, f.blick.get().punkt)?, v))).map(|(s, v)| (v, s));
+        let grund = f.volumen().and_then(|v| Some((schnitt_bei(&v, achsen, f.blick.get().punkt)?, v))).map(|(s, v)| match &*f.grund.besser.borrow() {
+            Some((fassung, besser)) => (besser.clone(), Schnitt { fassung: fassung.nummer(), ..s }),
+            None => (v, s),
+        });
         let mut z = vec![grund];
         if let Some(a) = &f.auflage {
             // Genau in der Ebene des Grundbilds: Die nächste PET-Schicht läge bis zu einem halben Abstand daneben
@@ -718,6 +729,7 @@ impl Innen {
                     Err(e) => Laden::Fehler(e),
                 });
             }
+            ich.hole_fassung(i);
             ich.rechne();
             o.queue_draw();
         });
@@ -765,6 +777,39 @@ impl Innen {
         Some((i, self.treffer(i, m)?))
     }
 
+    /// Verbesserte Fassung des CT holen oder wieder das Original zeigen
+    fn hole_fassung(&self, i: usize) {
+        let felder = self.felder.borrow();
+        let Some(x) = felder.get(i).map(|f| &f.grund) else { return };
+        if let Some(w) = x.rechnet_fassung.take() {
+            w.abort();
+        }
+        let f = self.quelle.upgrade().map(|q| q.fassung()).unwrap_or_default();
+        let Some(v) = x.volumen().filter(|v| !f.original() && crate::ctbild::geht(v).is_ok()) else {
+            x.besser.replace(None);
+            return;
+        };
+        if !x.besser.borrow().as_ref().is_some_and(|b| b.1.masse == v.masse && b.1.gitter == v.gitter) {
+            x.besser.replace(None);
+        }
+        let (schwach, stand) = (self.obj().downgrade(), self.stand.get());
+        let w = glib::spawn_future_local(async move {
+            let neu = crate::ctbild::hole(v.clone(), f).await;
+            let Some(o) = schwach.upgrade() else { return };
+            let ich = o.imp();
+            if ich.stand.get() != stand {
+                return;
+            }
+            if let Some(x) = ich.felder.borrow().get(i).map(|f| &f.grund).filter(|x| x.volumen().is_some_and(|x| Arc::ptr_eq(&x, &v))) {
+                x.rechnet_fassung.take();
+                x.besser.replace(neu.map(|n| (f, n)));
+            }
+            ich.rechne();
+            o.queue_draw();
+        });
+        x.rechnet_fassung.replace(Some(w));
+    }
+
     /// Einschränkungen, die immer im Feld stehen
     fn hinweise(&self, i: usize) -> Vec<String> {
         let felder = self.felder.borrow();
@@ -783,6 +828,8 @@ impl Innen {
                     z.push("Diese Serie hat hier keine Schicht".into());
                 }
                 z.extend(v.hinweise.iter().map(|h| h.to_string()));
+                let soll = self.quelle.upgrade().map(|q| q.fassung()).unwrap_or_default();
+                z.extend(crate::mpransicht::fassungstext(v, soll, f.grund.besser.borrow().as_ref().map(|b| b.0), &*self.obj()));
                 if let Some(Err(e)) = &v.suv {
                     z.push(format!("Kein SUV: {e}"));
                 }
@@ -1599,6 +1646,13 @@ impl Felder {
             f.textur.replace(None);
             self.queue_draw();
         }
+    }
+
+    pub fn fassung_geaendert(&self) {
+        let i = self.imp();
+        (0..i.felder.borrow().len()).for_each(|k| i.hole_fassung(k));
+        i.rechne();
+        self.queue_draw();
     }
 
     /// Farbtabelle des aktiven Feldes, bei der Fusion des PET

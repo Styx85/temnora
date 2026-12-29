@@ -271,7 +271,14 @@ Kantenanhebung darf vorher.
    Monitore, Skalierung und Farbe von Hand
 
 ### Schritt 6: Werkzeuge für den Alltag
-**Zuerst: Kantenanhebung auf Knopfdruck** (klein und unabhängig, nach MPR möglich). Wunsch: aus Weichteilkernen brauchbare
+**CT-Bild verbessern** (fertig für die drei Ebenen und mehrere Felder, `src/verbesserung.rs`, `src/ctbild.rs`): Rauschen
+leicht (E) oder stark (Umschalt+E) mindern, Kanten anheben (C), ab Werk aus. Das Einzelbild bleibt wie aufgenommen.
+Entschieden: Vor dem Anheben wird immer mindestens leicht geglättet, sonst würde das Rauschen mit angehoben. Im Bild steht
+immer, was verändert ist; Messwerte kommen aus dem Original. Gerechnet wird einmal je Volumen im Hintergrund.
+Die drei Ebenen zeigen CT mit 3 mm Dicke und 1,5 mm Schritt (Mittelwert), einstellbar; PET bleibt dünn. Offen: Stärke je
+Fenster, eigene Dicke in den Feldern.
+
+**Kantenanhebung auf Knopfdruck** (Anforderungen dazu). Wunsch: aus Weichteilkernen brauchbare
 Knochen- und Lungenbilder herausholen, nur für das Auge.
 - Reiner Anzeigefilter: Messwerte, VOI, SUV und Mauswert kommen immer aus den Originalwerten. Ist er an, steht
   „geschärft“ im Bild

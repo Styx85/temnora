@@ -221,6 +221,12 @@ impl Volumen {
         self.koerper.filter(|_| koerper).unwrap_or(self.masse.map(|n| [-0.5, n as f64 - 0.5]))
     }
 
+    /// Dasselbe Volumen mit anderen Werten, nur für die Anzeige
+    pub fn mit_werten(&self, werte: Vec<f32>) -> Volumen {
+        assert_eq!(werte.len(), self.werte.len());
+        Volumen { werte, einheit: self.einheit.clone(), bezug: self.bezug.clone(), bilder: self.bilder.clone(), suv: self.suv.clone(), hinweise: self.hinweise.clone(), ..*self }
+    }
+
     pub fn kastenmitte(&self, koerper: bool) -> V3 {
         self.gitter.ort(self.kasten(koerper).map(|[a, b]| (a + b) / 2.0))
     }

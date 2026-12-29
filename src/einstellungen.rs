@@ -404,6 +404,12 @@ fn fensterseite(b: &Blatt) -> adw::PreferencesPage {
         let ist = move || belegung::mit(|b| Farbe::ALLE.iter().position(|f| f.2 == *feld(&mut b.start.clone()))).unwrap_or(0);
         g.add(&b.auswahl(titel, &Farbe::ALLE.map(|f| f.1), false, ist, move |b, i| b.aendere(|b| *feld(&mut b.start) = Farbe::ALLE[i].2)));
     }
+    let dicken = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 10.0];
+    let namen: Vec<String> = dicken.iter().map(|d| if *d == 0.0 { "Dünn".into() } else { format!("{d} mm") }).collect();
+    let ist = move || belegung::mit(|b| dicken.iter().position(|d| *d == b.start.mpr_dicke)).unwrap_or(3);
+    let z = b.auswahl("Schichtdicke der drei Ebenen beim CT", &namen.iter().map(String::as_str).collect::<Vec<_>>(), false, ist, move |b, i| b.aendere(|b| b.start.mpr_dicke = dicken[i]));
+    z.set_subtitle("Geblättert wird in halber Dicke, nie feiner als aufgenommen");
+    g.add(&z);
     let stufen: Vec<String> = (0..=10).map(|i| format!("{} %", i * 10)).collect();
     let namen: Vec<&str> = stufen.iter().map(String::as_str).collect();
     g.add(&b.auswahl("Deckkraft der Überlagerung", &namen, false, || belegung::mit(|b| (b.start.deckkraft * 10.0).round() as usize), |b, i| b.aendere(|b| b.start.deckkraft = i as f64 / 10.0)));

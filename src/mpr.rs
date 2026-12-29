@@ -56,6 +56,8 @@ pub struct Schnitt {
     /// Schichtdicke in mm; 0 ist ein dünner Schnitt
     pub dicke: f64,
     pub art: Art,
+    /// Aus welcher Fassung des Volumens gerechnet, siehe `ctbild::Fassung`; 0 ist das Original
+    pub fassung: u8,
 }
 
 /// Achse des Volumens, die in diese Richtung oder ihr entgegen läuft. Über die ganze Aufnahme darf die Richtung höchstens
@@ -171,6 +173,7 @@ impl Schnitt {
             masse: [zahl(x, punkt[0]), zahl(y, punkt[1])],
             dicke: 0.0,
             art: Art::Mittel,
+            fassung: 0,
         }
     }
 
@@ -234,6 +237,13 @@ fn probe(v: &Volumen, faktoren: Option<&[f64]>, i: V3) -> f64 {
 /// Wert an einem Ort im Patienten
 pub fn wert(v: &Volumen, faktoren: Option<&[f64]>, ort: V3) -> Option<f64> {
     Some(probe(v, faktoren, v.gitter.index(ort))).filter(|w| w.is_finite())
+}
+
+/// Ein einziger Bildpunkt dieses Schnitts, gerechnet aus `v`: Messwerte sollen nie aus einer verbesserten Fassung kommen
+pub fn einzelwert(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt, x: f64, y: f64) -> Option<f32> {
+    let innen = x >= 0.0 && y >= 0.0 && x < s.masse[0] as f64 && y < s.masse[1] as f64;
+    let eins = Schnitt { ort: s.ort_von(x, y), masse: [1, 1], fassung: 0, ..*s };
+    innen.then(|| schneide(v, faktoren, &eins, &AtomicBool::new(false))).flatten()?.first().copied().filter(|w| w.is_finite())
 }
 
 /// Abstände von der Ebene in mm, an denen eine dicke Schicht abgetastet wird
@@ -327,6 +337,21 @@ pub fn schneide(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt, abbruch: &At
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn einzelwert_ist_der_bildpunkt_des_ganzen_schnitts() {
+        let v = volumen([14, 12, 9], axial(), |p| (p[0] * 1.3).sin() * 300.0 + p[1] * p[2]);
+        let mitte = v.gitter.ort(v.masse.map(|n| (n / 2) as f64));
+        for (e, dicke) in [(Ebene::Axial, 0.0), (Ebene::Koronar, 5.0), (Ebene::Sagittal, 3.0)] {
+            let s = Schnitt { dicke, fassung: 4, ..Schnitt::durch(&v, e.achsen(), mitte, raster(&v, e.achsen())) };
+            let alle = schneide(&v, None, &s, &AtomicBool::new(false)).unwrap();
+            for (n, w) in alle.iter().enumerate().step_by(7) {
+                let eins = einzelwert(&v, None, &s, (n % s.masse[0]) as f64, (n / s.masse[0]) as f64);
+                assert!(eins.map_or(!w.is_finite(), |x| (x - w).abs() < 0.01), "{e:?} {n}: {eins:?} {w}");
+            }
+            assert_eq!(einzelwert(&v, None, &s, -1.0, 0.0), None);
+        }
+    }
     use crate::volumen::Gitter;
 
     /// Volumen, dessen Werte nur vom Ort im Patienten abhängen
