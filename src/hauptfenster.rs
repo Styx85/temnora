@@ -689,18 +689,26 @@ impl Hauptfenster {
             false => h.0.felder.umkehren(),
         });
         self.aktion("messungen-loeschen", |h| {
+            let t = &h.0;
             // Nichts löschen, was gerade nicht zu sehen ist
-            let n = if h.0.mpr_an() {
-                h.0.mpr.loesche_messungen()
-            } else if !h.0.felder.ist_leer() {
-                h.0.felder.loesche_messungen()
-            } else if h.0.stapel.visible_child_name().as_deref() == Some("bild") {
-                return h.0.ansicht.loesche_messungen();
-            } else {
-                return;
-            };
+            let n = t.ansicht.loesche_mit_rueckweg(|| {
+                if t.mpr_an() {
+                    t.mpr.loesche_messungen();
+                } else if !t.felder.ist_leer() {
+                    t.felder.loesche_messungen();
+                } else if t.stapel.visible_child_name().as_deref() == Some("bild") {
+                    t.ansicht.loesche_messungen();
+                }
+            });
             if n == 0 {
-                h.0.hinweis("Hier ist keine Messung zu löschen; in der MIP geht es nicht, dort liegt alles übereinander");
+                return t.hinweis("Hier ist keine Messung zu löschen; in der MIP geht es nicht, dort liegt alles übereinander");
+            }
+            let text = if n == 1 { "1 Messung gelöscht".to_string() } else { format!("{n} Messungen gelöscht") };
+            t.hinweise.add_toast(adw::Toast::builder().title(text).button_label("Rückgängig").action_name("win.messungen-zurueck").build());
+        });
+        self.aktion("messungen-zurueck", |h| {
+            if !h.0.ansicht.hole_geloeschte() {
+                h.0.hinweis("Es gibt keine gelöschte Messung");
             }
         });
         self.aktion("fenster-datei", |h| match h.0.felder.ist_leer() {

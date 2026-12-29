@@ -41,7 +41,7 @@ So ist es ab Werk; alles lässt sich in den Einstellungen (Strg+Komma) ändern, 
 | N | weich vergrößern oder einzelne Bildpunkte zeigen |
 | I / T / P | umkehren / Beschriftung / Patientendaten |
 | M | Strecke; in Feldern und drei Ebenen dort zu sehen, wo beide Enden in der Schicht liegen |
-| Entf | Messungen im Bild löschen, in Feldern und drei Ebenen die sichtbaren unter dem Zeiger |
+| Entf | Messungen im Bild löschen, in Feldern und drei Ebenen die sichtbaren unter dem Zeiger; Strg+Z holt sie zurück |
 | R | drei Ebenen (MPR), Umschalt+R stellt sie gerade |
 | D, B | CT Weichteil und Lunge, CT und PET nebeneinander (mit Umschalt: ein Feld mehr) |
 | U, Umschalt+U | CT, PET und Fusion; Fusion groß |

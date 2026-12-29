@@ -158,6 +158,10 @@ impl Innen {
         self.kugeln.je_serie.borrow().get(&serie).cloned().unwrap_or_default()
     }
 
+    pub(super) fn alle_kugeln(&self) -> HashMap<usize, Vec<Kugel>> {
+        self.kugeln.je_serie.borrow().clone()
+    }
+
     pub(super) fn kugel_loslassen(&self) {
         self.kugeln.griff.set(None);
     }

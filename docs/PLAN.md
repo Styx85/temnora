@@ -149,7 +149,7 @@ Stand: CT Weichteil und Lunge (D, mit Knochen Umschalt+D), CT und PET (B, mit Lu
 Kopplung, ein Klick in die Serienliste belegt das aktive Feld. Beschreibung in `src/anordnung.rs`, Felder in
 `src/felder.rs`. Messkugeln gibt es auch in den Feldern
 (`src/felder/kugeln.rs`), dieselben wie in der Einzelansicht. Strecken auch
-(`src/strecken.rs`). Offen: Filter je Feld, Flächen und Winkel in den Feldern, Rückgängig für gelöschte Messungen.
+(`src/strecken.rs`). Offen: Filter je Feld, Flächen und Winkel in den Feldern.
 Entschieden: Von mehreren PET geht das mit berechenbarem SUV vor. Nennt sich keine Serie nach der Lunge, bietet Tomela
 eine mit anderem Faltungskern an und nennt nur das Kürzel, denn es ist je Hersteller verschieden.
 Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.

@@ -260,6 +260,7 @@ impl Belegung {
         neu(b, "film-langsamer", "Film langsamer", &["comma"]);
         neu(b, "leiste", "Serienliste", &["F9"]);
         neu(b, "messungen-loeschen", "Messungen im Bild löschen", &["Delete"]);
+        neu(b, "messungen-zurueck", "Gelöschte Messungen zurückholen", &["<Control>z"]);
         let b = "Mehrere Felder";
         for a in self.anordnungen() {
             neu(b, &format!("anordnung::{}", a.id), &a.name, &if a.taste.is_empty() { vec![] } else { vec![a.taste.as_str()] });

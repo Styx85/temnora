@@ -67,6 +67,13 @@ pub(crate) fn pet_fenster() -> Fenster {
     belegung::mit(|b| b.start.pet)
 }
 
+#[derive(Default)]
+struct Geloescht {
+    kugeln: Vec<(usize, crate::voi::Kugel)>,
+    strecken: Vec<crate::strecken::Strecke>,
+    messungen: Vec<(Schluessel, Messung)>,
+}
+
 pub struct Innen {
     lader: OnceCell<Lader>,
     serien: RefCell<Arc<Vec<Serie>>>,
@@ -113,6 +120,8 @@ pub struct Innen {
     kugeln: kugeln::Stand,
     /// In Feldern und drei Ebenen gemessen, dort auch zu sehen
     strecken: RefCell<Vec<crate::strecken::Strecke>>,
+    /// Zuletzt gelöschte Messungen, für Rückgängig
+    geloescht: RefCell<Option<Geloescht>>,
     /// Eigene Angaben je Serie; Patientendaten, nur im Speicher
     eigene: RefCell<HashMap<usize, Eigene>>,
     /// Für MPR und Felder, die Volumen, Fenster und Hinweise mitbenutzen
@@ -163,6 +172,7 @@ impl Default for Innen {
             suv: RefCell::default(),
             kugeln: Default::default(),
             strecken: RefCell::default(),
+            geloescht: RefCell::default(),
             eigene: RefCell::default(),
             bei_aenderung: RefCell::default(),
         }
@@ -835,6 +845,7 @@ impl Ansicht {
         i.eigene.borrow_mut().clear();
         i.kugeln_vergessen();
         i.strecken.borrow_mut().clear();
+        i.geloescht.replace(None);
         i.wuensche();
         self.queue_draw();
     }
@@ -1155,6 +1166,39 @@ impl Ansicht {
         let v = (v.0 * q, v.1 * q);
         i.versatz.set(d.map_or_else(|| alt.zurueck(v), |d| d.an(v)));
         self.queue_draw();
+    }
+
+    /// Merkt sich, was `loesche` entfernt; liefert die Zahl der gelöschten Messungen
+    pub fn loesche_mit_rueckweg(&self, loesche: impl FnOnce()) -> usize {
+        let i = self.imp();
+        let (kugeln, strecken, messungen) = (i.alle_kugeln(), self.strecken(), i.messungen.borrow().clone());
+        loesche();
+        let (k, s, m) = (i.alle_kugeln(), self.strecken(), i.messungen.borrow());
+        let weg = Geloescht {
+            kugeln: kugeln.into_iter().flat_map(|(n, v)| v.into_iter().map(move |x| (n, x))).filter(|(n, x)| !k.get(n).is_some_and(|k| k.contains(x))).collect(),
+            strecken: strecken.into_iter().filter(|x| !s.contains(x)).collect(),
+            messungen: messungen.into_iter().flat_map(|(n, v)| v.into_iter().map(move |x| (n, x))).filter(|(n, x)| !m.get(n).is_some_and(|m| m.contains(x))).collect(),
+        };
+        let n = weg.kugeln.len() + weg.strecken.len() + weg.messungen.len();
+        if n > 0 {
+            i.geloescht.replace(Some(weg));
+        }
+        n
+    }
+
+    /// Holt die zuletzt gelöschten Messungen zurück; inzwischen neue bleiben. false: nichts da
+    pub fn hole_geloeschte(&self) -> bool {
+        let i = self.imp();
+        let Some(g) = i.geloescht.take() else { return false };
+        g.kugeln.into_iter().for_each(|(s, k)| self.aendere_kugeln(s, |alle| alle.push(k)));
+        i.strecken.borrow_mut().extend(g.strecken);
+        for (k, m) in g.messungen {
+            i.messungen.borrow_mut().entry(k).or_default().push(m);
+        }
+        i.miss_kugeln();
+        self.queue_draw();
+        i.melde();
+        true
     }
 
     pub fn loesche_messungen(&self) {

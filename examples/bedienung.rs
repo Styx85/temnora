@@ -342,6 +342,9 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     foto(&f, bilder.as_ref(), "1-messen.png");
     e.taste(gdk::Key::Delete).await;
     p.pruefe("Entf löscht die Messung", z().messungen.is_empty(), &z().messungen);
+    e.mit_strg(gdk::Key::z).await;
+    p.pruefe("Strg+Z holt sie zurück", z().messungen == l, &z().messungen);
+    e.taste(gdk::Key::Delete).await;
     // Kreis mit 100 mm Durchmesser: 78,5 cm²
     e.taste(gdk::Key::o).await;
     let (s, t) = (auf((192.0, 192.0)), auf((320.0, 320.0)));
@@ -1176,6 +1179,12 @@ async fn ablauf_kugeln(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     e.taste(gdk::Key::Delete).await;
     let n = r.kugeln();
     p.pruefe("Entf löscht die Kugeln dieser Schicht, die andere bleibt", n.len() == 1 && (n[0].1.mitte[2] - 40.0).abs() < 4.0 && a.strecken().is_empty(), &n);
+    e.mit_strg(gdk::Key::z).await;
+    p.pruefe("Strg+Z holt alles zurück, mit Messwerten", bis(10.0, || fertig(3)(&r.kugeln())).await && a.strecken().len() == 1, &r.kugeln());
+    e.mit_strg(gdk::Key::z).await;
+    p.pruefe("Ein zweites Mal ändert nichts", r.kugeln().len() == 3 && a.strecken().len() == 1, &r.kugeln());
+    e.zeige_auf(o.0, o.1).await;
+    e.taste(gdk::Key::Delete).await;
     // Dieselbe Kugel im Einzelbild
     aktion("win.anordnung", "");
     warte(500).await;
