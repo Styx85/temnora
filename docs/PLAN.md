@@ -14,7 +14,7 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 | 3b Eigene PET-Angaben | Injektion, Nuklid, Gewicht, Größe, Aktivität je Serie ändern | fertig bis auf Handprüfung |
 | 4 MPR | axial, koronar, sagittal, schräg | fertig bis auf Messen in der MPR und Handprüfung |
 | 5 PET/CT-Überlagerung | gekoppelte Felder (5a), Fusion, MIP, Farbtabellen (5b), Hängeprotokolle und mehrere Monitore (5c) | 5a und 5b nutzbar: gekoppelte Felder, Fusion, drehbare PET-MIP |
-| 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
+| 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | fertig bis auf Drehen und Spiegeln |
 | 7 Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
 | 8 Vergleichen | mehrere Serien nebeneinander, nach Lage gekoppelt blättern, Referenzlinien | offen |
 | 9 Ausgeben | Bilder, Film, Drucken, DICOM-Export, Anonymisieren | offen |
@@ -184,7 +184,8 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
 - Alle Bilder werden für die Anzeige weich vergrößert (N schaltet um): in Feldern und MPR kubisch in den Messwerten, vor
   dem Fenstern und Einfärben, im Einzelbild in den Graustufen; nie über oder unter die benachbarten Messpunkte. Zeigerwert und Messungen kommen weiter aus den Messpunkten
 - Felder beginnen auf den Körper eingepasst statt auf das Bildfeld (`Volumen::koerper`, im Zweifel zu groß); F noch einmal
-  zeigt die ganze Aufnahme
+  zeigt die ganze Aufnahme.
+  Vermutet und an echten Fällen zu prüfen: Schmale, abgesetzte Teile (Arme, Kinder) könnten am Rand abgeschnitten sein
 - Farbskala mit Zwischenwerten und Einheit in jedem Feld und im Einzelbild, auch in HU
 - Doppelklick zeigt ein Feld allein auf dem ganzen Monitor, der nächste (oder Esc) stellt alles wieder her
 - CT-Fenster (`bild::CT_FENSTER`), genormt ist keines. Lunge -450/1600 und Mediastinum 45/400 nach der AG DRauE der
@@ -279,7 +280,7 @@ Kantenanhebung darf vorher.
 leicht (E) oder stark (Umschalt+E) mindern, Kanten anheben (C), ab Werk aus. Das Einzelbild bleibt wie aufgenommen.
 Entschieden: Vor dem Anheben wird immer mindestens leicht geglättet, sonst würde das Rauschen mit angehoben. Im Bild steht
 immer, was verändert ist; Messwerte kommen aus dem Original. Gerechnet wird einmal je Volumen im Hintergrund.
-Die drei Ebenen zeigen CT mit 3 mm Dicke und 1,5 mm Schritt (Mittelwert), einstellbar; PET bleibt dünn. Offen: Stärke je
+Die drei Ebenen zeigen CT mit 3 mm Dicke und bis 1,5 mm Schritt in ganzen Schichten (Mittelwert), einstellbar; PET bleibt dünn. Offen: Stärke je
 Fenster, eigene Dicke in den Feldern.
 
 **Kantenanhebung auf Knopfdruck** (Anforderungen dazu). Wunsch: aus Weichteilkernen brauchbare
@@ -296,11 +297,12 @@ Knochen- und Lungenbilder herausholen, nur für das Auge.
 
 Danach:
 Zuerst:
-1. Flächen messen (Ellipse, Rechteck): Mittelwert, Standardabweichung, Minimum, Maximum, Fläche
-2. Winkel messen
+1. (fertig, `src/messen.rs`) Flächen messen (Ellipse, Rechteck): Mittelwert, Standardabweichung, Minimum, Maximum, Fläche.
+   Es zählen Bildpunkte, deren Mitte darin liegt, ohne Füllwerte; Standardabweichung der Stichprobe (n − 1); PET in SUV
+2. (fertig) Winkel messen, bei länglichen Bildpunkten nach den wahren Abständen
 3. Drehen und Spiegeln; Seitenangaben und Messungen gehen mit, mit Test
-4. Film: Serie oder Mehrbilddatei abspielen, Geschwindigkeit einstellbar oder aus der Datei
-5. Alle DICOM-Felder eines Bildes anzeigen, mit Suche
+4. (fertig) Film: Serie oder Mehrbilddatei abspielen (X), Tempo einstellbar; offen: Tempo aus der Datei
+5. (fertig, `src/dateifelder.rs`) Alle DICOM-Felder eines Bildes anzeigen, mit Suche (Strg+I)
 
 Danach:
 - Messen: Kreis, offenes und geschlossenes Polygon, Cobb-Winkel, Abweichung, Verhältnis, Volumen aus

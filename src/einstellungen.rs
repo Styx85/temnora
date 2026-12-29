@@ -445,6 +445,9 @@ fn fensterseite(b: &Blatt) -> adw::PreferencesPage {
     let z = b.auswahl("Schichtdicke der drei Ebenen beim CT", &namen.iter().map(String::as_str).collect::<Vec<_>>(), false, ist, move |b, i| b.aendere(|b| b.start.mpr_dicke = dicken[i]));
     z.set_subtitle("Geblättert wird in halber Dicke, nie feiner als aufgenommen");
     g.add(&z);
+    let namen = belegung::FILM.map(|f| format!("{f} Bilder je Sekunde"));
+    let ist = || belegung::mit(|b| belegung::FILM.iter().position(|f| *f == b.start.film)).unwrap_or(4);
+    g.add(&b.auswahl("Tempo des Films", &namen.each_ref().map(|n| n.as_str()), false, ist, |b, i| b.aendere(|b| b.start.film = belegung::FILM[i])));
     let stufen: Vec<String> = (0..=10).map(|i| format!("{} %", i * 10)).collect();
     let namen: Vec<&str> = stufen.iter().map(String::as_str).collect();
     g.add(&b.auswahl("Deckkraft der Überlagerung", &namen, false, || belegung::mit(|b| (b.start.deckkraft * 10.0).round() as usize), |b, i| b.aendere(|b| b.start.deckkraft = i as f64 / 10.0)));

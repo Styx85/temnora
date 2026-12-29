@@ -100,6 +100,7 @@ pub struct Innen {
     /// Verbesserte Fassung des gezeigten CT
     besser: RefCell<Option<(Fassung, Arc<Volumen>)>>,
     wartet: RefCell<Option<glib::JoinHandle<()>>>,
+    fassung_fehlt: Cell<bool>,
     art: Cell<Art>,
     /// Serie, zu der der Punkt gehört
     serie: RefCell<Option<(Weak<Vec<Serie>>, usize)>>,
@@ -130,6 +131,7 @@ impl Default for Innen {
             dicke: Default::default(),
             besser: Default::default(),
             wartet: Default::default(),
+            fassung_fehlt: Default::default(),
             art: Default::default(),
             serie: Default::default(),
             felder: Default::default(),
@@ -194,15 +196,19 @@ pub struct MprZustand {
 }
 
 /// Steht immer im Bild, wenn das CT nicht aussieht, wie es aufgenommen wurde, oder die Rechnung noch läuft
-pub(crate) fn fassungstext(v: &Arc<Volumen>, soll: Fassung, ist: Option<Fassung>, w: &impl IsA<gtk::Widget>) -> Option<String> {
-    if v.einheit != "HU" || soll.original() {
+/// `ist` gehört zum Bild, das gerade zu sehen ist, `fehlt`: Die Rechnung ist gescheitert.
+pub(crate) fn fassungstext(v: &Arc<Volumen>, soll: Fassung, ist: Fassung, fehlt: bool, w: &impl IsA<gtk::Widget>) -> Option<String> {
+    if v.einheit != "HU" || soll.original() && ist.original() {
         return None;
+    }
+    if ist == soll || soll.original() {
+        return Some(format!("CT nur zur Ansicht {}, Messwerte vom Original", ist.name()));
     }
     if let Err(grund) = crate::ctbild::geht(v) {
         return Some(grund.into());
     }
-    if ist == Some(soll) {
-        return Some(format!("CT nur zur Ansicht {}, Messwerte vom Original", soll.name()));
+    if fehlt {
+        return Some("CT konnte nicht verbessert werden, zu sehen ist das Original".into());
     }
     // Fortschritt nachzeichnen; höchstens ein Wecker, sonst käme mit jeder Mausbewegung einer dazu
     thread_local!(static WECKER: Cell<bool> = const { Cell::new(false) });
@@ -213,8 +219,9 @@ pub(crate) fn fassungstext(v: &Arc<Volumen>, soll: Fassung, ist: Option<Fassung>
             w.upgrade().into_iter().for_each(|w| w.queue_draw());
         });
     }
-    let vorher = ist.map_or(String::new(), |i| format!("; noch {}", i.name()));
-    Some(format!("CT wird verbessert … {} %{vorher}", crate::ctbild::fortschritt(v, soll).unwrap_or(0)))
+    let vorher = if ist.original() { String::new() } else { format!("; noch {}", ist.name()) };
+    let weit = crate::ctbild::fortschritt(v, soll).map_or(String::new(), |p| format!(" {p} %"));
+    Some(format!("CT wird verbessert …{weit}{vorher}"))
 }
 
 pub(crate) fn grau(werte: &[f32], f: Fenster, dunkelt: bool) -> Vec<u8> {
@@ -254,17 +261,22 @@ impl Innen {
         self.flaechen().iter().position(|(x, y, w, h)| p.0 >= *x && p.0 < x + w && p.1 >= *y && p.1 < y + h)
     }
 
+    /// Bildschirmpunkte je mm ohne Zoom
+    fn einpassung(&self, i: usize) -> Option<f64> {
+        let (_, _, w, h) = self.flaechen()[i];
+        let v = self.volumen.borrow();
+        // Am ungedrehten Bild gemessen, sonst änderte sich der Maßstab beim Drehen
+        let [r, u] = EBENEN[i].achsen().map(|a| v.as_ref().map(|v| v.umfang(a, !self.ganz.get())));
+        let (r, u) = r.zip(u)?;
+        Some((w / (r.1 - r.0)).min(h / (u.1 - u.0)))
+    }
+
     /// Schnitt → Fläche: links, oben, Bildschirmpunkte je mm
     fn abbildung(&self, i: usize, s: &Schnitt) -> (f64, f64, f64) {
         let (x, y, w, h) = self.flaechen()[i];
         let (bw, bh) = (s.masse[0] as f64 * s.punkt[0], s.masse[1] as f64 * s.punkt[1]);
         let f = &self.felder[i];
-        // Am ungedrehten Bild gemessen, sonst änderte sich der Maßstab beim Drehen
-        let (gw, gh) = self.volumen.borrow().as_ref().map_or((bw, bh), |v| {
-            let [r, u] = EBENEN[i].achsen().map(|a| v.umfang(a, !self.ganz.get()));
-            (r.1 - r.0, u.1 - u.0)
-        });
-        let q = (w / gw).min(h / gh) * f.zoom.get();
+        let q = self.einpassung(i).unwrap_or_else(|| (w / bw).min(h / bh)) * f.zoom.get();
         let (dx, dy) = f.versatz.get();
         // Der Körper liegt selten in der Mitte des Bildfelds. Das Bild ist dagegen immer um die Volumenmitte gelegt
         let (mx, my) = self.volumen.borrow().as_ref().map_or((0.0, 0.0), |v| {
@@ -291,14 +303,23 @@ impl Innen {
         self.dicke.get().unwrap_or_else(|| if v.einheit == "HU" { belegung::mit(|b| b.start.mpr_dicke) } else { 0.0 })
     }
 
-    /// Schrittweite beim Blättern: eine Schicht, in der CT-Vorgabe mindestens die halbe Dicke (3 mm Dicke, 1,5 mm Abstand)
+    /// Schrittweite beim Blättern: eine Schicht, in der CT-Vorgabe etwa die halbe Dicke (3 mm Dicke, 1,5 mm Abstand).
+    /// Immer ganze Schichten, denn der Punkt rastet auf ihnen ein: Sonst ginge es hin und zurück ungleich weit
     fn schritt(&self, v: &Volumen, i: usize) -> f64 {
         let schicht = v.gitter.schritt[self.blaetterachse(v, i)];
-        if self.dicke.get().is_none() { schicht.max(self.schichtdicke(v) / 2.0) } else { schicht }
+        if self.dicke.get().is_none() { schicht * (self.schichtdicke(v) / 2.0 / schicht + 1e-6).floor().max(1.0) } else { schicht }
+    }
+
+    /// Fassung der Bilder auf dem Schirm; die gewünschte erst, wenn alle Ebenen sie zeigen
+    fn gezeigte_fassung(&self, soll: Fassung) -> Fassung {
+        let bilder: Vec<u8> = self.felder.iter().filter_map(|f| f.bild.borrow().as_ref().map(|b| b.0.fassung)).collect();
+        let andere = bilder.iter().find(|n| **n != soll.nummer()).or(bilder.first());
+        Fassung::aus_nummer(andere.copied().unwrap_or(0))
     }
 
     /// Verbesserte Fassung holen oder wieder das Original zeigen
     fn hole_fassung(&self) {
+        self.fassung_fehlt.set(false);
         if let Some(w) = self.wartet.take() {
             w.abort();
         }
@@ -315,6 +336,7 @@ impl Innen {
             let i = o.imp();
             i.wartet.take();
             if i.volumen.borrow().as_ref().is_some_and(|x| Arc::ptr_eq(x, &v)) {
+                i.fassung_fehlt.set(neu.is_none());
                 i.besser.replace(neu.map(|n| (f, n)));
                 i.rechne_alle();
                 o.queue_draw();
@@ -435,6 +457,8 @@ impl Innen {
     fn drehe(&self, i: usize, winkel: f64) {
         let mut a = self.achsen.get();
         drehe_andere(&mut a, i, winkel);
+        // Verborgene Ebenen in dem Maßstab nachführen, in dem sie wieder erscheinen
+        let gross = self.gross.take();
         let ort = |j: usize| self.soll(j).map(|s| self.auf_flaeche(j, &s, self.punkt.get()));
         let vor: [_; 3] = std::array::from_fn(ort);
         self.achsen.set(a);
@@ -449,6 +473,7 @@ impl Innen {
                 f.versatz.set((x + a.0 - b.0, y + a.1 - b.1));
             }
         }
+        self.gross.set(gross);
         self.rechne_alle();
         self.obj().queue_draw();
     }
@@ -543,13 +568,13 @@ impl Innen {
         if let Some(v) = &*self.volumen.borrow() {
             zeilen.extend(v.hinweise.iter().map(|h| h.to_string()));
         }
-        zeilen.extend(self.volumen.borrow().as_ref().and_then(|v| fassungstext(v, q.fassung(), self.besser.borrow().as_ref().map(|b| b.0), &*o)));
+        zeilen.extend(self.volumen.borrow().as_ref().and_then(|v| fassungstext(v, q.fassung(), self.gezeigte_fassung(q.fassung()), self.fassung_fehlt.get(), &*o)));
         if q.hat_kugeln() {
             zeilen.push(belegung::mit_taste("Messkugeln sind nur in der Einzelansicht zu sehen", "mpr"));
         }
         let mut da = std::collections::HashSet::new();
         zeilen.retain(|z| da.insert(z.clone()));
-        if matches!(q.werkzeug(), Werkzeug::Messen | Werkzeug::Kugel) {
+        if q.werkzeug().misst() {
             zeilen.push(belegung::mit_taste("Messen geht noch nur in der Einzelansicht", "mpr"));
         }
         if !zeilen.is_empty() {
@@ -747,6 +772,7 @@ impl MprAnsicht {
             i.vergiss_bilder();
             i.volumen.replace(neu.clone());
             i.besser.replace(None);
+            i.wartet.take().into_iter().for_each(|w| w.abort());
             if let Some(v) = neu {
                 // Dieselbe Serie, nur neu geladen (eigene PET-Angaben): Der Punkt bleibt
                 let neu = q.gezeigte_serie();
@@ -773,7 +799,17 @@ impl MprAnsicht {
     /// Die Ebene unter dem Zeiger allein zeigen, oder wieder alle
     pub fn wechsle_gross(&self) {
         let i = self.imp();
-        i.gross.set(if i.gross.get().is_some() { None } else { Some(i.aktiv.get()) });
+        let g = i.gross.get().unwrap_or(i.aktiv.get());
+        let vor = i.einpassung(g);
+        i.gross.set(if i.gross.get().is_some() { None } else { Some(g) });
+        // Was in der Mitte steht, bleibt dort: Der Versatz wächst mit dem Bild
+        if let (Some(a), Some(b)) = (vor, i.einpassung(g))
+            && a > 0.0
+            && b > 0.0
+        {
+            let (x, y) = i.felder[g].versatz.get();
+            i.felder[g].versatz.set((x * b / a, y * b / a));
+        }
         self.queue_draw();
     }
 
@@ -974,7 +1010,7 @@ impl MprAnsicht {
             let (a, st) = (self.downgrade(), stand.clone());
             z.connect_drag_update(move |g, x, y| {
                 // Eine echte Hand wackelt beim Doppelklick; das Kreuz soll dann stehen bleiben
-                let Some(a) = a.upgrade().filter(|a| !a.imp().doppelt.get()) else { return };
+                let Some(a) = a.upgrade().filter(|a| taste != gdk::BUTTON_PRIMARY || !a.imp().doppelt.get()) else { return };
                 let i = a.imp();
                 let (f, was, (vx, vy), weit) = st.get();
                 let weit = weit || x.hypot(y) > 3.0;

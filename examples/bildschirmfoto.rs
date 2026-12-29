@@ -23,7 +23,7 @@ fn main() -> glib::ExitCode {
                 h.ansicht().zeige_serie(n);
                 glib::timeout_future(Duration::from_secs(1)).await;
             }
-            h.ansicht().fuege_messung_hinzu((320.0, 215.0), (356.0, 245.0));
+            h.ansicht().fuege_messung_hinzu(tomela::messen::Messung { form: tomela::messen::Form::Strecke, punkte: vec![(320.0, 215.0), (356.0, 245.0)] });
             glib::timeout_future(Duration::from_millis(500)).await;
             let p = gtk::WidgetPaintable::new(Some(&f));
             let (w, ho) = (f.width() as f64, f.height() as f64);

@@ -337,10 +337,54 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     let (s, t) = (auf((192.0, 256.0)), auf((320.0, 256.0)));
     e.ziehe(LINKS, s, (t.0 - s.0, t.1 - s.1)).await;
     let l = z().messungen;
-    p.pruefe("Gemessene Strecke 100 mm", l.len() == 1 && (l[0].0 - 100.0).abs() < 1.5 && l[0].1 == "mm", &l);
+    use tomela::messen::Ergebnis as E;
+    p.pruefe("Gemessene Strecke 100 mm", matches!(l[..], [E::Strecke(l, "mm")] if (l - 100.0).abs() < 1.5), &l);
     foto(&f, bilder.as_ref(), "1-messen.png");
     e.taste(gdk::Key::Delete).await;
     p.pruefe("Entf löscht die Messung", z().messungen.is_empty(), &z().messungen);
+    // Kreis mit 100 mm Durchmesser: 78,5 cm²
+    e.taste(gdk::Key::o).await;
+    let (s, t) = (auf((192.0, 192.0)), auf((320.0, 320.0)));
+    e.ziehe(LINKS, s, (t.0 - s.0, t.1 - s.1)).await;
+    let l = z().messungen;
+    p.pruefe("Ellipse: Fläche und Werte", matches!(l[..], [E::Flaeche { flaeche, einheit: "mm²", werte: Some(w) }] if (flaeche - 7854.0).abs() < 250.0 && w.zahl > 12000 && w.min <= w.mittel && w.mittel <= w.max), &l);
+    e.taste(gdk::Key::q).await;
+    let (s, t) = (auf((240.0, 330.0)), auf((272.0, 346.0)));
+    e.ziehe(LINKS, s, (t.0 - s.0, t.1 - s.1)).await;
+    let l = z().messungen;
+    p.pruefe("Rechteck: 25 mal 12,5 mm", matches!(l[1..], [E::Flaeche { flaeche, .. }] if (flaeche - 312.5).abs() < 40.0), &l);
+    e.taste_roh(gdk::Key::Shift_L, true);
+    e.taste(gdk::Key::w).await;
+    e.taste_roh(gdk::Key::Shift_L, false);
+    warte(200).await;
+    let (s, t, u) = (auf((180.0, 150.0)), auf((120.0, 150.0)), auf((120.0, 110.0)));
+    e.ziehe(LINKS, s, (t.0 - s.0, t.1 - s.1)).await;
+    p.pruefe("Winkel wartet auf den zweiten Schenkel", z().messungen.len() == 2, &z().messungen);
+    e.klick(u.0, u.1).await;
+    let l = z().messungen;
+    p.pruefe("Rechter Winkel misst 90 Grad", matches!(l[2..], [E::Grad(g)] if (g - 90.0).abs() < 2.0), &l);
+    foto(&f, bilder.as_ref(), "53-flaechen.png");
+    e.taste(gdk::Key::Delete).await;
+    p.pruefe("Entf löscht alle", z().messungen.is_empty(), &z().messungen);
+    // Film
+    let von = z().index;
+    e.taste(gdk::Key::x).await;
+    p.pruefe("X spielt die Serie ab", z().film && bis(5.0, || z().index != von).await, &(von, z().index));
+    e.taste(gdk::Key::x).await;
+    let steht = z().index;
+    warte(500).await;
+    p.pruefe("und hält wieder an", !z().film && z().index == steht, &z().index);
+    a.blaettere(von as i64 - steht as i64);
+    bis(5.0, || z().gezeigt == Some(von)).await;
+    // Alle Felder der Datei
+    e.mit_strg(gdk::Key::i).await;
+    warte(900).await;
+    let d = f.visible_dialog();
+    foto(&f, bilder.as_ref(), "54-dicom-felder.png");
+    p.pruefe("DICOM-Felder mit Suche", d.as_ref().is_some_and(|d| suche::<gtk::ColumnView>(d.upcast_ref(), &|c| c.model().is_some_and(|m| m.n_items() > 15)).is_some()), &d);
+    d.iter().for_each(|d| d.force_close());
+    warte(500).await;
+    e.klick(m.0, m.1).await;
     e.taste(gdk::Key::w).await;
     e.taste(gdk::Key::i).await;
     p.pruefe("I kehrt um", z().umkehren, &z().umkehren);
@@ -683,7 +727,7 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     // Weiterblättern und wieder öffnen: MPR beginnt auf der neuen Schicht. Entf löscht nichts Verdecktes
     a.blaettere(-20);
     bis(3.0, geladen).await;
-    a.fuege_messung_hinzu((10.0, 10.0), (20.0, 10.0));
+    a.fuege_messung_hinzu(tomela::messen::Messung { form: tomela::messen::Form::Strecke, punkte: vec![(10.0, 10.0), (20.0, 10.0)] });
     e.taste(gdk::Key::r).await;
     let soll = (schicht - 20) as f64 * 3.0 - 90.0;
     p.pruefe("Wieder geöffnet: gezeigte Schicht", bis(10.0, || y().fertig).await && y().punkt[2] == soll, &(y().punkt, soll));
@@ -718,7 +762,7 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     let f = h.fenster().clone();
     let a = h.ansicht().clone();
     let z = || a.zustand();
-    let mut ordner = daten.into_os_string();
+    let mut ordner = daten.clone().into_os_string();
     ordner.push("-petct");
     let ordner = PathBuf::from(ordner);
     h.lade(vec![ordner.clone()]);
@@ -885,6 +929,14 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     warte(300).await;
     p.pruefe("Doppelklick zeigt die Ebene allein, der Punkt bleibt", y().gross == Some(0) && y().punkt == vor, &y());
     foto(&f, bilder.as_ref(), "49-ebene-gross.png");
+    let zoom = y().zoom[0];
+    e.ziehe(RECHTS, ort, (0.0, -60.0)).await;
+    p.pruefe("Rechte Taste zoomt gleich nach dem Doppelklick", y().zoom[0] > zoom * 1.2, &(zoom, y().zoom));
+    e.zeige_auf(ort.0, ort.1).await;
+    e.rad(5).await;
+    let fern = y().punkt;
+    e.rad(-5).await;
+    p.pruefe("Fünfmal vor und fünfmal zurück: derselbe Ort", fern != vor && y().punkt == vor, &(vor, fern, y().punkt));
     e.taste(gdk::Key::Escape).await;
     p.pruefe("Escape zeigt wieder alle drei", y().gross.is_none(), &y());
     e.taste(gdk::Key::r).await;
@@ -942,6 +994,59 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
         warte(500).await;
         p.pruefe("Gelöschte Anordnung verschwindet aus Tasten und Start", belegung::mit(|b| b.beginn_petct.is_empty() && b.inhaber("z", "").is_none()), &());
     }
+
+    // Zwei CT mit gleichem Raster am selben Ort, wie zwei Kerne einer Aufnahme, eines 0 HU und eines 150 HU
+    let zwilling = tomela::testdaten::Raster {
+        serie: 21,
+        modalitaet: "CT",
+        masse: [64, 64, 16],
+        ort: [-100.0, -80.0, 30.0],
+        achsen: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        schritt: [3.0, 3.0, 5.0],
+    };
+    let mut ziel = daten.clone().into_os_string();
+    ziel.push("-zwilling");
+    let ziel = PathBuf::from(ziel);
+    std::fs::create_dir_all(&ziel).expect("Ordner");
+    for (serie, hu) in [(21, 0.0), (22, 150.0)] {
+        tomela::testdaten::Raster { serie, ..zwilling.clone() }.schreibe(&ziel, |_| 1.0, |_| hu, |_, _| {}).expect("geschrieben");
+    }
+    belegung::aendere(|b| {
+        b.eigene.push(Eigene { id: "eigen-2".into(), name: "CT quer und längs".into(), raster: 1, felder: vec![(Rolle::Weichteil, Ebene::Axial), (Rolle::Weichteil, Ebene::Sagittal)] });
+    })
+    .expect("gespeichert");
+    if let Some(d) = f.visible_dialog() {
+        d.force_close();
+        warte(500).await;
+    }
+    h.lade(vec![ziel]);
+    bis(20.0, || h.serien().len() == 2).await;
+    WidgetExt::activate_action(&f, "win.anordnung", Some(&"eigen-2".to_variant())).expect("Aktion");
+    bis(20.0, || fe.fertig() && fe.zustand().len() == 2).await;
+    let b = fe.zustand();
+    // Spalten bei -100 + 3 i, die Mitte liegt links: x = -7 oder -4; der Rand -100 wäre falsch
+    p.pruefe("Sagittales Feld beginnt in der Mitte, mit richtigem Vorzeichen", b.len() == 2 && b[1].tiefe.is_some_and(|x| (x + 5.5).abs() <= 1.6), &b);
+    e.klick(m.0 - 300.0, m.1).await;
+    e.taste(gdk::Key::e).await;
+    let text = |i: usize| fe.zustand()[i].hinweise.join(" ");
+    warte(300).await;
+    p.pruefe("Beide Felder geglättet und so gekennzeichnet", bis(20.0, || (0..2).all(|i| text(i).contains("nur zur Ansicht"))).await, &fe.zustand());
+    let hier = |i: usize| {
+        let q = fe.stelle(i, [-5.0, 10.0, 65.0]).expect("Feld da");
+        let o = fe.compute_point(&f, &gtk::graphene::Point::new(q.0 as f32 + 25.0, q.1 as f32 + 25.0)).expect("im Fenster");
+        (o.x() as f64, o.y() as f64)
+    };
+    let (erst, alt) = (b[0].serie, farbpunkt(&f, hier(0)));
+    fe.setze_serie(0, 1 - erst);
+    warte(200).await;
+    bis(20.0, || fe.fertig() && text(0).contains("nur zur Ansicht")).await;
+    warte(300).await;
+    let (neu, bleibt) = (farbpunkt(&f, hier(0)), farbpunkt(&f, hier(1)));
+    // 150 HU sind im Fenster 40/400 um 96 von 255 Stufen heller als 0 HU
+    p.pruefe("Andere Serie im Feld: ihr eigenes geglättetes Bild", ((neu[0] - alt[0]).abs() - 96).abs() <= 3 && bleibt == alt, &(alt, neu, bleibt));
+    e.taste(gdk::Key::e).await;
+    warte(500).await;
+    p.pruefe("Original ohne Kennzeichnung", (0..2).all(|i| !text(i).contains("Ansicht")), &fe.zustand());
 }
 
 /// Mehrere Felder im Gleichlauf: PET (3 mm), CT (5 mm), Lungenserie (1,5 mm, umgekehrte Folge) und ein fremdes Bezugssystem

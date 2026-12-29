@@ -24,6 +24,10 @@ So ist es ab Werk; alles lässt sich in den Einstellungen (Strg+Komma) ändern, 
 | Rechte Taste ziehen, Strg + Mausrad | zoomen |
 | Strg+Umschalt+E | Aufnahmeangaben der PET-Serie: Gerät, Rekonstruktion, Filter, Dauer |
 | Doppelklick in den drei Ebenen | eine Ebene allein und wieder zurück (auch Esc) |
+| O, Q | Ellipse oder Rechteck ziehen: Mittelwert, Streuung, kleinster und größter Wert, Fläche |
+| Umschalt+W | Winkel: ersten Schenkel ziehen, dann das Ende des zweiten anklicken |
+| X, Punkt, Komma | Serie als Film abspielen (oder die MIP drehen), schneller, langsamer |
+| Strg+I | alle DICOM-Felder des Bildes, mit Suche |
 | E, Umschalt+E, C | CT nur zur Ansicht: Rauschen leicht oder stark mindern, Kanten anheben (drei Ebenen und Felder) |
 | F | Körper einpassen, die MIP wieder von vorn; noch einmal: ganze Aufnahme |
 | Doppelklick | Feld auf den ganzen Monitor und wieder zurück (auch Esc); im Einzelbild einpassen |

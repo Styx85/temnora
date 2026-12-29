@@ -5,6 +5,7 @@ use crate::farbe::Farbe;
 use crate::bild::{Bild, Fenster, Kennlinie, helligkeit};
 use crate::eigene::Eigene;
 use crate::lader::{Lader, Schluessel};
+use crate::messen::{Ergebnis, Form, Messung};
 use crate::modell::Serie;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -25,7 +26,27 @@ pub enum Werkzeug {
     /// Klicken, halten und senkrecht ziehen
     Blaettern,
     Messen,
+    Ellipse,
+    Rechteck,
+    /// Erst einen Schenkel ziehen, dann das Ende des zweiten anklicken
+    Winkel,
     Kugel,
+}
+
+impl Werkzeug {
+    /// Geht noch nur im Einzelbild
+    pub fn misst(self) -> bool {
+        matches!(self, Werkzeug::Messen | Werkzeug::Ellipse | Werkzeug::Rechteck | Werkzeug::Winkel | Werkzeug::Kugel)
+    }
+
+    fn form(self) -> Form {
+        match self {
+            Werkzeug::Ellipse => Form::Ellipse,
+            Werkzeug::Rechteck => Form::Rechteck,
+            Werkzeug::Winkel => Form::Winkel,
+            _ => Form::Strecke,
+        }
+    }
 }
 
 /// Ein Radschritt fenstert wie so viele Bildpunkte Ziehen
@@ -74,8 +95,11 @@ pub struct Innen {
     versatz: Cell<Punkt>,
     maus: Cell<Option<Punkt>>,
     werkzeug: Cell<Werkzeug>,
-    messungen: RefCell<HashMap<Schluessel, Vec<(Punkt, Punkt)>>>,
-    laufend: Cell<Option<(Punkt, Punkt)>>,
+    messungen: RefCell<HashMap<Schluessel, Vec<Messung>>>,
+    laufend: RefCell<Option<Messung>>,
+    /// Fertige Beschriftungen: Große Flächen sollen nicht bei jeder Mausbewegung neu gerechnet werden
+    texte: RefCell<Vec<(Schluessel, Option<f64>, Messung, Option<String>)>>,
+    film: RefCell<Option<glib::SourceId>>,
     beschriftung: Cell<bool>,
     patient_zeigen: Cell<bool>,
     vorschau_offen: RefCell<HashSet<usize>>,
@@ -122,7 +146,9 @@ impl Default for Innen {
             maus: Cell::default(),
             werkzeug: Cell::default(),
             messungen: RefCell::default(),
-            laufend: Cell::default(),
+            laufend: RefCell::default(),
+            texte: RefCell::default(),
+            film: RefCell::default(),
             beschriftung: Cell::new(true),
             patient_zeigen: Cell::new(true),
             vorschau_offen: RefCell::default(),
@@ -296,7 +322,7 @@ impl Innen {
         }
         if self.gezeigt.replace(Some(k)) != Some(k) {
             // Eine angefangene Messung gehört zum vorigen Bild
-            self.laufend.set(None);
+            self.laufend.replace(None);
         }
         self.textur.replace(None);
         self.obj().queue_draw();
@@ -477,21 +503,118 @@ impl Innen {
         let Some(k) = self.gezeigt.get() else { return };
         let gruen = gdk::RGBA::new(0.3, 1.0, 0.5, 1.0);
         let alle = self.messungen.borrow();
-        for (a, e) in alle.get(&k).into_iter().flatten().copied().chain(self.laufend.get()) {
-            let f = |p: Punkt| ((l + p.0 * sx) as f32, (o + p.1 * sy) as f32);
-            let ((x1, y1), (x2, y2)) = (f(a), f(e));
+        let laufend = self.laufend.borrow();
+        for m in alle.get(&k).into_iter().flatten().chain(laufend.as_ref()) {
+            let f = |p: &Punkt| ((l + p.0 * sx) as f32, (o + p.1 * sy) as f32);
+            let (Some((x1, y1)), Some((x2, y2))) = (m.punkte.first().map(f), m.punkte.get(1).map(f)) else { continue };
             let pfad = gsk::PathBuilder::new();
-            pfad.move_to(x1, y1);
-            pfad.line_to(x2, y2);
-            for (x, y) in [(x1, y1), (x2, y2)] {
-                pfad.add_circle(&graphene::Point::new(x, y), 3.0);
+            let mut hier = (x2 + 8.0, y2 + 4.0);
+            match m.form {
+                Form::Strecke | Form::Winkel => {
+                    pfad.move_to(x1, y1);
+                    pfad.line_to(x2, y2);
+                    if let Some((x3, y3)) = m.punkte.get(2).map(f) {
+                        pfad.line_to(x3, y3);
+                        // Gegenüber den Schenkeln stört die Zahl am wenigsten
+                        hier = (x2 + 10.0, if y1.min(y3) < y2 { y2 + 6.0 } else { y2 - 26.0 });
+                    }
+                    for (x, y) in m.punkte.iter().map(f) {
+                        pfad.add_circle(&graphene::Point::new(x, y), 3.0);
+                    }
+                }
+                Form::Rechteck | Form::Ellipse => {
+                    let (li, ob, re, un) = (x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2));
+                    let (rx, ry, my) = ((re - li) / 2.0, (un - ob) / 2.0, (ob + un) / 2.0);
+                    if m.form == Form::Rechteck || rx < 0.5 || ry < 0.5 {
+                        pfad.add_rect(&graphene::Rect::new(li, ob, re - li, un - ob));
+                    } else {
+                        pfad.move_to(li, my);
+                        pfad.svg_arc_to(rx, ry, 0.0, false, true, re, my);
+                        pfad.svg_arc_to(rx, ry, 0.0, false, true, li, my);
+                        pfad.close();
+                    }
+                    hier = (re + 8.0, ob);
+                }
             }
             let pfad = pfad.to_path();
             s.append_stroke(&pfad, &gsk::Stroke::new(3.5), &gdk::RGBA::new(0.0, 0.0, 0.0, 0.6));
             s.append_stroke(&pfad, &gsk::Stroke::new(1.5), &gruen);
-            let (laenge, einheit) = b.strecke(a, e);
-            let p = self.obj().create_pango_layout(Some(&format!("{} {einheit}", komma(laenge, 1))));
-            schriftzug(s, &p, x2 + 8.0, y2 + 4.0, &gruen);
+            if let Some(mut t) = self.messtext(k, m, b) {
+                if t.starts_with("SUV") && self.angaben_geaendert() {
+                    t += &format!("\n{GEAENDERT}");
+                }
+                let p = self.obj().create_pango_layout(Some(&t));
+                // Nie aus der Fläche hinaus
+                let (tw, th) = p.pixel_size();
+                let (w, h) = (self.obj().width() as f32, self.obj().height() as f32);
+                schriftzug(s, &p, hier.0.min(w - tw as f32 - 4.0).max(4.0), hier.1.min(h - th as f32 - 4.0).max(4.0), &gruen);
+            }
+        }
+    }
+
+    fn messtext(&self, k: Schluessel, m: &Messung, b: &Bild) -> Option<String> {
+        let suv = self.suv_faktor();
+        let mut texte = self.texte.borrow_mut();
+        if let Some(t) = texte.iter().find(|t| (t.0, t.1) == (k, suv) && t.2 == *m) {
+            return t.3.clone();
+        }
+        // Beim Ziehen entsteht je Bewegung eine neue Form
+        if texte.len() >= 64 {
+            texte.clear();
+        }
+        let t = m.text(b, suv);
+        texte.push((k, suv, m.clone(), t.clone()));
+        t
+    }
+
+    /// Flächen enden am Bildrand: Sonst zählte die Fläche mehr als die Werte darin
+    fn begrenzt(&self, form: Form, p: Punkt) -> Punkt {
+        match &*self.bild.borrow() {
+            Some(b) if matches!(form, Form::Ellipse | Form::Rechteck) => (p.0.clamp(0.0, b.breite as f64), p.1.clamp(0.0, b.hoehe as f64)),
+            _ => p,
+        }
+    }
+
+    fn messung_beginnt(&self, p: Punkt, mit_werkzeug: bool) {
+        let Some(p) = self.ins_bild(p) else { return };
+        // Ein halber Winkel wartet auf seinen zweiten Schenkel
+        if self.laufend.borrow().as_ref().is_some_and(|m| m.punkte.len() == 3) {
+            return;
+        }
+        let form = if mit_werkzeug { self.werkzeug.get().form() } else { Form::Strecke };
+        let p = self.begrenzt(form, p);
+        self.laufend.replace(Some(Messung { form, punkte: vec![p, p] }));
+    }
+
+    fn messung_folgt(&self, p: Punkt) {
+        if let (Some(p), Some(m)) = (self.ins_bild(p), &mut *self.laufend.borrow_mut()) {
+            let p = self.begrenzt(m.form, p);
+            if let Some(letzter) = m.punkte.last_mut() {
+                *letzter = p;
+            }
+            self.obj().queue_draw();
+        }
+    }
+
+    /// `gezogen`: mehr als ein Klick
+    fn messung_endet(&self, gezogen: bool) {
+        let Some(mut m) = self.laufend.take() else { return };
+        self.obj().queue_draw();
+        match (m.form, m.punkte.len()) {
+            (Form::Winkel, 2) if gezogen => {
+                m.punkte.push(m.punkte[1]);
+                self.laufend.replace(Some(m));
+            }
+            (Form::Winkel, 3) => {
+                let fertig = self.bild.borrow().as_ref().is_some_and(|b| m.ergebnis(b).is_some());
+                if fertig {
+                    self.obj().fuege_messung_hinzu(m);
+                } else {
+                    self.laufend.replace(Some(m));
+                }
+            }
+            _ if gezogen && m.form != Form::Winkel => self.obj().fuege_messung_hinzu(m),
+            _ => {}
         }
     }
 
@@ -500,7 +623,7 @@ impl Innen {
             return;
         }
         self.index.set(i);
-        self.laufend.set(None);
+        self.laufend.replace(None);
         self.wuensche();
         self.uebernehme();
         self.obj().queue_draw();
@@ -616,8 +739,9 @@ pub struct Zustand {
     pub versatz: Punkt,
     pub umkehren: bool,
     pub farbe: Farbe,
-    /// Länge jeder Messung im sichtbaren Bild
-    pub messungen: Vec<(f64, &'static str)>,
+    /// Jede Messung im sichtbaren Bild
+    pub messungen: Vec<Ergebnis>,
+    pub film: bool,
     pub fehler: Option<String>,
     pub warnung: Option<String>,
     /// Fenster, wie es im Bild steht: in SUV, wenn es einen gibt
@@ -642,13 +766,14 @@ impl Ansicht {
             versatz: i.versatz.get(),
             umkehren: if i.farbe.get() == Farbe::Grau { i.umkehren.get() } else { i.farbe_umgekehrt.get() },
             farbe: i.farbe.get(),
-            messungen: bild.as_ref().map(|b| m.into_iter().flatten().map(|(a, e)| b.strecke(*a, *e)).collect()).unwrap_or_default(),
+            messungen: bild.as_ref().map(|b| m.into_iter().flatten().filter_map(|m| m.ergebnis(b)).collect()).unwrap_or_default(),
             fehler: i.fehler.borrow().clone(),
             warnung: i.warnung.borrow().clone(),
             fenster_anzeige: i.fenster_anzeige(),
             zeiger: bild.as_ref().and_then(|b| i.zeigertext(b)),
             kugeln: i.kugel_ergebnisse(),
             geaendert: i.angaben_geaendert(),
+            film: i.film.borrow().is_some(),
         }
     }
 
@@ -669,6 +794,8 @@ impl Ansicht {
         let i = self.imp();
         i.vorschau_offen.replace((0..serien.len()).collect());
         i.messungen.borrow_mut().clear();
+        i.texte.borrow_mut().clear();
+        self.halte_film_an();
         i.lader().setze_serien(serien.clone());
         i.serien.replace(serien);
         i.serie.set(None);
@@ -698,11 +825,12 @@ impl Ansicht {
         let pet = matches!(suv, Some(Ok(_)));
         i.suv.replace(suv);
         i.eigenes.set(pet.then(pet_fenster));
+        self.halte_film_an();
         i.berechnet.set(None);
         i.umkehren.set(pet);
         let art = i.serien.borrow().get(serie).map(|s| s.modalitaet.clone()).unwrap_or_default();
         i.setze_farbe(belegung::mit(|b| b.start.farbe(&art)));
-        i.laufend.set(None);
+        i.laufend.replace(None);
         // Altes Bild nicht unter der neuen Beschriftung stehen lassen
         i.bild.replace(None);
         i.fehler.replace(None);
@@ -788,6 +916,9 @@ impl Ansicht {
 
     pub fn blaettere(&self, um: i64) {
         let i = self.imp();
+        if um != 0 {
+            self.halte_film_an();
+        }
         let n = i.anzahl() as i64;
         if n > 0 {
             i.setze_index((i.index.get() as i64).saturating_add(um).clamp(0, n - 1) as usize);
@@ -800,8 +931,9 @@ impl Ansicht {
             Werkzeug::Fenstern => "default",
             Werkzeug::Verschieben => "grab",
             Werkzeug::Blaettern => "ns-resize",
-            Werkzeug::Messen | Werkzeug::Kugel => "crosshair",
+            _ => "crosshair",
         }));
+        self.imp().laufend.replace(None);
         self.queue_draw();
         self.imp().melde();
     }
@@ -988,11 +1120,46 @@ impl Ansicht {
         self.imp().melde();
     }
 
-    /// Strecke in Bildkoordinaten auf dem gezeigten Bild ablegen
-    pub fn fuege_messung_hinzu(&self, a: Punkt, b: Punkt) {
+    /// Auf dem gezeigten Bild ablegen
+    pub fn fuege_messung_hinzu(&self, m: Messung) {
         if let Some(k) = self.imp().gezeigt.get() {
-            self.imp().messungen.borrow_mut().entry(k).or_default().push((a, b));
+            self.imp().messungen.borrow_mut().entry(k).or_default().push(m);
             self.queue_draw();
+        }
+    }
+
+    /// Spielt die Serie ab oder hält an, im Tempo der Einstellungen. false: nur ein Bild
+    pub fn film(&self) -> bool {
+        if self.halte_film_an() {
+            return true;
+        }
+        if self.imp().anzahl() < 2 {
+            return false;
+        }
+        let a = self.downgrade();
+        let takt = std::time::Duration::from_secs_f64(1.0 / belegung::mit(|b| b.start.film));
+        let uhr = glib::timeout_add_local(takt, move || {
+            let Some(a) = a.upgrade() else { return glib::ControlFlow::Break };
+            let i = a.imp();
+            let zu_sehen = a.is_mapped() && !a.root().and_downcast::<gtk::Window>().is_some_and(|w| w.is_suspended());
+            // Erst weiter, wenn das Bild da ist: Lieber langsamer als Bilder auslassen
+            if zu_sehen && (i.gezeigt.get() == i.schluessel()) {
+                i.setze_index((i.index.get() + 1) % i.anzahl().max(1));
+            }
+            glib::ControlFlow::Continue
+        });
+        self.imp().film.replace(Some(uhr));
+        true
+    }
+
+    pub fn halte_film_an(&self) -> bool {
+        self.imp().film.take().map(glib::SourceId::remove).is_some()
+    }
+
+    /// Neues Tempo gilt auch für den laufenden Film
+    pub fn film_neu_takten(&self) {
+        if self.halte_film_an() {
+            self.film();
         }
     }
 
@@ -1040,6 +1207,10 @@ impl Ansicht {
         maus.connect_motion(move |_, x, y| {
             if let Some(a) = a.upgrade() {
                 a.imp().maus.set(Some((x, y)));
+                // Der zweite Schenkel eines Winkels folgt dem Zeiger ohne gehaltene Taste
+                if a.imp().laufend.borrow().as_ref().is_some_and(|m| m.punkte.len() == 3) {
+                    a.imp().messung_folgt((x, y));
+                }
                 a.queue_draw();
             }
         });
@@ -1057,7 +1228,7 @@ impl Ansicht {
         doppelt.connect_pressed(move |_, n, _, _| {
             let Some(a) = a.upgrade() else { return };
             a.grab_focus();
-            if n == 2 && !matches!(a.imp().werkzeug.get(), Werkzeug::Messen | Werkzeug::Kugel) {
+            if n == 2 && !a.imp().werkzeug.get().misst() {
                 if belegung::doppelt_ist_feld() {
                     a.einpassen();
                 } else {
@@ -1087,14 +1258,14 @@ impl Ansicht {
                         Werkzeug::Fenstern => Zug::Fenstern,
                         Werkzeug::Blaettern => Zug::Blaettern,
                         Werkzeug::Verschieben => Zug::Verschieben,
-                        Werkzeug::Messen => Zug::Messen,
+                        Werkzeug::Messen | Werkzeug::Ellipse | Werkzeug::Rechteck | Werkzeug::Winkel => Zug::Messen,
                         Werkzeug::Kugel => Zug::Kugel,
                     },
                     Zug::Grundbild => Zug::Fenstern,
                     z => z,
                 });
                 match wz.get() {
-                    Zug::Messen => i.laufend.set(i.ins_bild((x, y)).map(|p| (p, p))),
+                    Zug::Messen => i.messung_beginnt((x, y), taste == gdk::BUTTON_PRIMARY),
                     Zug::Kugel => i.kugel_beginnt((x, y)),
                     _ => {}
                 }
@@ -1120,10 +1291,7 @@ impl Ansicht {
                         a.queue_draw();
                     }
                     Zug::Messen => {
-                        if let (Some((s, _)), Some(e)) = (i.laufend.get(), i.ins_bild((start.0 + x, start.1 + y))) {
-                            i.laufend.set(Some((s, e)));
-                            a.queue_draw();
-                        }
+                        i.messung_folgt((start.0 + x, start.1 + y));
                     }
                     Zug::Kugel => i.kugel_gezogen((start.0 + x, start.1 + y)),
                     Zug::Fenstern => a.fenstere(dx, dy),
@@ -1136,13 +1304,8 @@ impl Ansicht {
                 if zug.get() == Zug::Kugel {
                     a.imp().kugel_fertig();
                 }
-                if zug.get() == Zug::Messen
-                    && let Some((s, e)) = a.imp().laufend.take()
-                {
-                    if dx.hypot(dy) > 3.0 {
-                        a.fuege_messung_hinzu(s, e);
-                    }
-                    a.queue_draw();
+                if zug.get() == Zug::Messen {
+                    a.imp().messung_endet(dx.hypot(dy) > 3.0);
                 }
                 if !weit.get() {
                     belegung::klick(&a, taste, |um| a.blaettere(um));

@@ -29,6 +29,11 @@ impl Fassung {
         glatt + if self.scharf { 3 } else { 0 }
     }
 
+    pub fn aus_nummer(n: u8) -> Self {
+        let glatt = [None, Some(Staerke::Leicht), Some(Staerke::Stark)][n as usize % 3];
+        Fassung { glatt, scharf: n >= 3 }
+    }
+
     /// Kennzeichnung im Bild. Vor dem Schärfen wird immer mindestens leicht geglättet.
     pub fn name(self) -> String {
         let glatt = match (self.glatt, self.scharf) {
@@ -160,6 +165,7 @@ mod tests {
         assert_eq!(nummern.len(), 6);
         for f in alle {
             assert_eq!(f.original(), f.nummer() == 0);
+            assert_eq!(Fassung::aus_nummer(f.nummer()), f);
             assert_eq!(f.original(), f.name().is_empty());
         }
     }

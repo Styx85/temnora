@@ -340,6 +340,29 @@ fn fuellwerte(o: &DefaultDicomObject, vorzeichen: bool) -> Option<(i64, i64)> {
 }
 
 impl Bild {
+    #[cfg(test)]
+    pub fn fuer_test(breite: usize, hoehe: usize, pixel: Vec<i16>, abstand: Option<(f64, f64)>) -> Self {
+        Bild {
+            breite,
+            hoehe,
+            pixel: Pixel::I16(pixel),
+            umrechnung: Umrechnung::Gerade { steigung: 1.0, achse: 0.0 },
+            voi: None,
+            hinweise: Vec::new(),
+            randangabe: None,
+            tier: false,
+            verhaeltnis: None,
+            fenster: None,
+            kennlinie: Kennlinie::Linear,
+            negativ: false,
+            abstand,
+            am_detektor: false,
+            einheit: String::new(),
+            lage: None,
+            fuellwerte: None,
+        }
+    }
+
     /// Liest ein Einzelbild (ab 0) aus einer geöffneten Datei.
     pub fn lade(o: &DefaultDicomObject, rahmen: u32) -> Result<Self> {
         let q = quelle(o, rahmen)?;
@@ -557,6 +580,25 @@ impl Bild {
             Pixel::Lang(v) => v.iter().map(|x| um(*x)).collect(),
             Pixel::Rgb(_) => return None,
         })
+    }
+
+    /// Messwerte aller Bildpunkte in diesem Kasten (links, oben, rechts, unten), deren Mitte `innen` liegt; ohne Füllwerte.
+    /// None bei Farbbildern
+    pub fn messwerte_in(&self, (l, o, r, u): (f64, f64, f64, f64), innen: impl Fn(f64, f64) -> bool) -> Option<Vec<f64>> {
+        if matches!(self.pixel, Pixel::Rgb(_)) {
+            return None;
+        }
+        let von = |x: f64| x.floor().max(0.0) as usize;
+        let bis = |x: f64, n: usize| (x.ceil().max(0.0) as usize).min(n);
+        let mut v = Vec::new();
+        for y in von(o)..bis(u, self.hoehe) {
+            for x in von(l)..bis(r, self.breite) {
+                if innen(x as f64 + 0.5, y as f64 + 0.5) {
+                    v.extend(self.roh(y * self.breite + x).filter(|w| !self.ist_fuellwert(*w)).map(|w| self.um(w)));
+                }
+            }
+        }
+        Some(v)
     }
 
     /// Messwert (z. B. HU) an einem Bildpunkt; None außerhalb und bei Farbbildern

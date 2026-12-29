@@ -12,7 +12,7 @@ use crate::farbe::{Farbe, faerbe, feinheit, verfeinere};
 use crate::geometrie::{Lage, V3, kreuz, skalar};
 use crate::mip;
 use crate::modell::Serie;
-use crate::mpr::{einzelwert, Schnitt, achse, echt, gerade, raster, schneide, spanne};
+use crate::mpr::{Ebene, einzelwert, Schnitt, achse, echt, gerade, raster, schneide, spanne};
 use crate::mpransicht::name;
 use crate::volumen::Volumen;
 use adw::subclass::prelude::*;
@@ -73,11 +73,21 @@ struct Inhalt {
     /// Verbesserte Fassung des CT
     besser: RefCell<Option<(Fassung, Arc<Volumen>)>>,
     rechnet_fassung: RefCell<Option<glib::JoinHandle<()>>>,
+    fassung_fehlt: Cell<bool>,
     /// Nur bei der MIP: woher jeder Bildpunkt stammt
     stellen: RefCell<Vec<u32>>,
     textur: RefCell<Option<gdk::Texture>>,
     /// Um so viel feiner ist `textur` gerechnet
     feinheit: Cell<usize>,
+}
+
+/// Koordinate quer zur Ebene im Patienten: z, y oder x wie in der Beschriftung
+fn lage(e: Ebene, ort: V3) -> f64 {
+    match e {
+        Ebene::Axial => ort[2],
+        Ebene::Koronar => ort[1],
+        Ebene::Sagittal => ort[0],
+    }
 }
 
 fn startfarbe(serien: &[Serie], serie: usize, ueberlagert: bool) -> Farbe {
@@ -101,6 +111,7 @@ impl Inhalt {
             bild: RefCell::default(),
             besser: RefCell::default(),
             rechnet_fassung: RefCell::default(),
+            fassung_fehlt: Cell::default(),
             stellen: RefCell::default(),
             textur: RefCell::default(),
             feinheit: Cell::new(1),
@@ -687,6 +698,11 @@ impl Innen {
         f.eigene.set(eigene);
         f.laden.replace(Laden::Laeuft);
         f.bild.replace(None);
+        // Die verbesserte Fassung gehört zum alten Volumen, auch wenn die neue Serie genauso groß ist und gleich liegt
+        f.besser.replace(None);
+        if let Some(w) = f.rechnet_fassung.take() {
+            w.abort();
+        }
         f.stellen.take();
         f.textur.replace(None);
         // Eine Auflage gehört zu genau diesem Grundbild
@@ -708,10 +724,11 @@ impl Innen {
                     Ok(v) if v.tier => Laden::Fehler("Mehrere Felder gibt es nur für Menschen, die Richtungen sind bei Tieren andere".into()),
                     Ok(v) => {
                         if feld.mittig.get() && !auflage && !feld.ist_mip() {
-                            let [r, u] = feld.achsen();
+                            // Entlang der Schichtrichtung bleibt der Ort, quer dazu geht es in die Mitte; auch in koronaren Feldern
+                            let n = v.gitter.achsen[2];
                             let (m, mut b) = (v.gitter.ort(v.masse.map(|n| (n as f64 - 1.0) / 2.0)), feld.blick.get());
-                            let weg = skalar(b.punkt, kreuz(r, u)) - skalar(m, kreuz(r, u));
-                            b.punkt = std::array::from_fn(|k| m[k] + kreuz(r, u)[k] * weg);
+                            let weg = skalar(b.punkt, n) - skalar(m, n);
+                            b.punkt = std::array::from_fn(|k| m[k] + n[k] * weg);
                             // Für alle, die mitlaufen: Ihre Bildfelder können andere Mitten haben
                             for j in ich.gruppe(i).into_iter().filter(|j| felder[*j].mittig.take()) {
                                 let gleich = felder[j].ist_mip() == feld.ist_mip();
@@ -787,7 +804,9 @@ impl Innen {
     /// Verbesserte Fassung des CT holen oder wieder das Original zeigen
     fn hole_fassung(&self, i: usize) {
         let felder = self.felder.borrow();
-        let Some(x) = felder.get(i).map(|f| &f.grund) else { return };
+        // Die MIP zeigt immer das Original
+        let Some(x) = felder.get(i).filter(|f| !f.ist_mip()).map(|f| &f.grund) else { return };
+        x.fassung_fehlt.set(false);
         if let Some(w) = x.rechnet_fassung.take() {
             w.abort();
         }
@@ -796,19 +815,16 @@ impl Innen {
             x.besser.replace(None);
             return;
         };
-        if !x.besser.borrow().as_ref().is_some_and(|b| b.1.masse == v.masse && b.1.gitter == v.gitter) {
-            x.besser.replace(None);
-        }
-        let (schwach, stand) = (self.obj().downgrade(), self.stand.get());
+        let schwach = self.obj().downgrade();
         let w = glib::spawn_future_local(async move {
             let neu = crate::ctbild::hole(v.clone(), f).await;
             let Some(o) = schwach.upgrade() else { return };
             let ich = o.imp();
-            if ich.stand.get() != stand {
-                return;
-            }
-            if let Some(x) = ich.felder.borrow().get(i).map(|f| &f.grund).filter(|x| x.volumen().is_some_and(|x| Arc::ptr_eq(&x, &v))) {
+            // Ein Serienwechsel in einem anderen Feld ändert hier nichts
+            let gilt = ich.quelle.upgrade().is_some_and(|q| q.fassung() == f);
+            if let Some(x) = ich.felder.borrow().get(i).map(|f| &f.grund).filter(|x| gilt && x.volumen().is_some_and(|x| Arc::ptr_eq(&x, &v))) {
                 x.rechnet_fassung.take();
+                x.fassung_fehlt.set(neu.is_none());
                 x.besser.replace(neu.map(|n| (f, n)));
             }
             ich.rechne();
@@ -836,7 +852,10 @@ impl Innen {
                 }
                 z.extend(v.hinweise.iter().map(|h| h.to_string()));
                 let soll = self.quelle.upgrade().map(|q| q.fassung()).unwrap_or_default();
-                z.extend(crate::mpransicht::fassungstext(v, soll, f.grund.besser.borrow().as_ref().map(|b| b.0), &*self.obj()));
+                if !f.ist_mip() {
+                    let ist = Fassung::aus_nummer(f.bild.borrow().as_ref().map_or(0, |b| b.0.fassung));
+                    z.extend(crate::mpransicht::fassungstext(v, soll, ist, f.grund.fassung_fehlt.get(), &*self.obj()));
+                }
                 if let Some(Err(e)) = &v.suv {
                     z.push(format!("Kein SUV: {e}"));
                 }
@@ -896,7 +915,7 @@ impl Innen {
                 if q.hat_kugeln() {
                     z.push("Messkugeln sind nur in der Einzelansicht zu sehen".into());
                 }
-                if matches!(q.werkzeug(), Werkzeug::Messen | Werkzeug::Kugel) {
+                if q.werkzeug().misst() {
                     z.push("Messen geht noch nur in der Einzelansicht".into());
                 }
             }
@@ -995,7 +1014,6 @@ impl Innen {
             Rolle::Mip => format!("{}-MIP", serie.modalitaet),
             _ => serie.modalitaet.clone(),
         };
-        let [r, u] = f.achsen();
         let (titel, buchstabe) = name(f.plan.ebene);
         if f.ist_mip() {
             let w = f.gezeigt.get();
@@ -1008,7 +1026,7 @@ impl Innen {
             };
             kopf += &format!("\n{seite}{}°", zahl(w));
         } else if let Some((schnitt, _)) = bild.as_ref() {
-            kopf += &format!("\n{titel}, {buchstabe} {} mm", komma(skalar(schnitt.ort, kreuz(r, u)), 1));
+            kopf += &format!("\n{titel}, {buchstabe} {} mm", komma(lage(f.plan.ebene, schnitt.ort), 1));
             if f.volumen().is_some_and(|v| !echt(&v, schnitt)) {
                 kopf += "\ninterpoliert";
             }
@@ -1076,6 +1094,7 @@ impl Innen {
             self.flecken.borrow_mut().extend(fleck);
         }
         if q.beschriftung() && bild.is_some() {
+            let [r, u] = f.achsen();
             let lage = Lage { ort: [0.0; 3], rechts: r, unten: u };
             let [li, re, ob, un] = lage.raender();
             // Oben und unten steht Text in den Ecken; diese beiden liegen deshalb etwas tiefer und höher
@@ -1118,7 +1137,8 @@ impl Innen {
         // Bis zum Ende der längsten Serie der Gruppe, denn dort zeigt noch ein anderes Feld etwas
         let grenzen = gruppe.iter().filter(|j| !felder[**j].ist_mip()).filter_map(|j| felder[*j].volumen()).map(|v| (spanne(&v, n), schichtabstand(&v, n) / 2.0));
         let (a, z) = grenzen.fold((f64::INFINITY, f64::NEG_INFINITY), |g, (s, h)| (g.0.min(s.0 + h), g.1.max(s.1 - h)));
-        // Im Bild nach unten heißt auf axialen Bildern fußwärts
+        // Axial nach unten heißt fußwärts, koronar nach hinten, sagittal nach rechts: wie in den drei Ebenen
+        let um = if felder[i].plan.ebene == Ebene::Axial { um } else { -um };
         let ziel = (von - um * schritt).clamp(a.min(z), z.max(a));
         let d = ziel - skalar(b.punkt, n);
         b.punkt = std::array::from_fn(|k| b.punkt[k] + n[k] * d);
@@ -1699,18 +1719,17 @@ impl Felder {
         (0..i.felder.borrow().len())
             .map(|k| {
                 let f = &i.felder.borrow()[k];
-                let [r, u] = f.achsen();
                 Feldzustand {
                     serie: f.serie.get(),
                     blick: f.blick.get(),
-                    tiefe: f.bild.borrow().as_ref().filter(|_| !f.ist_mip()).map(|b| skalar(b.0.ort, kreuz(r, u))),
+                    tiefe: f.bild.borrow().as_ref().filter(|_| !f.ist_mip()).map(|b| lage(f.plan.ebene, b.0.ort)),
                     wert: zeiger.filter(|(j, _)| i.gruppe(*j).contains(&k)).and_then(|(j, ort)| i.wert(k, j, ort)),
                     fenster: i.fenster(f, f).map(|x| x.0),
                     je_mm: i.ausschnitt(k).map_or(0.0, |a| a.1),
                     hinweise: i.hinweise(k),
                     gekoppelt: i.gruppe(k).len() > 1,
                     farbe: f.oberster().farbe.get(),
-                    auflage: f.auflage.as_ref().map(|a| (a.serie.get(), i.fenster(f, a).map(|x| x.0), a.bild.borrow().as_ref().map(|b| skalar(b.0.ort, kreuz(r, u))))),
+                    auflage: f.auflage.as_ref().map(|a| (a.serie.get(), i.fenster(f, a).map(|x| x.0), a.bild.borrow().as_ref().map(|b| lage(f.plan.ebene, b.0.ort)))),
                 }
             })
             .collect()
@@ -1967,7 +1986,6 @@ impl Felder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mpr::Ebene;
     use crate::volumen::Gitter;
 
     fn volumen(ort_z: f64, schritt_z: f64, n: usize) -> Volumen {

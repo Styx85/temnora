@@ -147,11 +147,15 @@ pub struct Start {
     pub deckkraft: f64,
     /// Schichtdicke der MPR beim CT in mm
     pub mpr_dicke: f64,
+    /// Bilder je Sekunde beim Abspielen einer Serie, eins aus `FILM`
+    pub film: f64,
 }
+
+pub const FILM: [f64; 9] = [1.0, 2.0, 5.0, 8.0, 10.0, 15.0, 20.0, 25.0, 30.0];
 
 impl Default for Start {
     fn default() -> Self {
-        Start { pet: Fenster::bis(5.0), farbe_pet: Farbe::Grau, farbe_spect: Farbe::Grau, farbe_fusion: Farbe::Glut, deckkraft: 0.5, mpr_dicke: 3.0 }
+        Start { pet: Fenster::bis(5.0), farbe_pet: Farbe::Grau, farbe_spect: Farbe::Grau, farbe_fusion: Farbe::Glut, deckkraft: 0.5, mpr_dicke: 3.0, film: 10.0 }
     }
 }
 
@@ -234,6 +238,9 @@ impl Belegung {
         neu(b, "werkzeug::blaettern", "Blättern", &["s"]);
         neu(b, "werkzeug::verschieben", "Verschieben", &["v"]);
         neu(b, "werkzeug::messen", "Strecke messen", &["m"]);
+        neu(b, "werkzeug::ellipse", "Ellipse messen", &["o"]);
+        neu(b, "werkzeug::rechteck", "Rechteck messen", &["q"]);
+        neu(b, "werkzeug::winkel", "Winkel messen", &["<Shift>w"]);
         neu(b, "werkzeug::kugel", "Messkugel", &["k"]);
         let b = "Ansicht";
         neu(b, "einpassen", "Einpassen", &["f"]);
@@ -243,6 +250,9 @@ impl Belegung {
         neu(b, "weich", "Weich vergrößern", &["n"]);
         neu(b, "beschriftung", "Beschriftung", &["t"]);
         neu(b, "patient", "Patientendaten im Bild", &["p"]);
+        neu(b, "mip-film", "Film: Serie abspielen, MIP drehen", &["x"]);
+        neu(b, "film-schneller", "Film schneller", &["period"]);
+        neu(b, "film-langsamer", "Film langsamer", &["comma"]);
         neu(b, "leiste", "Serienliste", &["F9"]);
         neu(b, "messungen-loeschen", "Messungen im Bild löschen", &["Delete"]);
         let b = "Mehrere Felder";
@@ -251,7 +261,6 @@ impl Belegung {
         }
         neu(b, "kopplung", "Felder koppeln", &["g"]);
         neu(b, "kopplung-erzwingen", "Auch ohne gemeinsames Bezugssystem koppeln", &[]);
-        neu(b, "mip-film", "MIP drehen", &["x"]);
         neu(b, "deckkraft-mehr", "Überlagerung kräftiger", &["plus", "KP_Add"]);
         neu(b, "deckkraft-weniger", "Überlagerung schwächer", &["minus", "KP_Subtract"]);
         for d in [25, 50, 75, 100] {
@@ -294,6 +303,7 @@ impl Belegung {
         neu(b, "dateien", "Dateien öffnen", &["<Control><Shift>o"]);
         neu(b, "pacs", "Aus PACS öffnen", &["<Control>p"]);
         neu(b, "pet-angaben", "Angaben zur PET-Serie", &["<Control>e"]);
+        neu(b, "dicom-felder", "Alle DICOM-Felder des Bildes", &["<Control>i"]);
         neu(b, "pet-aufnahme", "Aufnahme der PET-Serie", &["<Control><Shift>e"]);
         neu(b, "einstellungen", "Einstellungen", &["<Control>comma"]);
         neu(b, "info", "Info zu Tomela", &[]);
@@ -439,6 +449,9 @@ impl Belegung {
         if a.mpr_dicke != b.mpr_dicke {
             d.set_double("start", "mpr-dicke", a.mpr_dicke);
         }
+        if a.film != b.film {
+            d.set_double("start", "film", a.film);
+        }
         for (i, e) in self.eigene.iter().enumerate() {
             setze_liste(&d, "anordnungen", &format!("{i:03}"), &e.liste());
         }
@@ -504,6 +517,9 @@ impl Belegung {
         }
         if let Ok(x) = d.double("start", "mpr-dicke") && (0.0..=80.0).contains(&x) {
             neu.start.mpr_dicke = x;
+        }
+        if let Ok(x) = d.double("start", "film") && FILM.contains(&x) {
+            neu.start.film = x;
         }
         for k in namen("plaetze") {
             if let (Some(p), [ct, pet]) = (neu.plaetze.get_mut(&k), liste("plaetze", &k).as_slice()) {
@@ -782,7 +798,7 @@ mod tests {
         b.ct.push(CtFenster { id: "eigen-1".into(), name: "Felsenbein; fein".into(), fenster: Fenster { mitte: 600.0, breite: 4000.5 } });
         b.pet.push(Fenster { mitte: 3.0, breite: 4.0 });
         b.plaetze.insert("vorgabe-8".into(), Platz { ct: Some("eigen-1".into()), pet: gueltig(1.0, 5.0) });
-        b.start = Start { pet: Fenster::bis(7.0), farbe_pet: Farbe::Glut, farbe_spect: Farbe::RegenbogenRot, farbe_fusion: Farbe::Stahl, deckkraft: 0.75, mpr_dicke: 5.0 };
+        b.start = Start { pet: Fenster::bis(7.0), farbe_pet: Farbe::Glut, farbe_spect: Farbe::RegenbogenRot, farbe_fusion: Farbe::Stahl, deckkraft: 0.75, mpr_dicke: 5.0, film: 25.0 };
         let f = anordnung::Eigene { id: "eigen-3".into(), name: "Meine; erste".into(), raster: 1, felder: vec![(anordnung::Rolle::Pet, crate::mpr::Ebene::Koronar), (anordnung::Rolle::Fusion, crate::mpr::Ebene::Axial)] };
         b.eigene.push(f);
         b.beginn_petct = "eigen-3".into();

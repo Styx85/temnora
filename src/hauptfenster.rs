@@ -166,6 +166,7 @@ impl Teile {
         if let Some(a) = self.schalter("mpr") {
             a.set_state(&an.to_variant());
         }
+        self.ansicht.halte_film_an();
         self.mpr.setze_an(an);
     }
 
@@ -185,7 +186,7 @@ impl Teile {
             ("deckkraft", felder),
             ("deckkraft-mehr", felder),
             ("deckkraft-weniger", felder),
-            ("mip-film", felder),
+            ("mip-film", s.is_some()),
         ] {
             if let Some(a) = self.schalter(name) {
                 a.set_enabled(an);
@@ -253,6 +254,7 @@ impl Teile {
         if serien.is_empty() {
             return;
         }
+        self.ansicht.halte_film_an();
         let gleiche = self.anordnung.borrow().as_ref().is_some_and(|a| a.id == id);
         // Vom aktiven Feld oder der MPR aus weiter: Das Einzelbild kennt danach Serie und Ort
         let aus_feld = self.felder.aktiv();
@@ -326,6 +328,9 @@ impl Hauptfenster {
             ("blaettern", "Blättern: Taste halten und senkrecht ziehen", "tomela-blaettern-symbolic"),
             ("verschieben", "Verschieben", "tomela-verschieben-symbolic"),
             ("messen", "Strecke messen", "tomela-messen-symbolic"),
+            ("ellipse", "Ellipse: Mittelwert, Streuung, Fläche", "tomela-ellipse-symbolic"),
+            ("rechteck", "Rechteck: Mittelwert, Streuung, Fläche", "tomela-rechteck-symbolic"),
+            ("winkel", "Winkel: ersten Schenkel ziehen, dann das Ende des zweiten anklicken", "tomela-winkel-symbolic"),
             ("kugel", "Messkugel: von der Mitte nach außen ziehen", "tomela-kugel-symbolic"),
         ] {
             let k = gtk::ToggleButton::builder().icon_name(bild).build();
@@ -350,6 +355,8 @@ impl Hauptfenster {
         ans.append(Some("Messungen im Bild löschen"), Some("win.messungen-loeschen"));
         ans.append(Some("Angaben zur PET-Serie …"), Some("win.pet-angaben"));
         ans.append(Some("Aufnahme der PET-Serie …"), Some("win.pet-aufnahme"));
+        ans.append(Some("Alle DICOM-Felder des Bildes …"), Some("win.dicom-felder"));
+        ans.append(Some("Film: Serie abspielen, MIP drehen"), Some("win.mip-film"));
         ans.append(Some("Vollbild"), Some("win.vollbild"));
         ans.append(Some("Beschriftung"), Some("win.beschriftung"));
         ans.append(Some("Weich vergrößern"), Some("win.weich"));
@@ -374,7 +381,6 @@ impl Hauptfenster {
         }
         let farbig = gio::Menu::new();
         farbig.append_submenu(Some("Deckkraft der Überlagerung"), &deckkraft);
-        farbig.append(Some("MIP drehen"), Some("win.mip-film"));
         anordnungen.append_section(None, &farbig);
         menue.append_submenu(Some("Farbtabelle (PET, Szintigrafie)"), &farben);
         menue.append_submenu(Some("Mehrere Felder"), &anordnungen);
@@ -519,6 +525,7 @@ impl Hauptfenster {
             let (Some(app), Some(t)) = (app.upgrade(), t.upgrade()) else { return false };
             belegung::wende_an(&app);
             t.mpr.einstellungen_geaendert();
+            t.ansicht.film_neu_takten();
             for (w, text, id) in &tipps {
                 if let Some(w) = w.upgrade() {
                     w.set_tooltip_text(Some(&mit_taste(text, id)));
@@ -720,6 +727,9 @@ impl Hauptfenster {
             a.set_state(p);
             s.setze_werkzeug(match p.str() {
                 Some("messen") => Werkzeug::Messen,
+                Some("ellipse") => Werkzeug::Ellipse,
+                Some("rechteck") => Werkzeug::Rechteck,
+                Some("winkel") => Werkzeug::Winkel,
                 Some("kugel") => Werkzeug::Kugel,
                 Some("verschieben") => Werkzeug::Verschieben,
                 Some("blaettern") => Werkzeug::Blaettern,
@@ -797,8 +807,47 @@ impl Hauptfenster {
         });
         self.0.fenster.add_action(&deckt);
         self.aktion("mip-film", |h| {
-            if !h.0.felder.film() && !h.0.felder.ist_leer() {
+            if h.0.mpr_an() {
+                h.0.hinweis("Den Film gibt es im Einzelbild und für die MIP");
+            } else if h.0.felder.ist_leer() {
+                if !h.0.ansicht.film() {
+                    h.0.hinweis("Die Serie hat nur ein Bild");
+                }
+            } else if !h.0.felder.film() {
                 h.0.hinweis(&mit_taste("Der Film braucht ein Feld mit MIP", "anordnung::alles"));
+            }
+        });
+        for (name, um) in [("film-schneller", 1), ("film-langsamer", -1)] {
+            self.aktion(name, move |h| {
+                let ist = belegung::mit(|b| b.start.film);
+                let i = belegung::FILM.iter().position(|x| *x >= ist).unwrap_or(0) as i32;
+                let neu = belegung::FILM[(i + um).clamp(0, belegung::FILM.len() as i32 - 1) as usize];
+                if let Err(e) = belegung::aendere(|b| b.start.film = neu) {
+                    h.0.hinweis(&e);
+                }
+                h.0.hinweis(&format!("Film: {neu} Bilder je Sekunde"));
+            });
+        }
+        self.aktion("dicom-felder", |h| {
+            let t = &h.0;
+            // Gehaltene Tasten wiederholen sich
+            if t.fenster.visible_dialog().is_some() {
+                return;
+            }
+            let z = t.ansicht.zustand();
+            // In Feldern und den drei Ebenen die Schicht, die dem gewählten Ort am nächsten liegt
+            let ort = t.felder.aktive_auflage().zip(t.felder.aktiv().map(|a| a.1.punkt)).or_else(|| z.serie.filter(|_| t.mpr_an() && t.mpr.zustand().fertig).map(|s| (s, t.mpr.zustand().punkt)));
+            let serien = t.serien.borrow();
+            let bild = match ort {
+                Some((s, p)) => serien.get(s).and_then(|s| {
+                    let weit = |b: &modell::BildRef| b.lage.map_or(f64::INFINITY, |l| crate::geometrie::skalar(std::array::from_fn(|k| p[k] - l.ort[k]), l.normale()).abs());
+                    s.bilder.iter().min_by(|a, b| weit(a).total_cmp(&weit(b))).map(|b| (s, b))
+                }),
+                None => z.serie.and_then(|s| serien.get(s)).and_then(|s| Some((s, s.bilder.get(z.gezeigt.unwrap_or(z.index))?))),
+            };
+            if let Some((s, b)) = bild {
+                let nr = b.nummer.map_or(String::new(), |n| format!(" · Bild {n}"));
+                crate::dateifelder::zeige(&t.fenster, b.pfad.clone(), &format!("{}{nr}", s.name));
             }
         });
         for (name, um) in [("deckkraft-mehr", 0.1), ("deckkraft-weniger", -0.1)] {
