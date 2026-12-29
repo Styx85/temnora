@@ -335,10 +335,6 @@ impl Innen {
         let ort = |j: usize| self.soll(j).map(|s| self.auf_flaeche(j, &s, self.punkt.get()));
         let vor: [_; 3] = std::array::from_fn(ort);
         self.achsen.set(a);
-        // Neben der Aufnahme könnte eine gedrehte Ebene sie sonst ganz verfehlen
-        if let Some(v) = &*self.volumen.borrow() {
-            self.punkt.set(kreuzpunkt(v, self.punkt.get(), &a));
-        }
         // Vergrößert soll der Punkt auf dem Bildschirm stehen bleiben, statt aus dem Bild zu wandern
         for (j, vor) in vor.into_iter().enumerate() {
             let f = &self.felder[j];
@@ -407,7 +403,7 @@ impl Innen {
                 s.append_color(&gdk::RGBA::new(0.3, 0.3, 0.3, 1.0), &graphene::Rect::new(r.0 as f32, r.1 as f32, r.2 as f32, r.3 as f32));
             }
             if q.beschriftung() {
-                let mut links: Vec<String> = self.zeigertext().into_iter().collect();
+                let mut links: Vec<String> = self.zeigertext().map(|t| t.replace(" (", "\n(")).into_iter().collect();
                 // In eigener Zeile, sonst verdeckt es die Seitenangabe unten
                 let zusatz = q.fenster_zusatz().trim();
                 if let Some((f, _)) = self.grau.get() {
@@ -552,7 +548,10 @@ impl Innen {
                 p.set_wrap(gtk::pango::WrapMode::WordChar);
                 let (tw, _) = p.pixel_size();
                 p.set_width(tw * gtk::pango::SCALE);
-                schriftzug(s, &p, (fx + fw - 10.0 - tw as f64) as f32, (fy + 10.0) as f32, &gdk::RGBA::new(0.95, 0.95, 0.95, 1.0));
+                // Neben dem Titel nur, wenn beides Platz hat: Hinweise zu den Seiten dürfen nie verdeckt sein
+                let (kw, kh) = o.create_pango_layout(Some(&kopf)).pixel_size();
+                let tiefer = if (kw + tw) as f64 + 40.0 > fw { kh as f64 + 14.0 } else { 0.0 };
+                schriftzug(s, &p, (fx + fw - 10.0 - tw as f64) as f32, (fy + 10.0 + tiefer) as f32, &gdk::RGBA::new(0.95, 0.95, 0.95, 1.0));
             }
         }
     }
@@ -804,6 +803,11 @@ impl MprAnsicht {
             z.connect_drag_end(move |g, _, _| {
                 let Some(a) = a.upgrade() else { return };
                 let (_, was, _, weit) = st.get();
+                // Neben der Aufnahme könnte eine gedrehte Ebene sie ganz verfehlen. Erst am Ende holen, sonst spränge
+                // das Kreuz unter der Hand weg
+                if matches!(was, Ziehen::Drehen) {
+                    a.imp().setze_punkt(a.imp().punkt.get());
+                }
                 // Am Griff nie: Der Punkt spränge sonst beim feinen Drehen dorthin
                 if taste == gdk::BUTTON_PRIMARY && !weit && !matches!(was, Ziehen::Drehen) {
                     let p = g.start_point().unwrap_or_default();

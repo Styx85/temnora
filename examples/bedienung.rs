@@ -312,7 +312,7 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
 
     // PET: Bett 1 bis Bild 30, die Läsion mit SUV 6 liegt über der Bettgrenze bei Bild 31
     let vorher = h.serien();
-    let mut pet = daten.into_os_string();
+    let mut pet = daten.clone().into_os_string();
     pet.push("-pet");
     h.lade(vec![pet.into()]);
     bis(20.0, || !std::sync::Arc::ptr_eq(&vorher, &h.serien()) && geladen()).await;
@@ -577,6 +577,19 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     e.taste(gdk::Key::Delete).await;
     p.pruefe("Entf in der MPR löscht keine verdeckte Messung", z().messungen.len() == 1, &z().messungen);
     e.taste(gdk::Key::r).await;
+
+    // Ein geschlossenes Fenster gibt seine Bilder frei, auch mit offener MPR
+    let zweites = Hauptfenster::neu(&f.application().and_downcast::<adw::Application>().expect("Anwendung"));
+    zweites.fenster().present();
+    zweites.lade(vec![daten.clone()]);
+    bis(10.0, || !zweites.serien().is_empty()).await;
+    gtk::prelude::WidgetExt::activate_action(zweites.fenster(), "win.mpr", None).expect("Aktion");
+    bis(5.0, || zweites.mpr().zustand().fertig).await;
+    let (serien, fenster) = (std::sync::Arc::downgrade(&zweites.serien()), zweites.fenster().downgrade());
+    zweites.fenster().close();
+    drop(zweites);
+    p.pruefe("Geschlossenes Fenster gibt Bilder frei", bis(5.0, || serien.upgrade().is_none()).await, &serien.strong_count());
+    p.pruefe("Geschlossenes Fenster verschwindet selbst", bis(5.0, || fenster.upgrade().is_none()).await, &"noch da");
 }
 
 fn main() -> glib::ExitCode {

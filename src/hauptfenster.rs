@@ -513,24 +513,24 @@ impl Hauptfenster {
         });
         self.0.fenster.add_controller(ziel);
 
-        // Laufendes Einlesen beim Schließen beenden
-        let t = Rc::downgrade(&self.0);
+        // Das Fenster hält seine Teile selbst am Leben. Loslassen beim Schließen, nicht erst bei „destroy“: Das kommt
+        // erst nach dem letzten Verweis, also nie.
+        let halten = RefCell::new(Some(self.0.clone()));
         self.0.fenster.connect_close_request(move |_| {
-            if let Some(t) = t.upgrade() {
-                t.abbruch.borrow().store(true, Ordering::Relaxed);
+            if let Some(t) = halten.take() {
+                // Laufendes Einlesen beenden; sein Ergebnis zählt nicht mehr
+                Hauptfenster(t.clone()).neuer_lauf();
                 if let Some(p) = t.pacs.get() {
                     p.beende();
                 }
-            }
-            glib::Propagation::Proceed
-        });
-        // Das Fenster hält seine Teile selbst am Leben
-        let halten = RefCell::new(Some(self.0.clone()));
-        self.0.fenster.connect_destroy(move |_| {
-            if let Some(t) = halten.take() {
                 // Patientendaten sofort entfernen, auch wenn noch jemand auf das Fenster verweist
                 t.ordner.take();
+                t.serien.take();
+                t.vorschau.take();
+                t.mpr.setze_an(false);
+                t.ansicht.setze_serien(Arc::default());
             }
+            glib::Propagation::Proceed
         });
     }
 
