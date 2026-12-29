@@ -4,7 +4,6 @@ use super::*;
 use crate::geometrie::{V3, skalar};
 use crate::voi::{Abgrenzung, Kugel, Messung, messe};
 use crate::volumen::Volumen;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Ergebnis = Result<Messung, String>;
 
@@ -30,7 +29,8 @@ pub struct Stand {
     /// Ergebnisse mit den Kugeln und der Abgrenzung, zu denen sie gehören
     ergebnisse: RefCell<Vec<(Kugel, Abgrenzung, Ergebnis)>>,
     laden: RefCell<Laden>,
-    abbruch: RefCell<Arc<AtomicBool>>,
+    /// Wartet auf das Volumen; Abbrechen beendet auch das Laden, wenn es sonst niemand braucht
+    wartet: RefCell<Option<glib::JoinHandle<()>>>,
     art: Cell<Abgrenzung>,
     rechnet: Cell<bool>,
     griff: Cell<Option<Griff>>,
@@ -44,7 +44,7 @@ impl Default for Stand {
             je_serie: RefCell::default(),
             ergebnisse: RefCell::default(),
             laden: RefCell::default(),
-            abbruch: RefCell::default(),
+            wartet: RefCell::default(),
             art: Cell::new(Abgrenzung::Alles),
             rechnet: Cell::default(),
             griff: Cell::default(),
@@ -143,7 +143,9 @@ impl Innen {
     /// Beim Wechsel der Serie: Speicher freigeben, laufendes Laden beenden
     pub(super) fn kugeln_serie_gewechselt(&self) {
         let k = &self.kugeln;
-        k.abbruch.replace(Arc::default()).store(true, Ordering::Relaxed);
+        if let Some(w) = k.wartet.take() {
+            w.abort();
+        }
         k.laden.replace(Laden::Nicht);
         k.ergebnisse.borrow_mut().clear();
         k.griff.set(None);
@@ -192,24 +194,26 @@ impl Innen {
 
     fn lade_volumen(&self) {
         let k = &self.kugeln;
-        let Some(serie) = self.serie.get().and_then(|s| self.serie_mit_eigenen(s)) else { return };
+        let Some(serie) = self.serie.get() else { return };
+        let (serien, eigene) = (self.serien.borrow().clone(), self.eigene.borrow().get(&serie).copied().unwrap_or_default());
         k.laden.replace(Laden::Laeuft);
-        let abbruch = Arc::new(AtomicBool::new(false));
-        k.abbruch.replace(abbruch.clone()).store(true, Ordering::Relaxed);
         let schwach = self.obj().downgrade();
-        let fertig = abbruch.clone();
-        glib::spawn_future_local(async move {
-            let r = gio::spawn_blocking(move || Volumen::lade(&serie, &abbruch, |_, _| {})).await;
-            let Some(a) = schwach.upgrade().filter(|_| !fertig.load(Ordering::Relaxed)) else { return };
+        let wartet = glib::spawn_future_local(async move {
+            let r = crate::vorrat::hole(&serien, serie, eigene).await;
+            let Some(a) = schwach.upgrade() else { return };
             let i = a.imp();
+            // Ab hier ist nichts mehr abzubrechen
+            i.kugeln.wartet.take();
             i.kugeln.laden.replace(match r {
-                Ok(Ok(v)) => Laden::Fertig(Arc::new(v)),
-                Ok(Err(e)) => Laden::Fehler(format!("{e:#}")),
-                Err(_) => Laden::Fehler("Bilddaten beschädigt".into()),
+                Ok(v) => Laden::Fertig(v),
+                Err(e) => Laden::Fehler(e),
             });
             i.melde();
             i.miss_kugeln();
         });
+        if let Some(alt) = k.wartet.replace(Some(wartet)) {
+            alt.abort();
+        }
     }
 
     /// Rechnet neben der Oberfläche; Ergebnisse überholter Kugeln werden nie angezeigt

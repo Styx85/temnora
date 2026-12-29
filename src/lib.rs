@@ -22,5 +22,6 @@ pub mod tags;
 pub mod testdaten;
 pub mod voi;
 pub mod volumen;
+pub mod vorrat;
 pub mod zahlen;
 pub mod zwischenspeicher;
