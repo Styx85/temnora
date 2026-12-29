@@ -459,7 +459,7 @@ impl Innen {
             return;
         };
         let (l, ob, je) = self.abbildung(i, schnitt);
-        let weich = q.zeigt_weich();
+        let weich = q.weich();
         let k = if weich { crate::farbe::feinheit(je * schnitt.punkt[0], schnitt.masse) } else { 1 };
         if feld.feinheit.replace(k) != k {
             feld.textur.replace(None);
@@ -469,7 +469,7 @@ impl Innen {
             .borrow_mut()
             .get_or_insert_with(|| {
                 let [b, h] = schnitt.masse;
-                let g = glib::Bytes::from_owned(crate::farbe::verfeinere_grau(grau(werte, fenster, dunkelt), [b, h], k));
+                let g = glib::Bytes::from_owned(grau(&crate::farbe::verfeinere(werte, [b, h], k), fenster, dunkelt));
                 gdk::MemoryTexture::new((b * k) as i32, (h * k) as i32, gdk::MemoryFormat::G8, &g, b * k).upcast()
             })
             .clone();
@@ -764,7 +764,8 @@ impl MprAnsicht {
                 let Some(f) = i.feld_bei((x, y)) else { return st.set((0, Ziehen::Nichts, (0.0, 0.0), true)) };
                 let was = match taste {
                     gdk::BUTTON_SECONDARY => Ziehen::Zoomen,
-                    gdk::BUTTON_MIDDLE => Ziehen::Verschieben,
+                    gdk::BUTTON_MIDDLE if strg => Ziehen::Verschieben,
+                    gdk::BUTTON_MIDDLE => Ziehen::Blaettern,
                     _ => {
                         // Abstand zu jeder Linie, denn sie können schräg liegen
                         let nah = i.kreuz_auf_flaeche(f).map_or([false; 2], |(kx, ky)| {

@@ -51,7 +51,7 @@ pub struct Innen {
     textur: RefCell<Option<gdk::Texture>>,
     /// Um so viel feiner ist `textur` gerechnet
     feinheit: Cell<usize>,
-    /// Bilder der Nuklearmedizin weich vergrößern
+    /// Weich vergrößern statt einzelne Bildpunkte zu zeigen
     weich: Cell<bool>,
     /// Vom Benutzer eingestelltes Fenster, gilt für die ganze Serie; in SUV, wenn es einen gibt, sonst in Messwerten
     eigenes: Cell<Option<Fenster>>,
@@ -330,7 +330,7 @@ impl Innen {
         s.append_color(&gdk::RGBA::BLACK, &graphene::Rect::new(0.0, 0.0, w, h));
         if let (Some(b), Some((l, ob, sx, sy))) = (self.bild.borrow().as_ref(), self.abbildung()) {
             let f = self.fenster();
-            let weich = self.weich.get() && self.nuklear();
+            let weich = self.weich.get();
             let k = if weich { crate::farbe::feinheit(sx.max(sy), [b.breite, b.hoehe]) } else { 1 };
             if self.feinheit.replace(k) != k {
                 self.textur.replace(None);
@@ -342,8 +342,7 @@ impl Innen {
                 (b.breite as f64 * sx) as f32,
                 (b.hoehe as f64 * sy) as f32,
             );
-            // Stark vergrößert die einzelnen Bildpunkte zeigen statt sie zu verwischen; das grobe Raster von PET und SPECT
-            // stört dagegen nur
+            // Ohne weiche Darstellung stark vergrößert die einzelnen Bildpunkte zeigen statt sie zu verwischen
             let filter = if sx > 8.0 && !weich { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
             s.append_scaled_texture(&t, filter, &r);
             self.zeichne_messungen(s, b, (l, ob, sx, sy));
@@ -432,6 +431,11 @@ impl Innen {
         }
 
         self.text(s, &links.join("\n"), 0.0, 1.0, &weiss);
+        if let Some(f) = self.fenster_anzeige().filter(|_| !matches!(b.pixel, crate::bild::Pixel::Rgb(_))) {
+            let o = self.obj();
+            let einheit = if self.suv_faktor().is_some() { "SUV" } else { &b.einheit };
+            farbskala(&*o, s, (0.0, 0.0, o.width() as f64, o.height() as f64), 64.0, f, crate::farbe::Farbe::Grau, b.dunkelt(self.umkehren.get()), einheit);
+        }
         if let Some([li, re, ob, un]) = b.raender() {
             self.text(s, &li, 0.0, 0.5, &gelb);
             self.text(s, &re, 1.0, 0.5, &gelb);
@@ -510,6 +514,45 @@ pub(crate) fn schriftzug(s: &gtk::Snapshot, p: &pango::Layout, x: f32, y: f32, f
         s.append_layout(p, f);
         s.restore();
     }
+}
+
+/// Farbskala rechts unten in dieser Fläche, `ab` Punkte über ihrem Rand. Liefert, wo sie samt Beschriftung liegt.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn farbskala(o: &impl IsA<gtk::Widget>, s: &gtk::Snapshot, (x, y, w, h): (f64, f64, f64, f64), ab: f64, fe: Fenster, farbe: crate::farbe::Farbe, dunkelt: bool, einheit: &str) -> Option<(f64, f64, f64, f64)> {
+    let (hoehe, breite) = ((h * 0.38).min(300.0).round(), 20.0);
+    if hoehe < 60.0 || w < 160.0 {
+        return None;
+    }
+    let stufen: Vec<f32> = (0..256).rev().map(|i| i as f32).collect();
+    let g = glib::Bytes::from_owned(crate::farbe::faerbe(&stufen, Fenster { mitte: 127.5, breite: 255.0 }, dunkelt, farbe, false));
+    let t = gdk::MemoryTexture::new(1, 256, gdk::MemoryFormat::R8g8b8a8, &g, 4);
+    let (l, ob) = ((x + w - breite - 12.0).round(), (y + h - hoehe - ab).round());
+    let hell = gdk::RGBA::new(0.95, 0.95, 0.95, 1.0);
+    // Der Rahmen hält eine weiße Skala vor weißem PET sichtbar
+    s.append_color(&gdk::RGBA::new(0.4, 0.4, 0.4, 1.0), &graphene::Rect::new(l as f32 - 1.0, ob as f32 - 1.0, breite as f32 + 2.0, hoehe as f32 + 2.0));
+    s.append_texture(&t, &graphene::Rect::new(l as f32, ob as f32, breite as f32, hoehe as f32));
+    let teile = if hoehe >= 150.0 { 4 } else { 2 };
+    let mut weit = 0.0f64;
+    for i in 0..=teile {
+        let anteil = i as f64 / teile as f64;
+        let p = o.create_pango_layout(Some(&skalenwert(fe.oben() - fe.breite * anteil)));
+        let (tw, th) = p.pixel_size();
+        let hier = ob + hoehe * anteil;
+        s.append_color(&hell, &graphene::Rect::new(l as f32 - 6.0, hier as f32 - 0.5, 5.0, 1.0));
+        schriftzug(s, &p, (l - 12.0 - tw as f64) as f32, (hier - th as f64 / 2.0) as f32, &hell);
+        weit = weit.max(tw as f64);
+    }
+    let p = o.create_pango_layout(Some(einheit));
+    let (tw, th) = p.pixel_size();
+    schriftzug(s, &p, (l + breite - tw as f64) as f32, (ob - 14.0 - th as f64) as f32, &hell);
+    let links = l - 16.0 - weit.max(tw as f64 - breite);
+    Some((links, ob - 16.0 - th as f64, l + breite + 6.0 - links, hoehe + 26.0 + th as f64))
+}
+
+/// So viele Stellen wie nötig, damit Zwischenwerte wie 1,25 stimmen
+fn skalenwert(v: f64) -> String {
+    let v = if v.abs() < 1e-9 { 0.0 } else { v };
+    (0..=2).find(|d| (v * 10f64.powi(*d) - (v * 10f64.powi(*d)).round()).abs() < 1e-6).map_or_else(|| zahl(v), |d| komma(v, d as usize))
 }
 
 fn skaliere(f: Fenster, q: f64) -> Fenster {
@@ -878,11 +921,6 @@ impl Ansicht {
         self.imp().weich.get()
     }
 
-    /// Gilt für die gezeigte Serie die weiche Vergrößerung?
-    pub(crate) fn zeigt_weich(&self) -> bool {
-        self.weich() && self.imp().nuklear()
-    }
-
     pub fn setze_patient(&self, an: bool) {
         self.imp().patient_zeigen.set(an);
         self.queue_draw();
@@ -965,7 +1003,7 @@ impl Ansicht {
         });
         self.add_controller(doppelt);
 
-        // Links: gewähltes Werkzeug, Mitte: verschieben, rechts: zoomen
+        // Links: gewähltes Werkzeug, Mitte: blättern (mit Strg verschieben), rechts: zoomen
         for taste in [gdk::BUTTON_PRIMARY, gdk::BUTTON_MIDDLE, gdk::BUTTON_SECONDARY] {
             let z = gtk::GestureDrag::new();
             z.set_button(taste);
@@ -995,13 +1033,18 @@ impl Ansicht {
                 let (dx, dy) = (x - vx, y - vy);
                 let start = g.start_point().unwrap_or_default();
                 match (taste, i.werkzeug.get()) {
-                    (gdk::BUTTON_PRIMARY, w) if w == Werkzeug::Blaettern || strg_u.get() && matches!(w, Werkzeug::Fenstern | Werkzeug::Verschieben) => {
+                    (gdk::BUTTON_MIDDLE, _) if strg_u.get() => {
+                        let v = i.versatz.get();
+                        i.versatz.set((v.0 + dx, v.1 + dy));
+                        a.queue_draw();
+                    }
+                    (t, w) if t == gdk::BUTTON_MIDDLE || t == gdk::BUTTON_PRIMARY && w == Werkzeug::Blaettern || t == gdk::BUTTON_PRIMARY && strg_u.get() && matches!(w, Werkzeug::Fenstern | Werkzeug::Verschieben) => {
                         let summe = i.rad.get() + dy / ziehweg(i.anzahl() as f64, a.height() as f64);
                         i.rad.set(summe - summe.trunc());
                         a.blaettere(summe.trunc() as i64);
                     }
                     (gdk::BUTTON_SECONDARY, _) => i.zoome((-dy / 150.0).exp(), start),
-                    (gdk::BUTTON_MIDDLE, _) | (_, Werkzeug::Verschieben) => {
+                    (_, Werkzeug::Verschieben) => {
                         let v = i.versatz.get();
                         i.versatz.set((v.0 + dx, v.1 + dy));
                         a.queue_draw();
@@ -1041,6 +1084,11 @@ impl Ansicht {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skala_zeigt_genaue_zwischenwerte() {
+        assert_eq!([0.0, 1.25, 2.5, 3.75, -160.0, 0.75, 1.0 / 3.0].map(skalenwert), ["0", "1,25", "2,5", "3,75", "-160", "0,75", "0,333"]);
+    }
 
     #[test]
     fn zahlen_mit_gueltigen_stellen() {

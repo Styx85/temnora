@@ -181,8 +181,11 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
 - PET und andere Bilder der Nuklearmedizin (NM): Mit der Maus wandert nur die obere Grenze, die untere bleibt auf 0 oder
   auf dem Wert, der von Hand eingegeben wurde (H)
 - F5 bis F8 schalten feste Fenster: im CT Weichteil, Lunge, Knochen, Leber, im PET SUV 0 bis 3, 5, 10, 15
-- PET und NM werden für die Anzeige weich vergrößert (N schaltet um): kubisch in den Messwerten, vor dem Einfärben, nie über
-  oder unter die benachbarten Messpunkte. Zeigerwert und Messungen kommen weiter aus den Messpunkten
+- Alle Bilder werden für die Anzeige weich vergrößert (N schaltet um): in Feldern und MPR kubisch in den Messwerten, vor
+  dem Fenstern und Einfärben, im Einzelbild in den Graustufen; nie über oder unter die benachbarten Messpunkte. Zeigerwert und Messungen kommen weiter aus den Messpunkten
+- Felder beginnen auf den Körper eingepasst statt auf das Bildfeld (`Volumen::koerper`, im Zweifel zu groß); F noch einmal
+  zeigt die ganze Aufnahme
+- Farbskala mit Zwischenwerten und Einheit in jedem Feld und im Einzelbild, auch in HU
 - Doppelklick zeigt ein Feld allein auf dem ganzen Monitor, der nächste (oder Esc) stellt alles wieder her
 - CT-Fenster (`bild::CT_FENSTER`), genormt ist keines. Lunge -450/1600 und Mediastinum 45/400 nach der AG DRauE der
   Deutschen Röntgengesellschaft, Low-Dose-Volumen-HRCT 05.2020
@@ -190,6 +193,14 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
   Gehirn 40/80 nach https://radiopaedia.org/articles/windowing-ct; Weichteil 40/400 als üblicher Wert
 - Farbtabellen (`src/farbtabellen.rs`) unverändert aus DICOM PS3.6, Anhang B.1. „Regenbogen“ ist keine Norm, sondern
   eine eigene Festlegung
+
+**Einstellungen: Tasten und Maus (nächster Schritt)**
+- [ ] Alle Tastenkürzel und Mausbelegungen in den Einstellungen sichtbar, nach Bereichen geordnet und durchsuchbar
+- [ ] Jede Belegung änderbar: neue Taste drücken; Maus je Taste, mit Strg, Umschalt oder Alt, auch Rad und Doppelklick
+- [ ] Doppelte Belegung wird erkannt und genannt, nie still überschrieben; einzeln und insgesamt auf Vorgabe zurücksetzen
+- [ ] Gilt sofort in allen Fenstern und Ansichten (Einzelbild, MPR, Felder), bleibt nach Neustart; nur Abweichungen speichern
+- [ ] Tooltips, Menüs und Hilfe nennen immer die geltende Belegung. Eine Stelle im Code legt die Vorgaben fest
+- [ ] Belegung als Datei sichern und laden, damit sie an jedem Arbeitsplatz gleich sein kann
 
 **5b: Überlagerung und MIP**
 Stand: CT, PET und Fusion (U, Fusion groß Umschalt+U), mit MIP (A, nur PET und MIP Umschalt+A), Rechenteil in

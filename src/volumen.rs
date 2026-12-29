@@ -31,6 +31,75 @@ pub struct Volumen {
     pub hinweise: Vec<&'static str>,
     /// Aufnahme eines Tiers: Die Richtungen bedeuten etwas anderes
     pub tier: bool,
+    /// Wo der Körper liegt, je Achse als Bereich der Indizes und mit Rand; None: unbekannt
+    pub koerper: Option<[[f64; 2]; 3]>,
+}
+
+/// Umriss des Körpers für das Einpassen, nur aus CT in HU oder PET mit SUV. Im Zweifel zu groß: Es zählt jeder Fleck, der
+/// in Zeile und Spalte zusammenhängend `LANG` mm misst; das lässt Rauschen und die dünne Tischplatte weg. In Schichtrichtung
+/// gilt immer die ganze Aufnahme.
+fn koerper(masse: [usize; 3], schritt: V3, werte: &[f32], einheit: &str, suv: Option<&[f64]>) -> Option<[[f64; 2]; 3]> {
+    const LANG: f64 = 25.0;
+    const RAND: f64 = 20.0;
+    let [b, h, n] = masse;
+    let grenze = |z: usize| match suv {
+        Some(f) => f.get(z).map(|f| (0.2 / f) as f32),
+        None if einheit == "HU" => Some(-300.0),
+        None => None,
+    };
+    // Feiner als etwa 2 mm muss es nicht sein
+    let grob = |k: usize| ((2.0 / schritt[k]) as usize).max(1);
+    let (dx, dy, dz) = (grob(0), grob(1), ((6.0 / schritt[2]) as usize).max(1));
+    let (nb, nh) = (b / dx, h / dy);
+    let lang = |k: usize, d: usize| (LANG / (schritt[k] * d as f64)).ceil() as u16;
+    let (lx, ly) = (lang(0, dx), lang(1, dy));
+    let mut kasten = [[usize::MAX, 0]; 2];
+    let mut an = vec![false; nb * nh];
+    let mut waagerecht = vec![false; nb * nh];
+    // Markiert Läufe von mindestens `soll` gesetzten Punkten
+    let laeufe = |an: &[bool], ziel: &mut [bool], (reihen, je): (usize, usize), (weiter, schritt): (usize, usize), soll: u16| {
+        for r in 0..reihen {
+            let mut lauf = 0u16;
+            for i in 0..=je {
+                if i < je && an[r * weiter + i * schritt] {
+                    lauf += 1;
+                    continue;
+                }
+                for j in i - lauf as usize..i {
+                    ziel[r * weiter + j * schritt] = lauf >= soll;
+                }
+                if i < je {
+                    ziel[r * weiter + i * schritt] = false;
+                }
+                lauf = 0;
+            }
+        }
+    };
+    let mut senkrecht = waagerecht.clone();
+    for z in (0..n).step_by(dz) {
+        let g = grenze(z)?;
+        let schicht = &werte[z * b * h..(z + 1) * b * h];
+        for y in 0..nh {
+            for x in 0..nb {
+                an[y * nb + x] = schicht[y * dy * b + x * dx] > g;
+            }
+        }
+        laeufe(&an, &mut waagerecht, (nh, nb), (nb, 1), lx);
+        laeufe(&an, &mut senkrecht, (nb, nh), (1, nb), ly);
+        for (i, _) in waagerecht.iter().zip(&senkrecht).enumerate().filter(|(_, (a, b))| **a && **b) {
+            for (k, wo) in [(i % nb) * dx, (i / nb) * dy].into_iter().enumerate() {
+                kasten[k] = [kasten[k][0].min(wo), kasten[k][1].max(wo)];
+            }
+        }
+    }
+    if kasten[0][0] == usize::MAX {
+        return None;
+    }
+    let mit_rand = |k: usize| {
+        let r = RAND / schritt[k];
+        [(kasten[k][0] as f64 - r).max(-0.5), (kasten[k][1] as f64 + r).min(masse[k] as f64 - 0.5)]
+    };
+    Some([mit_rand(0), mit_rand(1), [-0.5, n as f64 - 0.5]])
 }
 
 /// Lage des Volumens im Patienten. Indizes zählen ab der Mitte des ersten Bildpunkts.
@@ -147,6 +216,25 @@ fn schicht(o: &dicom_object::DefaultDicomObject, r: &BildRef) -> Result<Schicht>
 }
 
 impl Volumen {
+    /// Indexbereich des Körpers oder, wenn unbekannt oder nicht gewünscht, der ganzen Aufnahme
+    fn kasten(&self, koerper: bool) -> [[f64; 2]; 3] {
+        self.koerper.filter(|_| koerper).unwrap_or(self.masse.map(|n| [-0.5, n as f64 - 0.5]))
+    }
+
+    pub fn kastenmitte(&self, koerper: bool) -> V3 {
+        self.gitter.ort(self.kasten(koerper).map(|[a, b]| (a + b) / 2.0))
+    }
+
+    /// Ausdehnung dieses Kastens entlang einer Richtung in mm
+    pub fn umfang(&self, r: V3, koerper: bool) -> (f64, f64) {
+        let k = self.kasten(koerper);
+        (0..8).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), ecke| {
+            let p = self.gitter.ort(std::array::from_fn(|i| k[i][ecke >> i & 1]));
+            let d = (0..3).map(|i| p[i] * r[i]).sum::<f64>();
+            (a.min(d), b.max(d))
+        })
+    }
+
     /// Lädt alle Bilder der Serie. `fortschritt` bekommt (geladen, gesamt) und läuft in Arbeitsfäden.
     pub fn lade(serie: &Serie, abbruch: &AtomicBool, fortschritt: impl Fn(usize, usize) + Sync) -> Result<Self> {
         let bilder = &serie.bilder;
@@ -216,15 +304,18 @@ impl Volumen {
         });
         ensure!(!abbruch.load(Ordering::Relaxed), "Abgebrochen");
         let (art, ab, werte, hinweise) = ziel.into_inner().unwrap_or_else(|e| e.into_inner())?.context("Keine Bilder")?;
+        let masse = [art.breite, art.hoehe, n];
+        let suv: Option<Result<Vec<f64>, String>> = serie.suv().map(|r| r.map(|f| folge.iter().map(|i| f[*i]).collect()));
         Ok(Volumen {
-            masse: [art.breite, art.hoehe, n],
+            koerper: koerper(masse, [ab.1, ab.0, abstand], &werte, &art.einheit, suv.as_ref().and_then(|s| s.as_deref().ok())),
+            masse,
             werte,
             einheit: art.einheit,
             gitter: Gitter { ort: lagen[folge[0]].ort, achsen, schritt: [ab.1, ab.0, abstand] },
             bezug: art.bezug,
             hinweise,
             tier: art.tier,
-            suv: serie.suv().map(|r| r.map(|f| folge.iter().map(|i| f[*i]).collect())),
+            suv,
             bilder: folge,
         })
     }
@@ -248,6 +339,32 @@ mod tests {
     }
     fn fehler(l: &[Lage]) -> String {
         raster(l).err().map(|e| e.to_string()).unwrap_or_default()
+    }
+
+    #[test]
+    fn umriss_des_koerpers_ohne_tisch_und_rauschen() {
+        let masse = [100, 100, 10];
+        // Ellipse 200 × 120 mm um (180; 160), darunter eine dünne Tischplatte, dazu ein einzelner heller Punkt
+        let hu = |x: usize, y: usize| {
+            let (x, y) = (x as f64 * 4.0, y as f64 * 4.0);
+            let innen = ((x - 180.0) / 100.0).powi(2) + ((y - 160.0) / 60.0).powi(2) <= 1.0;
+            if innen || (y - 300.0).abs() < 3.0 || (x, y) == (20.0, 20.0) { 40.0 } else { -1000.0 }
+        };
+        let werte: Vec<f32> = (0..10).flat_map(|_| (0..100).flat_map(move |y| (0..100).map(move |x| hu(x, y)))).collect();
+        let k = koerper(masse, [4.0, 4.0, 5.0], &werte, "HU", None).unwrap();
+        // Mit 20 mm Rand; etwas weniger, weil ganz schmale Ränder nicht zählen, aber nie enger als der Körper
+        for (ist, soll) in [(k[0][0], 60.0), (k[0][1], 300.0), (k[1][0], 80.0), (k[1][1], 240.0)] {
+            assert!((ist * 4.0 - soll).abs() <= 8.0, "{} statt {soll}", ist * 4.0);
+        }
+        assert!(k[0][0] * 4.0 <= 80.0 && k[0][1] * 4.0 >= 280.0 && k[1][0] * 4.0 <= 100.0 && k[1][1] * 4.0 >= 220.0);
+        assert_eq!(k[2], [-0.5, 9.5]);
+        // Ohne Messwert mit bekannter Bedeutung oder ohne Körper: lieber alles zeigen
+        assert!(koerper(masse, [4.0, 4.0, 5.0], &werte, "BQML", None).is_none());
+        assert!(koerper(masse, [4.0, 4.0, 5.0], &vec![-1000.0; 100_000], "HU", None).is_none());
+        // PET: 0,2 SUV ist die Grenze, je Schicht mit ihrem Faktor
+        let bq: Vec<f32> = werte.iter().map(|w| if *w > 0.0 { 1000.0 } else { 100.0 }).collect();
+        assert_eq!(koerper(masse, [4.0, 4.0, 5.0], &bq, "BQML", Some(&[1e-3; 10])).unwrap()[..2], k[..2]);
+        assert!(koerper(masse, [4.0, 4.0, 5.0], &bq, "BQML", Some(&[1e-5; 10])).is_none());
     }
 
     #[test]

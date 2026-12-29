@@ -18,17 +18,17 @@ Gebraucht werden Rust, `gtk4`, `libadwaita`, `cmake` und ein C++-Compiler.
 | Mausrad, Pfeiltasten | blättern (Bild auf/ab: 10 Bilder) |
 | Linke Taste ziehen | gewähltes Werkzeug: Fenster (W), Blättern (S), Verschieben (V), Messen (M), Messkugel (K); dieselbe Taste noch einmal: zurück zum Fenstern |
 | Strg + linke Taste ziehen | schnell blättern, beim Fenstern und Verschieben; die ganze Serie liegt auf knapp drei Vierteln der Höhe |
-| Mittlere Taste ziehen | verschieben |
+| Mittlere Taste ziehen | schnell blättern, in der MIP drehen; mit Strg verschieben |
 | Rechte Taste ziehen, Strg + Mausrad | zoomen |
 | Strg+Umschalt+E | Aufnahmeangaben der PET-Serie: Gerät, Rekonstruktion, Filter, Dauer |
-| F | einpassen, die MIP wieder von vorn |
+| F | Körper einpassen, die MIP wieder von vorn; noch einmal: ganze Aufnahme |
 | Doppelklick | Feld auf den ganzen Monitor und wieder zurück (auch Esc); im Einzelbild einpassen |
 | Klick auf Fensterwerte oder Farbskala | in den Feldern: CT-Fenster, SUV-Bereiche und Farbtabellen zur Auswahl |
 | Serie aus der Liste ziehen | in das Feld legen, auf dem sie losgelassen wird |
 | F5 bis F8 | CT: Weichteil, Lunge, Knochen, Leber; PET: SUV 0 bis 3, 5, 10, 15 |
 | 1 bis 7, 0 | alle CT-Fenster (beim PET 1 bis 5: SUV-Bereiche), Vorgabe der Datei |
 | H | Fenstergrenzen von Hand, auch die untere beim PET |
-| N | PET und SPECT weich vergrößern oder einzelne Bildpunkte zeigen |
+| N | weich vergrößern oder einzelne Bildpunkte zeigen |
 | I / T / P | umkehren / Beschriftung / Patientendaten |
 | Entf | Messungen im Bild löschen |
 | R | drei Ebenen (MPR), Umschalt+R stellt sie gerade |
@@ -40,6 +40,7 @@ Gebraucht werden Rust, `gtk4`, `libadwaita`, `cmake` und ein C++-Compiler.
 | + und - | Deckkraft der Überlagerung |
 | G | gekoppelte Felder lösen und wieder koppeln |
 | F9 | Serienliste ein und aus |
+| F11 | Vollbild ohne Leisten des Systems |
 
 ## Entwickeln
     cargo test

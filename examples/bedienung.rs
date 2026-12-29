@@ -300,7 +300,14 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     e.ziehe(RECHTS, m, (0.0, -100.0)).await;
     let gross = z().zoom;
     p.pruefe("Rechts nach oben ziehen: größer", gross > 1.5, &gross);
+    let vor = z();
+    e.ziehe(MITTE, m, (0.0, 60.0)).await;
+    p.pruefe("Mittlere Taste ziehen blättert", z().index > vor.index && z().versatz == vor.versatz, &(vor.index, z().index));
+    e.taste_roh(gdk::Key::Control_L, true);
+    warte(60).await;
     e.ziehe(MITTE, m, (60.0, 30.0)).await;
+    e.taste_roh(gdk::Key::Control_L, false);
+    warte(100).await;
     let v = z().versatz;
     p.pruefe("Mittlere Taste verschiebt um 60/30", (v.0 - 60.0).abs() < 2.0 && (v.1 - 30.0).abs() < 2.0, &v);
     e.taste(gdk::Key::f).await;
@@ -761,7 +768,11 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     let q = stelle(0, [-50.0, 0.0, 0.0]);
     p.pruefe("Stelle unter dem Zeiger bleibt beim Zoomen", (q.0 - o.0).abs() < 1.5 && (q.1 - o.1).abs() < 1.5, &(o, q));
     let (vor0, vor1) = (stelle(0, [0.0; 3]), stelle(1, [0.0; 3]));
+    e.taste_roh(gdk::Key::Control_L, true);
+    warte(60).await;
     e.ziehe(MITTE, o, (40.0, 30.0)).await;
+    e.taste_roh(gdk::Key::Control_L, false);
+    warte(100).await;
     let (n0, n1) = (stelle(0, [0.0; 3]), stelle(1, [0.0; 3]));
     let um = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0 - 40.0).abs() < 2.0 && (b.1 - a.1 - 30.0).abs() < 2.0;
     p.pruefe("Verschieben gilt für beide", um(vor0, n0) && um(vor1, n1), &(vor0, n0, vor1, n1));
@@ -1065,6 +1076,29 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     warte(400).await;
     p.pruefe("Escape beendet die große Ansicht", gross == Some(0) && r.gross().is_none(), &(gross, r.gross()));
 
+    // Das CT bleibt bei starker Vergrößerung ebenfalls weich
+    let o = stelle(0, [-20.0, 108.0, 0.0]);
+    e.zeige_auf(o.0, o.1).await;
+    e.taste(gdk::Key::F6).await;
+    e.mit_strg_rad(-18).await;
+    warte(300).await;
+    let stufen = || {
+        let o = stelle(0, [-20.0, 108.0, 0.0]);
+        let mut v: Vec<i32> = (-60..60).map(|k| farbpunkt(&f, (o.0 + 30.0, o.1 + k as f64))[0]).collect();
+        v.sort();
+        v.dedup();
+        v.len()
+    };
+    let weich = stufen();
+    foto(&f, bilder.as_ref(), "36-ct-weich.png");
+    e.taste(gdk::Key::n).await;
+    let hart = stufen();
+    e.taste(gdk::Key::n).await;
+    p.pruefe("CT stark vergrößert weich, mit N in einzelnen Bildpunkten", weich >= 2 * hart && hart >= 2, &(weich, hart, z()[0].blick.zoom));
+    e.taste(gdk::Key::F5).await;
+    e.taste(gdk::Key::f).await;
+    fertig().await;
+
     // Klicken, halten und ziehen
     let vor = tief()[0].expect("Schicht");
     let o = stelle(0, [-100.0, 20.0, 0.0]);
@@ -1087,6 +1121,24 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     warte(200).await;
     fertig().await;
     p.pruefe("Strg und ziehen blättert auch beim Fenstern", tief()[0].unwrap() <= vor - 20.0 && z()[0].fenster == ct_fenster, &(vor, tief(), z()[0].fenster));
+
+    // Mittlere Taste blättert, noch einmal F zeigt die ganze Aufnahme
+    let o = stelle(0, [-100.0, 20.0, 0.0]);
+    let vor = tief()[0].unwrap();
+    e.ziehe(MITTE, o, (0.0, 60.0)).await;
+    fertig().await;
+    p.pruefe("Mittlere Taste blättert in den Feldern", tief()[0].unwrap() < vor - 20.0, &(vor, tief()));
+    e.taste(gdk::Key::f).await;
+    if z()[0].blick.mitte.is_some() {
+        e.taste(gdk::Key::f).await;
+    }
+    let nah = z();
+    foto(&f, bilder.as_ref(), "37-eingepasst.png");
+    e.taste(gdk::Key::f).await;
+    let ganz = z();
+    p.pruefe("F zeigt den Körper, noch einmal die ganze Aufnahme", nah[0].blick.mitte.is_none() && ganz[0].je_mm < nah[0].je_mm * 0.95 && ganz[1].je_mm == ganz[0].je_mm, &(nah[0].je_mm, ganz[0].je_mm));
+    e.taste(gdk::Key::f).await;
+    p.pruefe("und wieder den Körper", z()[0].je_mm == nah[0].je_mm, &z()[0].je_mm);
 
     // Serie aus der Liste auf ein Feld ziehen: Zeile 3 ist das CT der Lunge, Zeile 1 das PET
     let ablage = |von: f64, nach: (f64, f64)| {

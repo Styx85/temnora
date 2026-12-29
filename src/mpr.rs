@@ -339,7 +339,7 @@ mod tests {
                 }
             }
         }
-        Volumen { masse, werte, einheit: "HU".into(), gitter, bezug: "1".into(), bilder: (0..masse[2]).collect(), suv: None, hinweise: Vec::new(), tier: false }
+        Volumen { masse, werte, einheit: "HU".into(), gitter, bezug: "1".into(), bilder: (0..masse[2]).collect(), suv: None, hinweise: Vec::new(), tier: false, koerper: None }
     }
     fn axial() -> Gitter {
         Gitter { ort: [-20.0, -30.0, 100.0], achsen: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], schritt: [1.0, 1.5, 4.0] }

@@ -493,29 +493,35 @@ impl Innen {
     /// passt: Gleich große Felder haben dann denselben Maßstab, ein größeres zeigt dasselbe größer.
     fn ausschnitt(&self, i: usize) -> Option<(V3, f64)> {
         let b = self.blick(i)?;
+        let (mitte, passt) = self.einpassung(i, true)?;
+        Some((b.mitte.unwrap_or(mitte), passt * b.zoom))
+    }
+
+    /// Mitte und Maßstab, bei denen der Körper (oder die ganze Aufnahme) gerade in das Feld passt
+    fn einpassung(&self, i: usize, koerper: bool) -> Option<(V3, f64)> {
         let gruppe = self.gruppe(i);
         let felder = self.felder.borrow();
-        let mip = felder[i].ist_mip();
+        let mip = felder.get(i)?.ist_mip();
         // Die MIP füllt ihr Feld nach dem eigenen Volumen und bleibt beim Drehen gleich groß
         let volumen: Vec<Arc<Volumen>> = gruppe.iter().filter(|j| !mip || **j == i).filter(|j| mip || !felder[**j].ist_mip()).filter_map(|j| felder[*j].volumen()).collect();
-        let erstes = volumen.first()?;
-        let mitte = erstes.gitter.ort(erstes.masse.map(|n| (n as f64 - 1.0) / 2.0));
+        let mut mitte = volumen.first()?.kastenmitte(koerper);
         let [r, u] = felder[i].achsen();
         // Der Rand zum Nachbarn fehlt beim letzten Feld; hier zählt er überall, damit der Maßstab gleich ist
         let (_, _, w, h) = self.flaeche_mit_rand(i);
         let (w, h) = ((w - 3.0).max(1.0), (h - 3.0).max(1.0));
-        let passt = volumen
-            .iter()
-            .map(|v| {
-                let halb = |a: V3| {
-                    let (s, m) = (spanne(v, a), skalar(mitte, a));
-                    (s.1 - m).max(m - s.0).max(1e-3)
-                };
-                let quer = if mip { (0..12).map(|k| halb(mip::achsen(k as f64 * 15.0)[0])).fold(0.0, f64::max) } else { halb(r) };
-                (w / 2.0 / quer).min(h / 2.0 / halb(u))
-            })
-            .fold(f64::INFINITY, f64::min);
-        Some((b.mitte.unwrap_or(mitte), passt * b.zoom))
+        let spanne = |a: V3| volumen.iter().map(|v| v.umfang(a, koerper)).fold((f64::INFINITY, f64::NEG_INFINITY), |s, t| (s.0.min(t.0), s.1.max(t.1)));
+        if !mip {
+            for a in [r, u] {
+                let (s, m) = (spanne(a), skalar(mitte, a));
+                mitte = std::array::from_fn(|k| mitte[k] + a[k] * ((s.0 + s.1) / 2.0 - m));
+            }
+        }
+        let halb = |a: V3| {
+            let (s, m) = (spanne(a), skalar(mitte, a));
+            (s.1 - m).max(m - s.0).max(1e-3)
+        };
+        let quer = if mip { (0..12).map(|k| halb(mip::achsen(k as f64 * 15.0)[0])).fold(0.0, f64::max) } else { halb(r) };
+        Some((mitte, (w / 2.0 / quer).min(h / 2.0 / halb(u))))
     }
 
     fn auf_flaeche(&self, i: usize, ort: V3) -> Option<Punkt> {
@@ -871,8 +877,8 @@ impl Innen {
         for inhalt in f.inhalte() {
             let bild = inhalt.bild.borrow();
             let (Some((schnitt, werte)), Some((fe, _)), Some((_, je))) = (bild.as_ref(), self.fenster(f, inhalt), self.ausschnitt(i)) else { continue };
-            // Das grobe Raster von PET und SPECT stört nur; verfeinert wird vor dem Einfärben, sonst entstünden falsche Farben
-            let weich = q.weich() && nuklear(&modalitaet(&self.serien.borrow(), inhalt));
+            // Verfeinert wird vor dem Einfärben, sonst entstünden falsche Farben
+            let weich = q.weich();
             let k = if weich { feinheit(je * schnitt.punkt[0], schnitt.masse) } else { 1 };
             if inhalt.feinheit.replace(k) != k {
                 inhalt.textur.replace(None);
@@ -993,8 +999,11 @@ impl Innen {
             let Some((fe, zusatz)) = self.fenster(f, x).filter(|_| !x.ueberlagert || x.bild.borrow().is_some()) else { continue };
             let deckt = if x.ueberlagert { format!(", Deckkraft {} %", (self.deckkraft.get() * 100.0).round()) } else { String::new() };
             unten.extend(x.fenstertext(fe).map(|t| (t + &deckt + zusatz + " ▾", Some(x.ueberlagert))));
-            if (x.farbe.get() != Farbe::Grau || x.volumen().is_some_and(|v| suv(&v).is_some())) && x.bild.borrow().is_some() {
-                self.zeichne_balken(s, i, flaeche, fe, x);
+            // Bei der Fusion nur für das PET
+            if let Some(v) = x.volumen().filter(|_| x.bild.borrow().is_some() && (x.ueberlagert || f.auflage.is_none())) {
+                let einheit = if suv(&v).is_some() { "SUV" } else { &v.einheit };
+                let platz = crate::ansicht::farbskala(&*o, s, flaeche, 20.0, fe, x.farbe.get(), x.dunkelt(), einheit);
+                self.flecken.borrow_mut().extend(platz.map(|platz| Fleck { feld: i, ueberlagert: x.ueberlagert, platz }));
             }
         }
         // Von unten nach oben, jede Zeile für sich: Das Fenster lässt sich anklicken
@@ -1027,27 +1036,6 @@ impl Innen {
             let (tw, th) = p.pixel_size();
             p.set_width(tw * gtk::pango::SCALE);
             crate::ansicht::schriftzug(s, &p, (flaeche.0 + (flaeche.2 - tw as f64) / 2.0) as f32, (flaeche.1 + flaeche.3 * 0.8 - th as f64) as f32, &orange);
-        }
-    }
-
-    /// Farbskala rechts unten mit den Werten an den Enden
-    fn zeichne_balken(&self, s: &gtk::Snapshot, feld: usize, (x, y, w, h): (f64, f64, f64, f64), fe: Fenster, inhalt: &Inhalt) {
-        let (hoehe, breite) = ((h * 0.25).min(140.0), 10.0);
-        if hoehe < 40.0 {
-            return;
-        }
-        let stufen: Vec<f32> = (0..256).rev().map(|i| i as f32).collect();
-        let g = glib::Bytes::from_owned(faerbe(&stufen, Fenster { mitte: 127.5, breite: 255.0 }, inhalt.dunkelt(), inhalt.farbe.get(), false));
-        let t = gdk::MemoryTexture::new(1, 256, gdk::MemoryFormat::R8g8b8a8, &g, 4);
-        let (l, o) = (x + w - breite - 12.0, y + h - hoehe - 20.0);
-        // Der Rahmen hält eine weiße Skala vor weißem PET sichtbar
-        s.append_color(&gdk::RGBA::new(0.4, 0.4, 0.4, 1.0), &graphene::Rect::new(l as f32 - 1.0, o as f32 - 1.0, breite as f32 + 2.0, hoehe as f32 + 2.0));
-        s.append_texture(&t, &graphene::Rect::new(l as f32, o as f32, breite as f32, hoehe as f32));
-        self.flecken.borrow_mut().push(Fleck { feld, ueberlagert: inhalt.ueberlagert, platz: (l - 36.0, o - 10.0, breite + 48.0, hoehe + 20.0) });
-        for (wert, mitte) in [(fe.mitte + fe.breite / 2.0, o), (fe.mitte - fe.breite / 2.0, o + hoehe)] {
-            let p = self.obj().create_pango_layout(Some(&zahl(wert)));
-            let (tw, th) = p.pixel_size();
-            crate::ansicht::schriftzug(s, &p, (l - 6.0 - tw as f64) as f32, (mitte - th as f64 / 2.0) as f32, &gdk::RGBA::new(0.95, 0.95, 0.95, 1.0));
         }
     }
 
@@ -1617,7 +1605,10 @@ impl Felder {
         let i = self.imp();
         let k = i.ziel();
         if let Some(b) = i.blick(k) {
-            i.schaue(k, Blick { mitte: None, zoom: 1.0, ..b });
+            // Schon eingepasst: Dann die ganze Aufnahme zeigen, auch was neben dem Körper liegt
+            let schon = b.mitte.is_none() && b.zoom == 1.0 && i.felder.borrow()[k].winkel.get() == 0.0;
+            let ganz = i.einpassung(k, false).zip(i.einpassung(k, true)).filter(|_| schon).map(|((m, g), (_, p))| (m, g / p)).filter(|g| g.1 < 0.999);
+            i.schaue(k, Blick { mitte: ganz.map(|g| g.0), zoom: ganz.map_or(1.0, |g| g.1), ..b });
             // Die MIP zeigt dann auch wieder von vorn
             i.felder.borrow()[k].winkel.set(0.0);
             i.rechne();
@@ -1816,11 +1807,14 @@ impl Felder {
                 let umschalt = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
                 let was = match (taste, i.quelle.upgrade().map(|q| q.werkzeug())) {
                     (gdk::BUTTON_SECONDARY, _) => Ziehen::Zoomen,
+                    (gdk::BUTTON_MIDDLE, _) if strg => Ziehen::Verschieben,
+                    (gdk::BUTTON_MIDDLE, _) if mip => Ziehen::Drehen,
+                    (gdk::BUTTON_MIDDLE, _) => Ziehen::Blaettern,
                     (gdk::BUTTON_PRIMARY, _) if mip && umschalt => Ziehen::Drehen,
                     (gdk::BUTTON_PRIMARY, Some(w)) if mip && (w == Werkzeug::Blaettern || strg && matches!(w, Werkzeug::Fenstern | Werkzeug::Verschieben)) => Ziehen::Drehen,
                     (gdk::BUTTON_PRIMARY, Some(Werkzeug::Blaettern)) => Ziehen::Blaettern,
                     (gdk::BUTTON_PRIMARY, Some(Werkzeug::Fenstern | Werkzeug::Verschieben)) if strg => Ziehen::Blaettern,
-                    (gdk::BUTTON_MIDDLE, _) | (_, Some(Werkzeug::Verschieben)) => Ziehen::Verschieben,
+                    (_, Some(Werkzeug::Verschieben)) => Ziehen::Verschieben,
                     (_, Some(Werkzeug::Fenstern)) => Ziehen::Fenstern,
                     _ => Ziehen::Nichts,
                 };
@@ -1888,7 +1882,7 @@ mod tests {
             bilder: (0..n).collect(),
             suv: None,
             hinweise: Vec::new(),
-            tier: false,
+            tier: false, koerper: None
         }
     }
 

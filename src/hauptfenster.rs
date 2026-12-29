@@ -309,8 +309,9 @@ impl Hauptfenster {
         ans.append(Some("Messungen im Bild löschen"), Some("win.messungen-loeschen"));
         ans.append(Some("Angaben zur PET-Serie …"), Some("win.pet-angaben"));
         ans.append(Some("Aufnahme der PET-Serie …"), Some("win.pet-aufnahme"));
+        ans.append(Some("Vollbild (F11)"), Some("win.vollbild"));
         ans.append(Some("Beschriftung"), Some("win.beschriftung"));
-        ans.append(Some("PET und SPECT weich vergrößern (N)"), Some("win.weich"));
+        ans.append(Some("Weich vergrößern (N)"), Some("win.weich"));
         ans.append(Some("Patientendaten im Bild"), Some("win.patient"));
         menue.append_section(None, &ans);
         let anordnungen = gio::Menu::new();
@@ -432,6 +433,7 @@ impl Hauptfenster {
             .title("Tomela")
             .default_width(1200)
             .default_height(800)
+            .maximized(true)
             .width_request(360)
             .height_request(300)
             .content(&hinweise)
@@ -652,6 +654,7 @@ impl Hauptfenster {
             false => h.0.felder.zeige_auswahl(),
         });
         self.aktion(app, "info", &[], |h| h.info());
+        self.aktion(app, "vollbild", &["F11"], |h| h.0.fenster.set_fullscreened(!h.0.fenster.is_fullscreen()));
         self.aktion(app, "schliessen", &["<Control>w"], |h| h.0.fenster.close());
         self.schalter(app, "beschriftung", &["t"], |a, an| a.setze_beschriftung(an));
         self.schalter(app, "weich", &["n"], |a, an| a.setze_weich(an));

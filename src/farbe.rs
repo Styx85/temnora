@@ -102,8 +102,10 @@ pub fn faerbe(werte: &[f32], f: Fenster, umgekehrt: bool, farbe: Farbe, ueberlag
 /// Um wie viel feiner ein grobes Bild gerechnet wird, wenn ein Bildpunkt so breit auf dem Schirm steht. Den Rest der
 /// Vergrößerung macht die Grafikkarte; dann liegen benachbarte Werte schon so eng, dass keine falschen Farben entstehen.
 pub fn feinheit(breite_am_schirm: f64, [b, h]: [usize; 2]) -> usize {
-    let k = if breite_am_schirm < 1.5 { 1 } else if breite_am_schirm < 3.0 { 2 } else { 4 };
-    if b * h * k * k > 4_000_000 { 1 } else { k }
+    // Bei großen Bildern lohnt es erst, wenn die Punkte sichtbar werden; vorher genügt die Grafikkarte
+    let ab = if b * h > 200_000 { 3.0 } else { 1.5 };
+    let k = if breite_am_schirm < ab { 1 } else if breite_am_schirm < 3.0 { 2 } else { 4 };
+    [k, 2].into_iter().find(|k| b * h * k * k <= 1_200_000).unwrap_or(1).min(k)
 }
 
 /// `k`-fach feineres Bild, nur für die Anzeige. Kubisch (Catmull und Rom), aber nie über oder unter den beiden Werten,
@@ -114,18 +116,33 @@ pub fn verfeinere(werte: &[f32], [b, h]: [usize; 2], k: usize) -> Vec<f32> {
     }
     // Lage jedes feinen Punkts: linker Nachbar und Anteil bis zum rechten
     let lagen: Vec<(isize, f32)> = (0..k).map(|j| (j as f32 + 0.5) / k as f32 - 0.5).map(|x| (x.floor() as isize, x - x.floor())).collect();
-    let zwischen = |n: usize, j: usize, wert: &dyn Fn(usize) -> f32| {
+    let nachbarn = |n: usize, j: usize| -> ([usize; 4], f32) {
         let (links, t) = lagen[j % k];
-        let i = (j / k) as isize + links;
-        let w: [f32; 4] = std::array::from_fn(|d| wert((i + d as isize - 1).clamp(0, n as isize - 1) as usize));
-        if !w.iter().all(|w| w.is_finite()) {
-            return wert(j / k);
-        }
-        let kubisch = w[1] + 0.5 * t * (w[2] - w[0] + t * (2.0 * w[0] - 5.0 * w[1] + 4.0 * w[2] - w[3] + t * (3.0 * (w[1] - w[2]) + w[3] - w[0])));
-        kubisch.clamp(w[1].min(w[2]), w[1].max(w[2]))
+        (std::array::from_fn(|d| ((j / k) as isize + links + d as isize - 1).clamp(0, n as isize - 1) as usize), t)
     };
-    let breit: Vec<f32> = werte.chunks(b).flat_map(|z| (0..b * k).map(move |x| (z, x))).map(|(z, x)| zwischen(b, x, &|i| z[i])).collect();
-    (0..h * k).flat_map(|y| (0..b * k).map(move |x| (x, y))).map(|(x, y)| zwischen(h, y, &|i| breit[i * b * k + x])).collect()
+    let quer: Vec<_> = (0..b * k).map(|x| nachbarn(b, x)).collect();
+    let mut breit = Vec::with_capacity(b * k * h);
+    for z in werte.chunks_exact(b) {
+        breit.extend(quer.iter().enumerate().map(|(x, (i, t))| kubisch(i.map(|i| z[i]), *t, z[x / k])));
+    }
+    let mut aus = Vec::with_capacity(b * k * h * k);
+    for y in 0..h * k {
+        let (i, t) = nachbarn(h, y);
+        let zeile = |i: usize| &breit[i * b * k..(i + 1) * b * k];
+        let ([p, q, r, s], selbst) = (i.map(zeile), zeile(y / k));
+        aus.extend((0..b * k).map(|x| kubisch([p[x], q[x], r[x], s[x]], t, selbst[x])));
+    }
+    aus
+}
+
+/// Zwischen `w[1]` und `w[2]`; neben einer Lücke der nächste Messpunkt `selbst`
+#[inline(always)]
+fn kubisch(w: [f32; 4], t: f32, selbst: f32) -> f32 {
+    if !(w[0] + w[1] + w[2] + w[3]).is_finite() {
+        return selbst;
+    }
+    let v = w[1] + 0.5 * t * (w[2] - w[0] + t * (2.0 * w[0] - 5.0 * w[1] + 4.0 * w[2] - w[3] + t * (3.0 * (w[1] - w[2]) + w[3] - w[0])));
+    v.max(w[1].min(w[2])).min(w[1].max(w[2]))
 }
 
 /// Dasselbe für fertige Graustufen
@@ -140,6 +157,14 @@ pub fn verfeinere_grau(g: Vec<u8>, masse: [usize; 2], k: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feinheit_haelt_den_aufwand_klein() {
+        // PET, CT und eine große Röntgenaufnahme: klein, mittel und stark vergrößert
+        for (masse, soll) in [([200, 200], [1, 2, 4]), ([512, 512], [1, 1, 2]), ([3000, 3000], [1, 1, 1])] {
+            assert_eq!([1.0, 2.0, 12.0].map(|b| feinheit(b, masse)), soll, "{masse:?}");
+        }
+    }
 
     #[test]
     fn verfeinern_erfindet_keine_werte() {
