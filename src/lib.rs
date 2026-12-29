@@ -13,4 +13,5 @@ pub mod tabelle;
 pub mod tags;
 #[doc(hidden)]
 pub mod testdaten;
+pub mod volumen;
 pub mod zwischenspeicher;

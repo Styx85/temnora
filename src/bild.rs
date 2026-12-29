@@ -80,7 +80,8 @@ pub struct Bild {
     pub am_detektor: bool,
     pub einheit: String,
     pub lage: Option<Lage>,
-    fuellwert: Option<i64>,
+    /// Gespeicherte Werte in diesem Bereich bedeuten „hier wurde nichts gemessen“
+    fuellwerte: Option<(i64, i64)>,
 }
 
 /// Formt gespeicherte Bits in eine Zahl um; Fremdbits über „bits stored“ werden entfernt.
@@ -279,6 +280,20 @@ fn komprimierte_quelle<'a>(o: &'a DefaultDicomObject, rahmen: u32, ts: &str, dat
     Ok(Quelle { breite, hoehe, farben, belegt, bits, hoch, vorzeichen, planar, art, hinweis, daten: daten.into() })
 }
 
+/// Pixel Padding Value und Range Limit (PS3.3 C.7.5.1.1.2). Manche Dateien schreiben negative Werte ohne Vorzeichen.
+fn fuellwerte(o: &DefaultDicomObject, vorzeichen: bool) -> Option<(i64, i64)> {
+    let lies = |x| {
+        tags::ganz(o, x).map(|v| match (vorzeichen, v) {
+            (true, 32768..=65535) => v - 65536,
+            (false, -32768..=-1) => v + 65536,
+            _ => v,
+        })
+    };
+    let a = lies(t::PIXEL_PADDING_VALUE)?;
+    let b = lies(t::PIXEL_PADDING_RANGE_LIMIT).unwrap_or(a);
+    Some((a.min(b), a.max(b)))
+}
+
 impl Bild {
     /// Liest ein Einzelbild (ab 0) aus einer geöffneten Datei.
     pub fn lade(o: &DefaultDicomObject, rahmen: u32) -> Result<Self> {
@@ -435,7 +450,7 @@ impl Bild {
             am_detektor,
             einheit,
             lage,
-            fuellwert: tags::ganz(o, t::PIXEL_PADDING_VALUE),
+            fuellwerte: fuellwerte(o, vz),
         })
     }
 
@@ -484,6 +499,21 @@ impl Bild {
         }
     }
 
+    fn ist_fuellwert(&self, roh: i64) -> bool {
+        self.fuellwerte.is_some_and(|(u, o)| (u..=o).contains(&roh))
+    }
+
+    /// Alle Messwerte; NaN bei Füllwerten, None bei Farbbildern
+    pub fn werte(&self) -> Option<Vec<f32>> {
+        let um = |r: i64| if self.ist_fuellwert(r) { f32::NAN } else { self.um(r) as f32 };
+        Some(match &self.pixel {
+            Pixel::I16(v) => v.iter().map(|x| um(*x as i64)).collect(),
+            Pixel::U16(v) => v.iter().map(|x| um(*x as i64)).collect(),
+            Pixel::Lang(v) => v.iter().map(|x| um(*x)).collect(),
+            Pixel::Rgb(_) => return None,
+        })
+    }
+
     /// Messwert (z. B. HU) an einem Bildpunkt; None außerhalb und bei Farbbildern
     pub fn messwert(&self, x: f64, y: f64) -> Option<f64> {
         if x < 0.0 || y < 0.0 || x >= self.breite as f64 || y >= self.hoehe as f64 {
@@ -499,7 +529,7 @@ impl Bild {
         let mut v: Vec<f64> = (0..n)
             .step_by(schritt)
             .filter_map(|i| self.roh(i))
-            .filter(|r| Some(*r) != self.fuellwert)
+            .filter(|r| !self.ist_fuellwert(*r))
             .map(|r| self.um(r))
             .collect();
         if v.is_empty() {

@@ -10,7 +10,7 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 |---|---|---|
 | 1 Ansehen | Ordner öffnen, Serienliste, Blättern, Fenster, Zoom, Strecken | fertig |
 | 2 PACS | Studien suchen und laden: zuerst DICOMweb, dann klassisches DICOM; Zwischenspeicher | begonnen (DICOMweb) |
-| 3 Volumen, SUV, VOI | geprüftes Volumen aus Schichten, SUV nach Körpergewicht, Messen im Volumen | offen, als Nächstes nach PACS |
+| 3 Volumen, SUV, VOI | geprüftes Volumen aus Schichten, SUV nach Körpergewicht, Messen im Volumen | begonnen (Volumen fertig, noch ohne Oberfläche) |
 | 4 MPR | axial, koronar, sagittal, schräg | offen |
 | 5 PET/CT-Überlagerung | Fusion, MIP, Farbtabellen | offen |
 | 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
@@ -267,15 +267,16 @@ Weitere (Nummern 10 bis 13 stehen unter „Allgemein“):
 17. Unklarer UTC-Versatz, NONE in Mehrbilddatei ohne eigene Zeiten: kein SUV, mit Begründung
 18. Kugelvolumen gegen 4/3·π·r³, auch bei nicht kubischen Voxeln
 19. Isokontur und feste Schwelle an einer künstlichen Läsion; nichts außerhalb der Kugel zählt mit
-20. Volumen: fehlende, doppelte, ungleich entfernte oder verkippte Schicht wird abgelehnt
+20. Volumen: fehlende, doppelte, ungleich entfernte oder verkippte Schicht wird abgelehnt (geprüft). Fehlt die erste
+    oder letzte Schicht, ist das nicht erkennbar
 
 **Allgemein**
 
 | Nr. | Regel | Stand |
 |---|---|---|
 | 10 | VOI-Tabellen verändern nur die Anzeige, nie Messwerte | geprüft (`kontrasttabelle_gilt_bis_zum_eigenen_fenster`) |
-| 11 | Füllwerte (Pixel Padding) zählen nicht in Mittelwert und Minimum | offen: Flächenmessung fehlt noch; beim berechneten Fenster werden sie übergangen, aber ohne Test und ohne Pixel Padding Range Limit |
-| 12 | Pixelabstand nie ersetzen oder schätzen, auch bei sehr länglichen Pixeln oder unter 0,1 mm | teilweise: Längen mit üblichem und fehlendem Abstand geprüft, Extremwerte nicht |
+| 11 | Füllwerte (Pixel Padding) zählen nicht in Mittelwert und Minimum | geprüft im Volumen, auch Pixel Padding Range Limit (`tests/volumen.rs`); für VOI und Fläche dort erneut prüfen |
+| 12 | Pixelabstand nie ersetzen oder schätzen, auch bei sehr länglichen Pixeln oder unter 0,1 mm | geprüft (`laengliche_und_sehr_kleine_punkte`) |
 | 13 | „HU“ nur mit Rescale und passendem Rescale Type | geprüft (`einheiten_nur_mit_grundlage`) |
 
 ## Fremde Bausteine
@@ -294,6 +295,7 @@ Immer selbst schreiben: SUV, SUVpeak, MTV/TLG, Fusion.
 - `bild.rs` Bildpunkte, Messwerte, Fensterung, Strecken
 - `datenstrom.rs` Kopfdaten komprimierter Bilder gegen die DICOM-Felder prüfen
 - `tabelle.rs` Umrechnungs- und Kontrasttabellen, Farbpaletten
+- `volumen.rs` Schichten zu einem geprüften Volumen zusammensetzen
 - `lader.rs` Vorausladen in Arbeitsfäden, Speicher begrenzt auf 1,5 GB
 - `dicomweb.rs` Suchen und Laden aus dem PACS (nur lesend), `pacs.rs` der Dialog dazu
 - `zwischenspeicher.rs` Bilder aus dem PACS, beim Schließen gelöscht

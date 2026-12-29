@@ -174,3 +174,55 @@ pub fn thorax(x: f64, y: f64) -> i16 {
     d += 420.0 * e(-0.42, -0.32, 0.045, 0.045, 0.3);
     (d + 90.0).clamp(0.0, 4095.0) as i16
 }
+
+/// Beliebig liegendes Gitter axialer oder schräger Schichten mit Werten nach Ort im Patienten
+#[derive(Clone)]
+pub struct Raster<'a> {
+    pub serie: u32,
+    pub modalitaet: &'a str,
+    /// Punkte je Zeile, Zeilen, Schichten
+    pub masse: [u16; 3],
+    pub ort: [f64; 3],
+    /// Richtung von Zeile, Spalte und Schichtfolge
+    pub achsen: [[f64; 3]; 3],
+    pub schritt: [f64; 3],
+}
+
+impl Raster<'_> {
+    pub fn punkt(&self, i: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|k| self.ort[k] + (0..3).map(|a| self.achsen[a][k] * self.schritt[a] * i[a]).sum::<f64>())
+    }
+
+    /// `wert(ort)` in Messwerten, `faktor(schicht)` ist deren Rescale Slope, `felder` ergänzt oder ändert Angaben.
+    pub fn schreibe(
+        &self,
+        ordner: &Path,
+        faktor: impl Fn(u16) -> f64,
+        wert: impl Fn([f64; 3]) -> f64,
+        felder: impl Fn(u16, &mut InMemDicomObject),
+    ) -> Result<Vec<PathBuf>> {
+        let v = Vorlage { serie: self.serie, modalitaet: self.modalitaet, name: "Raster", fenster: None, achse: "0" };
+        let [b, h, n] = self.masse;
+        let pfade = schreibe(ordner, &v, 1, n, |_, _, _| 0)?;
+        let text = |w: &[f64]| w.iter().map(|x| format!("{x:.6}")).collect::<Vec<_>>().join("\\");
+        for (k, p) in pfade.iter().enumerate() {
+            let mut o = dicom_object::open_file(p)?;
+            let f = faktor(k as u16);
+            let px: Vec<u16> = (0..h)
+                .flat_map(|j| (0..b).map(move |i| [i as f64, j as f64, k as f64]))
+                .map(|i| (wert(self.punkt(i)) / f).round() as i16 as u16)
+                .collect();
+            us(&mut o, t::COLUMNS, b);
+            us(&mut o, t::ROWS, h);
+            s(&mut o, t::IMAGE_POSITION_PATIENT, VR::DS, &text(&self.punkt([0.0, 0.0, k as f64])));
+            s(&mut o, t::IMAGE_ORIENTATION_PATIENT, VR::DS, &text(&[self.achsen[0], self.achsen[1]].concat()));
+            s(&mut o, t::PIXEL_SPACING, VR::DS, &text(&[self.schritt[1], self.schritt[0]]));
+            s(&mut o, t::RESCALE_SLOPE, VR::DS, &format!("{f}"));
+            s(&mut o, t::FRAME_OF_REFERENCE_UID, VR::UI, "1.2.826.0.1.3680043.10.9999.77");
+            o.put(DataElement::new(t::PIXEL_DATA, VR::OW, PrimitiveValue::U16(px.into())));
+            felder(k as u16, &mut o);
+            o.write_to_file(p)?;
+        }
+        Ok(pfade)
+    }
+}
