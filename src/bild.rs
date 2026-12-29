@@ -24,6 +24,38 @@ pub struct Fenster {
     pub breite: f64,
 }
 
+impl Fenster {
+    pub fn unten(self) -> f64 {
+        self.mitte - self.breite / 2.0
+    }
+
+    pub fn oben(self) -> f64 {
+        self.mitte + self.breite / 2.0
+    }
+
+    pub const fn bis(oben: f64) -> Fenster {
+        Fenster { mitte: oben / 2.0, breite: oben }
+    }
+
+    /// Mausweg in ein Fenster umsetzen: waagerecht Breite (Kontrast), senkrecht Helligkeit (nach oben heller).
+    /// `unten`: Diese Grenze bleibt stehen, nur die obere wandert; so bei allen Bildern der Nuklearmedizin.
+    pub fn gezogen(self, dx: f64, dy: f64, dunkelt: bool, unten: Option<f64>) -> Fenster {
+        let richtung = if dunkelt { -1.0 } else { 1.0 };
+        match unten.filter(|u| self.oben() > *u) {
+            Some(u) => {
+                let breite = ((self.oben() - u) * ((dx + dy * richtung) / 250.0).exp()).clamp(1e-6, 1e9);
+                Fenster { mitte: u + breite / 2.0, breite }
+            }
+            None => Fenster { mitte: self.mitte + dy * self.breite / 400.0 * richtung, breite: (self.breite * (dx / 250.0).exp()).clamp(1e-6, 1e9) },
+        }
+    }
+}
+
+/// Bilder der Nuklearmedizin: PET, SPECT und planare Aufnahmen. Dort beginnt das Fenster üblicherweise bei 0.
+pub fn nuklear(modalitaet: &str) -> bool {
+    matches!(modalitaet, "PT" | "NM")
+}
+
 const LEER: Fenster = Fenster { mitte: 127.5, breite: 256.0 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,6 +70,19 @@ enum Umrechnung {
     Gerade { steigung: f64, achse: f64 },
     Tabelle(Tabelle),
 }
+
+/// CT-Fenster: Kennung, Name, Mitte und Breite in HU. Genormt ist keines. Lunge und Mediastinum sind die Empfehlung der
+/// AG DRauE der Deutschen Röntgengesellschaft (Low-Dose-Volumen-HRCT, Protokoll 05.2020: C -450 W 1600 und C 45 W 400),
+/// Knochen, Leber, Gefäße und Gehirn die üblichen Werte nach Radiopaedia, „Windowing (CT)“.
+pub const CT_FENSTER: [(&str, &str, f64, f64); 7] = [
+    ("weichteil", "Weichteil", 40.0, 400.0),
+    ("lunge", "Lunge", -450.0, 1600.0),
+    ("knochen", "Knochen", 400.0, 1800.0),
+    ("gehirn", "Gehirn", 40.0, 80.0),
+    ("mediastinum", "Mediastinum", 45.0, 400.0),
+    ("leber", "Leber", 30.0, 150.0),
+    ("gefaesse", "Gefäße", 200.0, 600.0),
+];
 
 /// Entpackte Bildpunkte eines Einzelbilds samt Angaben zu ihrer Anordnung
 struct Quelle<'a> {

@@ -175,12 +175,26 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
   Rand ohne Gegenstück; umgekehrte Schichtfolge; andere Frame of Reference
 - Von Hand am echten Prüffall (nicht im Repo): Ganzkörper-CT, PET und Lungenserie
 
+**Bedienung der Felder nach dem ersten Ausprobieren**
+- Fenster aus dem CT- und dem PET-Feld gelten sofort auch in der Fusion. Fenstern in der Fusion wirkt nur dort, die MIP
+  behält ihr eigenes
+- PET und andere Bilder der Nuklearmedizin (NM): Mit der Maus wandert nur die obere Grenze, die untere bleibt auf 0 oder
+  auf dem Wert, der von Hand eingegeben wurde (H)
+- F5 bis F8 schalten feste Fenster: im CT Weichteil, Lunge, Knochen, Leber, im PET SUV 0 bis 3, 5, 10, 15
+- Doppelklick zeigt ein Feld allein auf dem ganzen Monitor, der nächste (oder Esc) stellt alles wieder her
+- CT-Fenster (`bild::CT_FENSTER`), genormt ist keines. Lunge -450/1600 und Mediastinum 45/400 nach der AG DRauE der
+  Deutschen Röntgengesellschaft, Low-Dose-Volumen-HRCT 05.2020
+  (https://gvs.bgetem.de/formulare/informationen-fuer-den-arzt/204); Leber 30/150, Knochen 400/1800, Gefäße 200/600 und
+  Gehirn 40/80 nach https://radiopaedia.org/articles/windowing-ct; Weichteil 40/400 als üblicher Wert
+- Farbtabellen (`src/farbtabellen.rs`) unverändert aus DICOM PS3.6, Anhang B.1. „Regenbogen“ ist keine Norm, sondern
+  eine eigene Festlegung
+
 **5b: Überlagerung und MIP**
 Stand: CT, PET und Fusion (U, Fusion groß Umschalt+U), mit MIP (A, nur PET und MIP Umschalt+A), Rechenteil in
-`src/farbe.rs` und `src/mip.rs`. Offen: Fusion in der MPR, andere Paare (T2 und DWI), weitere Farbtabellen des Standards,
+`src/farbe.rs` und `src/mip.rs`. Offen: Fusion in der MPR, andere Paare (T2 und DWI),
 Tiefenabschwächung, SUV in der Flächenmessung.
 Entschieden: Das PET wird genau in der CT-Ebene gerechnet und so gekennzeichnet. Es ist an der unteren Fenstergrenze
-durchsichtig und wird über das untere Fünftel des Fensters deckend. Farbtabelle ist „Hot Iron“ aus DICOM PS3.6. Die MIP
+durchsichtig und wird über das untere Fünftel des Fensters deckend. Vorgabe ist die Farbtabelle „Hot Iron“ aus DICOM PS3.6. Die MIP
 projiziert jeden Messpunkt selbst, statt entlang von Strahlen zu interpolieren: So bleibt das Maximum bei jedem Winkel
 genau erhalten. Verschiedene Patienten werden nie gekoppelt, auch nicht von Hand.
 Beschriftung, Wert und Klick der MIP gelten immer für das gezeigte Bild, auch während das nächste rechnet. Eine MIP teilt

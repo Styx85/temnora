@@ -19,8 +19,15 @@ pub enum Werkzeug {
     #[default]
     Fenstern,
     Verschieben,
+    /// Klicken, halten und senkrecht ziehen
+    Blaettern,
     Messen,
     Kugel,
+}
+
+/// Bildpunkte je Bild beim Blättern mit gehaltener Taste: Knapp drei Viertel der Höhe reichen für die ganze Serie
+pub(crate) fn ziehweg(bilder: f64, hoehe: f64) -> f64 {
+    (hoehe * 0.7 / bilder.max(1.0)).clamp(0.5, 12.0)
 }
 
 /// Obergrenze für entpackte Bilder im Speicher
@@ -692,6 +699,7 @@ impl Ansicht {
         self.set_cursor_from_name(Some(match w {
             Werkzeug::Fenstern => "default",
             Werkzeug::Verschieben => "grab",
+            Werkzeug::Blaettern => "ns-resize",
             Werkzeug::Messen | Werkzeug::Kugel => "crosshair",
         }));
         self.queue_draw();
@@ -712,12 +720,13 @@ impl Ansicht {
         self.imp().melde();
     }
 
-    /// Mausweg in ein Fenster umsetzen: waagerecht Breite (Kontrast), senkrecht Mitte (Helligkeit: nach oben heller)
     pub fn fenstere(&self, dx: f64, dy: f64) {
         if let Some(f) = self.fenster_oder_tabelle() {
-            let richtung = if self.dunkelt() { -1.0 } else { 1.0 };
-            let breite = (f.breite * (dx / 250.0).exp()).clamp(1e-6, 1e9);
-            self.setze_fenster(Some(Fenster { breite, mitte: f.mitte + dy * f.breite / 400.0 * richtung }));
+            let i = self.imp();
+            let nuklear = i.serie.get().and_then(|k| i.serien.borrow().get(k).map(|s| crate::bild::nuklear(&s.modalitaet))).unwrap_or(false);
+            // Eine von Hand gesetzte untere Grenze bleibt
+            let unten = nuklear.then(|| if i.eigenes.get().is_some() { f.unten() } else { 0.0 });
+            self.setze_fenster(Some(f.gezogen(dx, dy, self.dunkelt(), unten)));
         }
     }
 
@@ -924,11 +933,16 @@ impl Ansicht {
             let z = gtk::GestureDrag::new();
             z.set_button(taste);
             let letzte = std::rc::Rc::new(Cell::new((0.0, 0.0)));
+            // Gilt für den ganzen Zug, auch wenn Strg vor der Maustaste losgelassen wird
+            let strg = std::rc::Rc::new(Cell::new(false));
+            let strg_u = strg.clone();
             let (a, l) = (self.downgrade(), letzte.clone());
-            z.connect_drag_begin(move |_, x, y| {
+            z.connect_drag_begin(move |g, x, y| {
+                strg.set(g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK));
                 l.set((0.0, 0.0));
                 let Some(a) = a.upgrade() else { return };
                 let i = a.imp();
+                i.rad.set(0.0);
                 if taste == gdk::BUTTON_PRIMARY && i.werkzeug.get() == Werkzeug::Messen {
                     i.laufend.set(i.ins_bild((x, y)).map(|p| (p, p)));
                 }
@@ -944,6 +958,11 @@ impl Ansicht {
                 let (dx, dy) = (x - vx, y - vy);
                 let start = g.start_point().unwrap_or_default();
                 match (taste, i.werkzeug.get()) {
+                    (gdk::BUTTON_PRIMARY, w) if w == Werkzeug::Blaettern || strg_u.get() && matches!(w, Werkzeug::Fenstern | Werkzeug::Verschieben) => {
+                        let summe = i.rad.get() + dy / ziehweg(i.anzahl() as f64, a.height() as f64);
+                        i.rad.set(summe - summe.trunc());
+                        a.blaettere(summe.trunc() as i64);
+                    }
                     (gdk::BUTTON_SECONDARY, _) => i.zoome((-dy / 150.0).exp(), start),
                     (gdk::BUTTON_MIDDLE, _) | (_, Werkzeug::Verschieben) => {
                         let v = i.versatz.get();
@@ -957,7 +976,7 @@ impl Ansicht {
                         }
                     }
                     (_, Werkzeug::Kugel) => i.kugel_gezogen((start.0 + x, start.1 + y)),
-                    (_, Werkzeug::Fenstern) => {
+                    (_, Werkzeug::Fenstern | Werkzeug::Blaettern) => {
                         a.fenstere(dx, dy);
                     }
                 }

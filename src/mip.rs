@@ -71,7 +71,10 @@ pub fn rechne(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt) -> Option<Mip>
         return None;
     }
     let zeile = |y: usize, werte: &mut [f32], stellen: &mut [u32]| {
-        let ebene = if abwaerts { y } else { hoehe - 1 - y } * schritte[a];
+        let schicht = if abwaerts { y } else { hoehe - 1 - y };
+        let ebene = schicht * schritte[a];
+        // Bei leicht schiefer Aufnahme rückt jede Schicht etwas zur Seite
+        let seite = je(a) * schicht as f64;
         for (j, vc) in spalten_c.iter().enumerate() {
             for (i, vb) in spalten_b.iter().enumerate() {
                 let stelle = ebene + j * schritte[c] + i * schritte[b];
@@ -80,7 +83,7 @@ pub fn rechne(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt) -> Option<Mip>
                     continue;
                 }
                 let w = (w as f64 * faktoren.map_or(1.0, |f| f[stelle / schritte[2]])) as f32;
-                let x = (vb + vc) as usize;
+                let x = (vb + vc + seite) as usize;
                 // Bei gleichen Werten zählt der erste, NaN ist kleiner als alles
                 if x < breite && !(w <= werte[x]) {
                     werte[x] = w;
@@ -211,6 +214,33 @@ mod tests {
         let s = bild(&v, 90.0).unwrap();
         let m = rechne(&v, None, &s).unwrap();
         assert!(m.werte.iter().filter(|w| w.is_finite()).all(|w| *w == -5.0) && m.werte.iter().any(|w| w.is_finite()));
+    }
+
+    /// Knapp unter der Grenze rückt jede Schicht zur Seite; der gezeigte Ort muss trotzdem unter dem Bildpunkt liegen
+    #[test]
+    fn leicht_schiefe_schichten_liegen_an_ihrer_stelle() {
+        let schief = |umgekehrt: bool, grad: f64| {
+            let mut v = volumen(umgekehrt, |[x, y, z]| ((x * 7919 + y * 104_729 + z * 1_299_709) % 1000) as f32);
+            let (s, c) = grad.to_radians().sin_cos();
+            // Um y gekippt: die Schichten wandern von vorn gesehen seitlich
+            v.gitter.achsen = v.gitter.achsen.map(|[x, y, z]| [c * x + s * z, y, c * z - s * x]);
+            v
+        };
+        for umgekehrt in [false, true] {
+            for richtung in [1.0, -1.0] {
+                let grad = (1..200).map(|g| g as f64 * 0.05).take_while(|g| bild(&schief(umgekehrt, g * richtung), 0.0).is_some()).last().unwrap() * richtung;
+                let v = schief(umgekehrt, grad);
+                for winkel in [0.0, 180.0] {
+                    let s = bild(&v, winkel).unwrap();
+                    let m = rechne(&v, None, &s).unwrap();
+                    for (n, stelle) in m.stellen.iter().enumerate().filter(|x| *x.1 != NICHTS) {
+                        let p = s.punkt_von(ort(&v, *stelle).unwrap()).0;
+                        let ab = (p[0] - (n % s.masse[0]) as f64).abs();
+                        assert!(ab < 0.51, "{grad}° gekippt, von {winkel}°: {ab} Bildpunkte daneben");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

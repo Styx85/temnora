@@ -76,6 +76,7 @@ enum Ziehen {
     /// Diese der beiden `linien`
     Kreuz([bool; 2]),
     Drehen,
+    Blaettern,
     Fenstern,
     Verschieben,
     Zoomen,
@@ -351,11 +352,17 @@ impl Innen {
     }
 
     /// Schiebt die Ebene senkrecht zu sich um ganze Schichten der Aufnahme weiter
+    /// Achse des Volumens, die der Blickrichtung dieser Ebene am nächsten liegt
+    fn blaetterachse(&self, v: &Volumen, i: usize) -> usize {
+        let n = self.normale(i);
+        let neigung = v.gitter.achsen.map(|a| skalar(a, n).abs());
+        (0..3).max_by(|a, b| neigung[*a].total_cmp(&neigung[*b])).unwrap_or(0)
+    }
+
     fn blaettere(&self, i: usize, um: f64) {
         let Some(v) = self.volumen.borrow().clone() else { return };
         let n = self.normale(i);
-        let neigung = v.gitter.achsen.map(|a| skalar(a, n).abs());
-        let a = (0..3).max_by(|a, b| neigung[*a].total_cmp(&neigung[*b])).unwrap_or(0);
+        let a = self.blaetterachse(&v, i);
         let p = self.punkt.get();
         // Wie in den gekoppelten Feldern: axial nach unten heißt fußwärts
         let um = if EBENEN[i] == Ebene::Axial { -um } else { um };
@@ -741,10 +748,12 @@ impl MprAnsicht {
             z.set_button(taste);
             let stand = std::rc::Rc::new(Cell::new((0usize, Ziehen::Nichts, (0.0, 0.0), false)));
             let (a, st) = (self.downgrade(), stand.clone());
-            z.connect_drag_begin(move |_, x, y| {
+            z.connect_drag_begin(move |g, x, y| {
                 let Some(a) = a.upgrade() else { return };
                 a.grab_focus();
                 let i = a.imp();
+                i.rad.set(0.0);
+                let strg = g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK);
                 let Some(f) = i.feld_bei((x, y)) else { return st.set((0, Ziehen::Nichts, (0.0, 0.0), true)) };
                 let was = match taste {
                     gdk::BUTTON_SECONDARY => Ziehen::Zoomen,
@@ -759,6 +768,8 @@ impl MprAnsicht {
                         });
                         let griff = i.griffe(f).is_some_and(|g| g.iter().any(|(gx, gy)| (x - gx).hypot(y - gy) <= GRIFF));
                         match i.quelle.upgrade().map(|q| q.werkzeug()) {
+                            Some(Werkzeug::Blaettern) => Ziehen::Blaettern,
+                            Some(Werkzeug::Fenstern | Werkzeug::Verschieben) if strg => Ziehen::Blaettern,
                             _ if griff => Ziehen::Drehen,
                             _ if nah != [false; 2] => Ziehen::Kreuz(nah),
                             Some(Werkzeug::Verschieben) => Ziehen::Verschieben,
@@ -789,6 +800,16 @@ impl MprAnsicht {
                     Ziehen::Fenstern => {
                         if let Some(q) = i.quelle.upgrade() {
                             q.fenstere(dx, dy);
+                        }
+                    }
+                    Ziehen::Blaettern if !weit => {}
+                    Ziehen::Blaettern => {
+                        let bilder = i.volumen.borrow().as_ref().map_or(1, |v| v.masse[i.blaetterachse(v, f)]);
+                        // Der Punkt rastet auf Schichten ein: Bruchteile sammeln, sonst würde jeder auf eine ganze gerundet
+                        let summe = i.rad.get() + dy / crate::ansicht::ziehweg(bilder as f64, i.flaechen()[f].3);
+                        i.rad.set(summe - summe.trunc());
+                        if summe.trunc() != 0.0 {
+                            i.blaettere(f, summe.trunc());
                         }
                     }
                     // Bis hierher könnte es noch ein Klick sein

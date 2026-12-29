@@ -75,6 +75,20 @@ impl Eingabe {
         warte(250).await;
     }
 
+    async fn doppelklick(&self, x: f64, y: f64) {
+        self.zeige_auf(x, y).await;
+        for an in [true, false, true] {
+            self.knopf(LINKS, an).await;
+        }
+        // Eine echte Hand hält kurz und wackelt dabei
+        for _ in 0..6 {
+            warte(50).await;
+            self.bewege(1.0, 0.0).await;
+        }
+        self.knopf(LINKS, false).await;
+        warte(700).await;
+    }
+
     async fn ziehe(&self, k: i32, von: (f64, f64), um: (f64, f64)) {
         self.zeige_auf(von.0, von.1).await;
         self.knopf(k, true).await;
@@ -148,6 +162,25 @@ fn foto(f: &adw::ApplicationWindow, ordner: Option<&PathBuf>, name: &str) {
     let s = gtk::Snapshot::new();
     gtk::WidgetPaintable::new(Some(f)).snapshot(&s, f.width() as f64, f.height() as f64);
     if let (Some(n), Some(r)) = (s.to_node(), f.renderer()) {
+        r.render_texture(n, None).save_to_png(o.join(name)).expect("PNG schreiben");
+    }
+}
+
+/// Alle Eingabefelder unter `w`
+fn eingaben(w: &gtk::Widget) -> Vec<gtk::Entry> {
+    match w.downcast_ref::<gtk::Entry>() {
+        Some(e) => vec![e.clone()],
+        None => std::iter::successors(w.first_child(), |k| k.next_sibling()).flat_map(|k| eingaben(&k)).collect(),
+    }
+}
+
+/// Aufgeklapptes Menü; es ist eine eigene Fläche und fehlt deshalb auf dem Foto des Fensters
+fn menuefoto(eltern: &gtk::Widget, ordner: Option<&PathBuf>, name: &str) {
+    let menue = std::iter::successors(eltern.first_child(), |k| k.next_sibling()).filter_map(|k| k.downcast::<gtk::Popover>().ok()).last();
+    let (Some(o), Some(m)) = (ordner, menue) else { return };
+    let s = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(&m)).snapshot(&s, m.width() as f64, m.height() as f64);
+    if let (Some(n), Some(r)) = (s.to_node(), gtk::prelude::NativeExt::renderer(&m)) {
         r.render_texture(n, None).save_to_png(o.join(name)).expect("PNG schreiben");
     }
 }
@@ -237,9 +270,31 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     e.ziehe(LINKS, m, (0.0, -100.0)).await;
     p.pruefe("Ziehen nach oben: Mitte kleiner, also heller", w(z()).0 < vor.0 - 50.0 && (w(z()).1 - vor.1).abs() < 1.0, &w(z()));
     e.taste(gdk::Key::_2).await;
-    p.pruefe("Taste 2: Lungenfenster", w(z()) == (-600.0, 1500.0), &w(z()));
+    p.pruefe("Taste 2: Lungenfenster", w(z()) == (-450.0, 1600.0), &w(z()));
     e.taste(gdk::Key::_0).await;
     p.pruefe("Taste 0: Vorgabe der Datei", w(z()) == (40.0, 400.0), &w(z()));
+    for (t, soll) in [(gdk::Key::F6, (-450.0, 1600.0)), (gdk::Key::F7, (400.0, 1800.0)), (gdk::Key::F8, (30.0, 150.0)), (gdk::Key::F5, (40.0, 400.0))] {
+        e.taste(t).await;
+        p.pruefe("F5 bis F8: CT-Fenster", w(z()) == soll, &(t.name(), w(z())));
+    }
+    // Grenzen von Hand, mit echten Tasten: Ziffern dürfen hier kein Fenster schalten
+    e.taste(gdk::Key::h).await;
+    warte(400).await;
+    let felder = eingaben(f.upcast_ref());
+    p.pruefe("H fragt nach den Grenzen", felder.len() == 2 && felder[0].text() == "-160" && felder[1].text() == "240", &felder.iter().map(|e| e.text()).collect::<Vec<_>>());
+    if let [von, bis] = &felder[..] {
+        von.set_text("-100");
+        bis.grab_focus();
+        e.mit_strg(gdk::Key::a).await;
+        for t in [gdk::Key::_3, gdk::Key::_0, gdk::Key::_0] {
+            e.taste(t).await;
+        }
+        p.pruefe("Ziffern landen im Eingabefeld", bis.text() == "300" && w(z()) == (40.0, 400.0), &(bis.text(), w(z())));
+        e.taste(gdk::Key::Return).await;
+        warte(400).await;
+    }
+    p.pruefe("Grenzen von Hand: -100 bis 300", w(z()) == (100.0, 400.0) && eingaben(f.upcast_ref()).is_empty(), &w(z()));
+    e.taste(gdk::Key::_0).await;
 
     // Zoom und Verschieben
     e.ziehe(RECHTS, m, (0.0, -100.0)).await;
@@ -366,7 +421,7 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     e.taste(gdk::Key::_3).await;
     p.pruefe("Taste 3: SUV 0 bis 10", nah(w(z()).1, 10.0), &w(z()));
     e.ziehe(LINKS, m, (100.0, 0.0)).await;
-    p.pruefe("Fenster ziehen in SUV", w(z()).1 > 12.0 && nah(w(z()).0, 5.0), &w(z()));
+    p.pruefe("Fenster ziehen in SUV: Die untere Grenze bleibt 0", w(z()).1 > 12.0 && nah(w(z()).0 * 2.0, w(z()).1), &w(z()));
     e.taste(gdk::Key::_1).await;
 
     e.taste(gdk::Key::k).await;
@@ -510,6 +565,18 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     let o = stelle(1, [80.0, 2.0, -60.0]);
     e.ziehe(LINKS, o, (60.0, 0.0)).await;
     p.pruefe("Fenstern in der MPR gilt für alle", w(z()).1 > vor.1 * 1.1, &w(z()));
+    p.pruefe("Beim PET bleibt die untere Grenze auf 0", (w(z()).0 - w(z()).1 / 2.0).abs() < 1e-9, &w(z()));
+    let vor = y().punkt;
+    let l = stelle(0, [vor[0] + 40.0, 70.0, vor[2]]);
+    e.taste(gdk::Key::s).await;
+    e.ziehe(LINKS, l, (0.0, 60.0)).await;
+    bis(5.0, || y().fertig).await;
+    let q = y().punkt;
+    p.pruefe("Halten und ziehen blättert die MPR in ruhigem Tempo", q[..2] == vor[..2] && (12.0..=18.0).contains(&(vor[2] - q[2])), &(vor, q));
+    e.ziehe(LINKS, l, (0.0, -60.0)).await;
+    bis(5.0, || y().fertig).await;
+    p.pruefe("und zurück an dieselbe Stelle", (y().punkt[2] - vor[2]).abs() < 1e-6, &(vor, y().punkt));
+    e.taste(gdk::Key::w).await;
     e.taste(gdk::Key::_1).await;
     e.ziehe(RECHTS, o, (0.0, -60.0)).await;
     p.pruefe("Zoom nur in dieser Ebene", y().zoom[1] > 1.3 && y().zoom[0] == 1.0, &y().zoom);
@@ -733,7 +800,7 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     // Weichteil und Lunge aus derselben Serie, dann die eigene Lungenserie
     e.taste(gdk::Key::d).await;
     let fe = || z().iter().map(|f| f.fenster.map(|f| (f.mitte, f.breite))).collect::<Vec<_>>();
-    p.pruefe("D zeigt das CT zweimal", fertig().await && serie() == [1, 1] && fe() == [Some((40.0, 400.0)), Some((-600.0, 1500.0))], &z());
+    p.pruefe("D zeigt das CT zweimal", fertig().await && serie() == [1, 1] && fe() == [Some((40.0, 400.0)), Some((-450.0, 1600.0))], &z());
     p.pruefe("Neue Anordnung ist gekoppelt, der Haken stimmt", haken("kopplung") == Some(true) && z()[0].gekoppelt, &haken("kopplung"));
     p.pruefe("Volumen nur einmal im Speicher", r.volumen().len() == 1, &r.volumen().len());
     p.pruefe("Lungenserie wird angeboten, nicht getauscht", r.lungenangebot().is_some_and(|l| (l.0, l.1) == (1, 2)), &r.lungenangebot());
@@ -876,6 +943,153 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     aktion("win.anordnung", Some("ct-pet"));
     fertig().await;
 
+    // Fenster aus CT und PET gelten sofort in der Fusion, umgekehrt nicht
+    e.taste(gdk::Key::u).await;
+    aktion("win.anordnung", Some("fusion"));
+    if r.zustand().len() != 3 || z()[2].auflage.is_none() {
+        aktion("win.anordnung", Some("fusion"));
+    }
+    fertig().await;
+    let o = stelle(0, [-100.0, 20.0, 0.0]);
+    e.ziehe(LINKS, o, (60.0, 20.0)).await;
+    p.pruefe("CT-Fenster gilt auch in der Fusion", breite(&z()[0]) > 440.0 && z()[2].fenster == z()[0].fenster && pet(&z()[2]) == 5.0, &z());
+    let o = stelle(1, [-100.0, 20.0, 0.0]);
+    e.ziehe(LINKS, o, (60.0, 0.0)).await;
+    p.pruefe("PET-Fenster gilt auch in der Fusion", breite(&z()[1]) > 5.5 && z()[1].fenster.is_some_and(|f| f.unten().abs() < 1e-9) && z()[2].auflage.and_then(|a| a.1) == z()[1].fenster, &z());
+    let o = stelle(2, [-100.0, 20.0, 0.0]);
+    let vor = z();
+    e.ziehe(LINKS, o, (60.0, 0.0)).await;
+    p.pruefe("Fenstern in der Fusion lässt das PET-Feld stehen", pet(&z()[2]) > pet(&vor[2]) * 1.1 && z()[1].fenster == vor[1].fenster, &z());
+
+    // Klick auf Beschriftung und Skala öffnet die Auswahl
+    let fleck = |feld: usize, auflage: bool, letzter: bool| {
+        let alle: Vec<_> = r.flecken().into_iter().filter(|k| k.0 == feld && k.1 == auflage).map(|k| k.2).collect();
+        let q = if letzter { *alle.last().expect("Fleck") } else { alle[0] };
+        let o = r.compute_point(&f, &gtk::graphene::Point::new(q.0 as f32, q.1 as f32)).expect("im Fenster");
+        (o.x() as f64, o.y() as f64)
+    };
+    // Erster Knopf im offenen Menü, dessen Text so beginnt
+    let waehle = |text: &str| {
+        fn suche(w: &gtk::Widget, text: &str) -> Option<gtk::Button> {
+            if let Some(b) = w.downcast_ref::<gtk::Button>()
+                && hat_text(w, text)
+            {
+                return Some(b.clone());
+            }
+            std::iter::successors(w.first_child(), |k| k.next_sibling()).find_map(|k| suche(&k, text))
+        }
+        fn hat_text(w: &gtk::Widget, text: &str) -> bool {
+            w.downcast_ref::<gtk::Label>().is_some_and(|l| l.text().starts_with(text)) || std::iter::successors(w.first_child(), |k| k.next_sibling()).any(|k| hat_text(&k, text))
+        }
+        suche(r.upcast_ref(), text).inspect(|b| b.emit_clicked()).is_some()
+    };
+    let punkt = z()[0].blick;
+    for (text, soll) in [("Knochen", (400.0, 1800.0)), ("Lunge", (-450.0, 1600.0)), ("Gefäße", (200.0, 600.0)), ("Leber", (30.0, 150.0)), ("Weichteil", (40.0, 400.0))] {
+        let o = fleck(0, false, true);
+        e.klick(o.0, o.1).await;
+        if text == "Knochen" {
+            menuefoto(r.upcast_ref(), bilder.as_ref(), "31-ct-auswahl.png");
+        }
+        let da = waehle(text);
+        warte(300).await;
+        p.pruefe(&format!("Klick aufs CT-Fenster: {text}, auch in der Fusion"), da && [0, 2].iter().all(|k| z()[*k].fenster.map(|f| (f.mitte, f.breite)) == Some(soll)), &z());
+    }
+    let o = fleck(1, false, true);
+    e.klick(o.0, o.1).await;
+    let da = waehle("SUV 0 bis 10");
+    warte(300).await;
+    p.pruefe("Klick auf die SUV-Skala: 0 bis 10, auch in der Fusion", da && breite(&z()[1]) == 10.0 && pet(&z()[2]) == 10.0, &z());
+    for (t, bis) in [(gdk::Key::F5, 3.0), (gdk::Key::F6, 5.0), (gdk::Key::F7, 10.0), (gdk::Key::F8, 15.0)] {
+        e.taste(t).await;
+        p.pruefe("F5 bis F8 im PET", z()[1].fenster == Some(tomela::bild::Fenster::bis(bis)) && pet(&z()[2]) == bis, &(t.name(), z()));
+    }
+    // Untere Grenze von Hand; beim Ziehen bleibt sie dann stehen
+    e.taste(gdk::Key::h).await;
+    warte(400).await;
+    if let [von, _] = &eingaben(r.upcast_ref())[..] {
+        von.grab_focus();
+        e.mit_strg(gdk::Key::a).await;
+        e.taste(gdk::Key::_2).await;
+        e.taste(gdk::Key::Return).await;
+        warte(400).await;
+    }
+    let grenzen = |k: usize| z()[k].fenster.map(|f| (f.unten(), f.oben()));
+    p.pruefe("Untere Grenze von Hand: SUV 2 bis 15", grenzen(1) == Some((2.0, 15.0)) && z()[2].auflage.and_then(|a| a.1) == z()[1].fenster, &z());
+    let o = stelle(1, [-100.0, 20.0, 0.0]);
+    e.ziehe(LINKS, o, (40.0, 0.0)).await;
+    p.pruefe("Ziehen verschiebt nur die obere", grenzen(1).is_some_and(|(u, o)| (u - 2.0).abs() < 1e-9 && o > 16.0), &grenzen(1));
+    e.taste(gdk::Key::F7).await;
+    let o = fleck(2, true, false);
+    e.klick(o.0, o.1).await;
+    menuefoto(r.upcast_ref(), bilder.as_ref(), "32-farben.png");
+    let da = waehle("Hot Metal Blue");
+    warte(300).await;
+    p.pruefe("Klick auf die Skala der Fusion: Farbtabelle", da && z()[2].farbe == tomela::farbe::Farbe::Stahl && z()[1].farbe == tomela::farbe::Farbe::Grau, &z());
+    p.pruefe("Die Auswahl versetzt das Kreuz nicht", z()[0].blick == punkt, &z()[0].blick);
+    e.zeige_auf(100.0, 700.0).await;
+    foto(&f, bilder.as_ref(), "33-hot-metal-blue.png");
+
+    // Doppelklick: ein Feld ganz groß und wieder zurück
+    let vor = z();
+    let o = stelle(1, [-60.0, 30.0, 0.0]);
+    e.doppelklick(o.0, o.1).await;
+    let n = z();
+    p.pruefe("Doppelklick zeigt das PET allein auf dem ganzen Monitor", r.gross() == Some(1) && r.width() == 1400 && r.height() == 900 && f.is_fullscreen() && n[1].je_mm > vor[1].je_mm * 1.5, &(r.gross(), r.width(), r.height()));
+    p.pruefe("und versetzt das Kreuz nicht", n[1].blick == vor[1].blick && fertig().await && n.iter().zip(&vor).all(|(a, b)| a.fenster == b.fenster && a.auflage == b.auflage), &n[1].blick);
+    foto(&f, bilder.as_ref(), "34-gross.png");
+    let o = stelle(1, [-60.0, 30.0, 0.0]);
+    e.doppelklick(o.0, o.1).await;
+    p.pruefe("Zweiter Doppelklick: alles wie zuvor", r.gross().is_none() && r.width() < 1400 && z().iter().zip(&vor).all(|(a, b)| a.je_mm == b.je_mm && a.blick == b.blick && a.fenster == b.fenster && a.auflage == b.auflage), &(r.gross(), r.width(), z()));
+    let o = stelle(0, [-60.0, 30.0, 0.0]);
+    e.doppelklick(o.0, o.1).await;
+    let gross = r.gross();
+    e.taste(gdk::Key::Escape).await;
+    warte(400).await;
+    p.pruefe("Escape beendet die große Ansicht", gross == Some(0) && r.gross().is_none(), &(gross, r.gross()));
+
+    // Klicken, halten und ziehen
+    let vor = tief()[0].expect("Schicht");
+    let o = stelle(0, [-100.0, 20.0, 0.0]);
+    e.taste(gdk::Key::s).await;
+    e.ziehe(LINKS, o, (0.0, 60.0)).await;
+    fertig().await;
+    let n = tief()[0].expect("Schicht");
+    p.pruefe("Blättern mit gehaltener Taste: nach unten fußwärts, 60 Punkte sind mehrere Schichten", n <= vor - 25.0 && z()[2].tiefe == Some(n), &(vor, n));
+    e.ziehe(LINKS, o, (0.0, -60.0)).await;
+    fertig().await;
+    p.pruefe("und zurück", (tief()[0].unwrap() - vor).abs() <= 5.0, &(vor, tief()));
+    e.taste(gdk::Key::w).await;
+    let ct_fenster = z()[0].fenster;
+    e.taste_roh(gdk::Key::Control_L, true);
+    warte(60).await;
+    e.ziehe(LINKS, o, (0.0, 60.0)).await;
+    e.taste_roh(gdk::Key::Control_L, false);
+    warte(200).await;
+    fertig().await;
+    p.pruefe("Strg und ziehen blättert auch beim Fenstern", tief()[0].unwrap() <= vor - 20.0 && z()[0].fenster == ct_fenster, &(vor, tief(), z()[0].fenster));
+
+    // Serie aus der Liste auf ein Feld ziehen: Zeile 3 ist das CT der Lunge, Zeile 1 das PET
+    let ablage = |von: f64, nach: (f64, f64)| {
+        let e = &e;
+        async move {
+            e.zeige_auf(150.0, von).await;
+            e.knopf(LINKS, true).await;
+            for _ in 0..20 {
+                e.bewege((nach.0 - 150.0) / 20.0, (nach.1 - von) / 20.0).await;
+            }
+            warte(200).await;
+            e.knopf(LINKS, false).await;
+            warte(400).await;
+        }
+    };
+    let vor = serie();
+    ablage(296.0, stelle(1, [0.0; 3])).await;
+    fertig().await;
+    p.pruefe("Serie aus der Liste ins zweite Feld gezogen", serie() == [vor[0], 2, vor[2]], &serie());
+    ablage(140.0, stelle(1, [0.0; 3])).await;
+    fertig().await;
+    p.pruefe("und das PET wieder zurück", serie() == [vor[0], 0, vor[2]], &serie());
+
     // Drehbare MIP: Läsionen mit SUV 10 bei (40; 0; 40) und SUV 6 bei (-50; 0; 0)
     e.taste(gdk::Key::a).await;
     p.pruefe("A zeigt CT, PET, Fusion und MIP", fertig().await && serie() == [1, 0, 1, 0] && r.volumen().len() == 2 && r.winkel() == Some(0.0), &z());
@@ -926,6 +1140,14 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     p.pruefe("Umschalt und nach rechts ziehen dreht die Vorderseite nach rechts", r.winkel() == Some(340.0), &r.winkel());
     let vor = z();
     e.ziehe(LINKS, o, (60.0, 0.0)).await;
+    let w0 = r.winkel();
+    let o = stelle(3, [0.0; 3]);
+    e.taste_roh(gdk::Key::Control_L, true);
+    warte(60).await;
+    e.ziehe(LINKS, o, (0.0, 60.0)).await;
+    e.taste_roh(gdk::Key::Control_L, false);
+    warte(200).await;
+    p.pruefe("Strg und senkrecht ziehen dreht die MIP nicht", r.winkel() == w0, &(w0, r.winkel()));
     p.pruefe("Fenstern dreht nicht und gilt nur der MIP", r.winkel() == Some(340.0) && breite(&z()[3]) > breite(&vor[3]) * 1.1 && z()[1].fenster == vor[1].fenster, &z()[3]);
     e.taste(gdk::Key::x).await;
     warte(1000).await;
@@ -986,10 +1208,19 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     let ohne_suv = z()[1].fenster;
     a.setze_eigene(tomela::eigene::Eigene { gewicht: Some(70.0), ..Default::default() });
     p.pruefe("Mit Gewicht: SUV und sein Fenster, nicht das alte in Bq/ml", bis(10.0, || r.fertig() && werte()[1] == "SUV 1,00").await && fe()[1] == Some((2.5, 5.0)), &(ohne_suv, z()));
-    aktion("win.fenster-pet", Some("1"));
+    aktion("win.fenster-pet", Some("7"));
     let mit = fe()[1];
     a.setze_eigene(Default::default());
     p.pruefe("Zurück: SUV-Fenster gilt nicht für Bq/ml", bis(10.0, || r.fertig() && werte()[1].contains("Bq/ml")).await && mit != Some((2.5, 5.0)) && fe()[1].is_some_and(|f| f.1 > 1000.0), &(mit, z()));
+
+    // Ziehen aus der Liste ins Einzelbild
+    aktion("win.anordnung", Some(""));
+    warte(500).await;
+    let vor = a.serie();
+    if r.zustand().is_empty() {
+        ablage(296.0, (900.0, 500.0)).await;
+    }
+    p.pruefe("Serie ins Einzelbild gezogen", vor != Some(2) && a.serie() == Some(2), &(vor, a.serie(), r.zustand().len()));
 
     // Freigabe beim Schließen
     let zweites = Hauptfenster::neu(&f.application().and_downcast::<adw::Application>().expect("Anwendung"));

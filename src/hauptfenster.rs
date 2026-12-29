@@ -1,8 +1,9 @@
 //! Hauptfenster: Serienliste links, Bildfläche rechts.
 use crate::anordnung::{self, Anordnung};
 use crate::ansicht::{Ansicht, Werkzeug};
-use crate::bild::Fenster;
+use crate::bild::{CT_FENSTER, Fenster};
 use crate::farbe::Farbe;
+use crate::grenzen::Grenzen;
 use crate::felder::{Felder, Start};
 use crate::modell::{self, Serie};
 use crate::mpr::Art;
@@ -22,17 +23,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const APP_ID: &str = "io.github.Styx85.Tomela";
 
-/// Übliche CT-Fenster (Mitte, Breite) in HU
-const VORGABEN: [(&str, &str, f64, f64); 5] = [
-    ("weichteil", "Weichteil", 40.0, 400.0),
-    ("lunge", "Lunge", -600.0, 1500.0),
-    ("knochen", "Knochen", 500.0, 2000.0),
-    ("gehirn", "Gehirn", 40.0, 80.0),
-    ("mediastinum", "Mediastinum", 50.0, 350.0),
-];
-
 /// Übliche PET-Fenster: von 0 bis zu diesem SUV
 const PET_VORGABEN: [f64; 5] = [5.0, 7.0, 10.0, 15.0, 20.0];
+/// F5 bis F8: Kennung in `CT_FENSTER` und obere SUV-Grenze
+const SCHNELL: [(&str, f64); 4] = [("weichteil", 3.0), ("lunge", 5.0), ("knochen", 10.0), ("leber", 15.0)];
 
 /// Was in der Messkugel zählt
 const ABGRENZUNGEN: [(&str, &str, Abgrenzung); 7] = [
@@ -76,6 +70,8 @@ struct Teile {
     serien: RefCell<Arc<Vec<Serie>>>,
     abbruch: RefCell<Arc<AtomicBool>>,
     lauf: Cell<u64>,
+    /// Im ganzen Programm eindeutig je geladener Liste, damit gezogene Serien nie in fremden Bildern landen
+    liste_nr: Cell<u64>,
     /// Bilder aus dem PACS; der Ordner verschwindet, sobald andere Bilder gezeigt werden
     ordner: RefCell<Option<Ordner>>,
     pacs: OnceCell<Pacs>,
@@ -165,6 +161,16 @@ impl Teile {
     }
 
     /// Hängt eine Serie in ein Feld; ein Angebot für die alte Belegung gilt dann nicht mehr
+    /// Aus der Liste gezogene Serie, falls sie aus diesem Fenster und den jetzigen Bildern stammt
+    fn gezogene(&self, kennung: u64) -> Option<usize> {
+        let nr = (kennung & 0xffff_ffff) as usize;
+        let hier = kennung >> 32 == self.liste_nr.get() && nr < self.serien.borrow().len();
+        if !hier {
+            self.hinweise.add_toast(adw::Toast::new("Diese Serie gehört zu anderen Bildern"));
+        }
+        hier.then_some(nr)
+    }
+
     fn belege(&self, feld: usize, serie: usize) {
         self.verwirf_angebot();
         self.felder.setze_serie(feld, serie);
@@ -273,6 +279,7 @@ impl Hauptfenster {
         let gruppe = gtk::Box::builder().css_classes(["linked"]).build();
         for (name, tipp, bild) in [
             ("fenstern", "Fenster einstellen (W)", "tomela-fenstern-symbolic"),
+            ("blaettern", "Blättern (S): Taste halten und senkrecht ziehen; mit Strg geht das auch beim Fenstern", "tomela-blaettern-symbolic"),
             ("verschieben", "Verschieben (V)", "tomela-verschieben-symbolic"),
             ("messen", "Strecke messen (M)", "tomela-messen-symbolic"),
             ("kugel", "Messkugel (K): von der Mitte nach außen ziehen", "tomela-kugel-symbolic"),
@@ -361,15 +368,23 @@ impl Hauptfenster {
         let f_menue = gio::Menu::new();
         let f_datei = gio::Menu::new();
         f_datei.append(Some("Vorgabe der Datei (0)"), Some("win.fenster-datei"));
+        f_datei.append(Some("Grenzen von Hand … (H)"), Some("win.fenster-grenzen"));
         f_menue.append_section(None, &f_datei);
         let f_ct = gio::Menu::new();
-        for (i, (id, name, ..)) in VORGABEN.iter().enumerate() {
-            f_ct.append(Some(&format!("{name} ({})", i + 1)), Some(&format!("win.fenster-ct::{id}")));
+        for (i, (id, name, ..)) in CT_FENSTER.iter().enumerate() {
+            let f = SCHNELL.iter().position(|s| s.0 == *id).map(|n| format!(", F{}", n + 5)).unwrap_or_default();
+            f_ct.append(Some(&format!("{name} ({}{f})", i + 1)), Some(&format!("win.fenster-ct::{id}")));
         }
         f_menue.append_section(Some("CT"), &f_ct);
         let f_pet = gio::Menu::new();
-        for (i, bis) in PET_VORGABEN.iter().enumerate() {
-            f_pet.append(Some(&format!("SUV 0 bis {bis} ({})", i + 1)), Some(&format!("win.fenster-pet::{i}")));
+        let mut alle: Vec<f64> = PET_VORGABEN.into_iter().chain(SCHNELL.map(|s| s.1)).collect();
+        alle.sort_by(f64::total_cmp);
+        alle.dedup();
+        for bis in alle {
+            let ziffer = PET_VORGABEN.iter().position(|b| *b == bis).map(|n| format!("{}", n + 1));
+            let f = SCHNELL.iter().position(|s| s.1 == bis).map(|n| format!("F{}", n + 5));
+            let tasten = ziffer.into_iter().chain(f).collect::<Vec<_>>().join(", ");
+            f_pet.append(Some(&format!("SUV 0 bis {bis} ({tasten})")), Some(&format!("win.fenster-pet::{bis}")));
         }
         f_menue.append_section(Some("PET"), &f_pet);
         kopf.pack_end(
@@ -444,9 +459,34 @@ impl Hauptfenster {
             serien: RefCell::default(),
             abbruch: RefCell::default(),
             lauf: Cell::default(),
+            liste_nr: Cell::default(),
             ordner: RefCell::default(),
             pacs: OnceCell::new(),
         }));
+        // Ein Feld ganz groß: nur noch das Bild auf dem Monitor, danach alles wie zuvor
+        let (l, i, f) = (teilung.downgrade(), inhalt.downgrade(), h.0.fenster.downgrade());
+        let vorher = Rc::new(Cell::new((true, false)));
+        let v = vorher.clone();
+        h.0.felder.bei_gross(move |an| {
+            let (Some(l), Some(i), Some(f)) = (l.upgrade(), i.upgrade(), f.upgrade()) else { return };
+            if an {
+                v.set((l.shows_sidebar(), f.is_fullscreen()));
+            }
+            // Sonst blendet sie sich beim Wechsel der Fensterbreite von selbst wieder ein
+            l.set_pin_sidebar(an);
+            let (liste, voll) = if an { (false, true) } else { v.get() };
+            l.set_show_sidebar(liste);
+            i.set_reveal_top_bars(!an);
+            f.set_fullscreened(voll);
+        });
+        // Beendet die Fensterverwaltung das Vollbild, fehlte sonst die Kopfleiste
+        let (fe, voll) = (h.0.felder.downgrade(), Cell::new(false));
+        h.0.fenster.connect_fullscreened_notify(move |f| {
+            if voll.replace(f.is_fullscreen()) && !f.is_fullscreen() && let Some(fe) = fe.upgrade().filter(|x| x.gross().is_some()) {
+                vorher.set((vorher.get().0, false));
+                fe.zeige_alle();
+            }
+        });
         h.0.fenster.add_action(&gio::PropertyAction::new("leiste", &teilung, "show-sidebar"));
         h.verbinde(app);
         h
@@ -491,6 +531,49 @@ impl Hauptfenster {
 
     pub fn ansicht(&self) -> &Ansicht {
         &self.0.ansicht
+    }
+
+    /// Einzelbild und MPR; die Felder haben dafür ihre Auswahl
+    fn frage_grenzen(&self) {
+        let a = &self.0.ansicht;
+        let Some(ist) = a.fenster_oder_tabelle() else { return };
+        let g = Grenzen::neu(Some(ist));
+        let d = adw::AlertDialog::builder()
+            .heading("Fenstergrenzen")
+            .body(if a.hat_suv() { "Untere und obere Grenze in SUV" } else { "Untere und obere Grenze in der Einheit des Bildes" })
+            .extra_child(&g.kasten)
+            .default_response("ja")
+            .close_response("nein")
+            .build();
+        d.add_responses(&[("nein", "Abbrechen"), ("ja", "Anwenden")]);
+        d.set_response_appearance("ja", adw::ResponseAppearance::Suggested);
+        let s = d.downgrade();
+        g.bei_aenderung(move |gut| {
+            if let Some(d) = s.upgrade() {
+                d.set_response_enabled("ja", gut);
+            }
+        });
+        let (s, w) = (d.downgrade(), a.downgrade());
+        // Bezieht sich auf die Serie, für die gefragt wurde
+        let (serie, suv) = (a.serie(), a.hat_suv());
+        let setze = move |f: Fenster| {
+            if let Some(a) = w.upgrade().filter(|a| a.serie() == serie && a.hat_suv() == suv) {
+                a.setze_fenster(Some(f));
+            }
+        };
+        let (fertig, e) = (setze.clone(), g.schwach());
+        g.bei_eingabe(move |f| {
+            fertig(f);
+            if let Some(d) = s.upgrade() {
+                d.force_close();
+            }
+        });
+        d.connect_response(Some("ja"), move |_, _| {
+            if let Some(f) = e().and_then(|g| g.fenster()) {
+                setze(f);
+            }
+        });
+        d.present(Some(&self.0.fenster));
     }
 
     fn aktion(&self, app: &adw::Application, name: &str, tasten: &[&str], f: impl Fn(&Self) + 'static) {
@@ -563,6 +646,10 @@ impl Hauptfenster {
             true => h.0.ansicht.setze_fenster(None),
             false => h.0.felder.fenster_vorgabe(),
         });
+        self.aktion(app, "fenster-grenzen", &["h"], |h| match h.0.felder.ist_leer() {
+            true => h.frage_grenzen(),
+            false => h.0.felder.zeige_auswahl(),
+        });
         self.aktion(app, "info", &[], |h| h.info());
         self.aktion(app, "schliessen", &["<Control>w"], |h| h.0.fenster.close());
         self.schalter(app, "beschriftung", &["t"], |a, an| a.setze_beschriftung(an));
@@ -577,11 +664,12 @@ impl Hauptfenster {
                 Some("messen") => Werkzeug::Messen,
                 Some("kugel") => Werkzeug::Kugel,
                 Some("verschieben") => Werkzeug::Verschieben,
+                Some("blaettern") => Werkzeug::Blaettern,
                 _ => Werkzeug::Fenstern,
             });
         });
         self.0.fenster.add_action(&w);
-        for (n, t) in [("fenstern", "w"), ("verschieben", "v"), ("messen", "m"), ("kugel", "k")] {
+        for (n, t) in [("fenstern", "w"), ("verschieben", "v"), ("blaettern", "s"), ("messen", "m"), ("kugel", "k")] {
             app.set_accels_for_action(&format!("win.werkzeug::{n}"), &[t]);
         }
 
@@ -687,7 +775,7 @@ impl Hauptfenster {
         let fe = self.0.felder.downgrade();
         ct.connect_activate(move |_, p| {
             let (Some(p), Some(s)) = (p.and_then(|p| p.str()), s.upgrade()) else { return };
-            if let Some((.., mitte, breite)) = VORGABEN.iter().find(|v| v.0 == p) {
+            if let Some((.., mitte, breite)) = CT_FENSTER.iter().find(|v| v.0 == p) {
                 let f = Fenster { mitte: *mitte, breite: *breite };
                 match fe.upgrade().filter(|f| !f.ist_leer()) {
                     Some(x) => x.setze_fenster("CT", f),
@@ -701,8 +789,8 @@ impl Hauptfenster {
         let s = self.0.ansicht.downgrade();
         let fe = self.0.felder.downgrade();
         pet.connect_activate(move |_, p| {
-            let Some(bis) = p.and_then(|p| p.str()?.parse::<usize>().ok()).and_then(|i| PET_VORGABEN.get(i)) else { return };
-            let f = Fenster { mitte: bis / 2.0, breite: *bis };
+            let Some(bis) = p.and_then(|p| p.str()?.parse::<f64>().ok()).filter(|b| *b > 0.0) else { return };
+            let f = Fenster::bis(bis);
             match fe.upgrade().filter(|f| !f.ist_leer()) {
                 Some(x) => x.setze_fenster("PT", f),
                 // Ohne SUV wären es Bq/ml
@@ -711,17 +799,19 @@ impl Hauptfenster {
         });
         self.0.fenster.add_action(&pet);
         // Die Ziffern gelten für das, was gerade zu sehen ist
-        for (i, v) in VORGABEN.iter().enumerate() {
+        let ziffern = CT_FENSTER.iter().enumerate().map(|(i, v)| (format!("vorgabe-{}", i + 1), (i + 1).to_string(), v.0, PET_VORGABEN.get(i).copied()));
+        let schnell = SCHNELL.iter().enumerate().map(|(i, s)| (format!("schnell-{}", i + 1), format!("F{}", i + 5), s.0, Some(s.1)));
+        for (name, taste, id, bis) in ziffern.chain(schnell) {
             let (ct, pet) = (ct.downgrade(), pet.downgrade());
-            self.aktion(app, &format!("vorgabe-{}", i + 1), &[&(i + 1).to_string()], move |h| {
+            self.aktion(app, &name, &[&taste], move |h| {
                 let gilt = |m: &str| h.0.felder.ziffern().is_none_or(|z| z == m);
                 if let (Some(ct), Some(pet)) = (ct.upgrade(), pet.upgrade()) {
                     // Eine gesperrte Aktion tut nichts
                     if gilt("CT") {
-                        ct.activate(Some(&v.0.to_variant()));
+                        ct.activate(Some(&id.to_variant()));
                     }
-                    if gilt("PT") {
-                        pet.activate(Some(&i.to_string().to_variant()));
+                    if let Some(bis) = bis.filter(|_| gilt("PT")) {
+                        pet.activate(Some(&bis.to_string().to_variant()));
                     }
                 }
             });
@@ -753,6 +843,26 @@ impl Hauptfenster {
             t.ansicht.zeige_serie(i);
             t.sperre_aktionen();
         });
+
+        // Serie aus der Liste auf ein Feld oder ins Bild gezogen
+        let t = Rc::downgrade(&self.0);
+        self.0.felder.bei_ablage(move |feld, serie| {
+            if let Some(t) = t.upgrade() && let Some(serie) = t.gezogene(serie) {
+                t.belege(feld, serie);
+            }
+        });
+        for w in [self.0.ansicht.upcast_ref::<gtk::Widget>(), self.0.mpr.upcast_ref()] {
+            let ziel = gtk::DropTarget::new(u64::static_type(), gdk::DragAction::COPY);
+            let t = Rc::downgrade(&self.0);
+            ziel.connect_drop(move |_, wert, _, _| {
+                let (Some(t), Ok(serie)) = (t.upgrade(), wert.get::<u64>()) else { return false };
+                let Some(serie) = t.gezogene(serie) else { return false };
+                let zeile = t.liste.row_at_index(serie as i32);
+                t.liste.select_row(zeile.as_ref());
+                zeile.is_some()
+            });
+            w.add_controller(ziel);
+        }
 
         // Nach einem Klick in die Liste gehen die Pfeiltasten ans Bild
         let t = Rc::downgrade(&self.0);
@@ -915,10 +1025,21 @@ impl Hauptfenster {
             a.set_state(&"".to_variant());
         }
         t.liste.remove_all();
+        static LISTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        t.liste_nr.set(LISTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         t.serien.replace(serien.clone());
         t.vorschau.replace(serien.iter().map(|_| gtk::Image::builder().pixel_size(64).build()).collect());
-        for (s, b) in serien.iter().zip(t.vorschau.borrow().iter()) {
-            t.liste.append(&zeile(s, b));
+        for (n, (s, b)) in serien.iter().zip(t.vorschau.borrow().iter()).enumerate() {
+            let z = zeile(s, b);
+            let zieh = gtk::DragSource::builder().actions(gdk::DragAction::COPY).content(&gdk::ContentProvider::for_value(&((t.liste_nr.get() << 32) | n as u64).to_value())).build();
+            let bild = b.downgrade();
+            zieh.connect_drag_begin(move |q, _| {
+                if let Some(p) = bild.upgrade().and_then(|b| b.paintable()) {
+                    q.set_icon(Some(&p.current_image()), 0, 0);
+                }
+            });
+            z.add_controller(zieh);
+            t.liste.append(&z);
         }
         let fuer_kopf = serien.clone();
         t.liste.set_header_func(move |z, vor| {
