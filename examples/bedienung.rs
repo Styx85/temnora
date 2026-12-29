@@ -366,6 +366,28 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     foto(&f, bilder.as_ref(), "53-flaechen.png");
     e.taste(gdk::Key::Delete).await;
     p.pruefe("Entf löscht alle", z().messungen.is_empty(), &z().messungen);
+    // Drehen und Spiegeln: Der Messwert unter dem Zeiger wandert mit dem Bild, die Fläche bleibt gleich
+    let ort = (180.0, 200.0);
+    let (vorn, hinten) = (auf(ort), auf((256.0, 256.0)));
+    e.mit_strg(gdk::Key::r).await;
+    let q = auf(ort);
+    // Nach rechts gedreht: aus (dx, dy) wird (-dy, dx)
+    let (dx, dy) = (vorn.0 - hinten.0, vorn.1 - hinten.1);
+    p.pruefe("Strg+R dreht nach rechts", (q.0 - hinten.0 + dy).abs() < 1.0 && (q.1 - hinten.1 - dx).abs() < 1.0 && a.hinweise().contains(&"Bild um 90° gedreht".to_string()), &(vorn, q, a.hinweise()));
+    e.mit_strg(gdk::Key::h).await;
+    e.zeige_auf(auf(ort).0, auf(ort).1).await;
+    foto(&f, bilder.as_ref(), "55-gedreht.png");
+    let hell = farbpunkt(&f, auf((256.0, 340.0)));
+    p.pruefe("Gespiegelt und gekennzeichnet, der Knochen liegt, wo die Rechnung ihn zeigt", z().drehung.gespiegelt() && hell.iter().all(|x| *x > 240), &(z().drehung, hell));
+    e.taste(gdk::Key::q).await;
+    let (s, t) = (auf((240.0, 330.0)), auf((272.0, 346.0)));
+    e.ziehe(LINKS, s, (t.0 - s.0, t.1 - s.1)).await;
+    let l = z().messungen;
+    p.pruefe("Rechteck im gedrehten Bild misst dasselbe", matches!(l[..], [E::Flaeche { flaeche, werte: Some(w), .. }] if (flaeche - 312.5).abs() < 40.0 && w.mittel > 600.0), &l);
+    e.taste(gdk::Key::Delete).await;
+    e.taste(gdk::Key::q).await;
+    e.mit_strg(gdk::Key::_0).await;
+    p.pruefe("Strg+0 zeigt das Bild wie aufgenommen", z().drehung == Default::default() && !a.hinweise().iter().any(|h| h.contains("gedreht")), &z().drehung);
     // Film
     let von = z().index;
     e.taste(gdk::Key::x).await;

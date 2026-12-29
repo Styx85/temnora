@@ -352,6 +352,11 @@ impl Hauptfenster {
         let ans = gio::Menu::new();
         ans.append(Some("Einpassen"), Some("win.einpassen"));
         ans.append(Some("Umkehren"), Some("win.umkehren"));
+        let drehen = gio::Menu::new();
+        for (name, ziel) in [("Nach rechts", "rechts"), ("Nach links", "links"), ("Links und rechts spiegeln", "waagerecht"), ("Oben und unten spiegeln", "senkrecht"), ("Wie aufgenommen", "zurueck")] {
+            drehen.append(Some(name), Some(&format!("win.drehen::{ziel}")));
+        }
+        ans.append_submenu(Some("Drehen und spiegeln"), &drehen);
         ans.append(Some("Messungen im Bild löschen"), Some("win.messungen-loeschen"));
         ans.append(Some("Angaben zur PET-Serie …"), Some("win.pet-angaben"));
         ans.append(Some("Aufnahme der PET-Serie …"), Some("win.pet-aufnahme"));
@@ -828,6 +833,23 @@ impl Hauptfenster {
                 h.0.hinweis(&format!("Film: {neu} Bilder je Sekunde"));
             });
         }
+        let drehen = gio::SimpleAction::new("drehen", Some(glib::VariantTy::STRING));
+        let s = Rc::downgrade(&self.0);
+        drehen.connect_activate(move |_, p| {
+            use crate::drehung::Drehung;
+            let (Some(t), Some(p)) = (s.upgrade(), p) else { return };
+            if t.mpr_an() || !t.felder.ist_leer() {
+                return t.hinweis("Drehen und Spiegeln gibt es nur im Einzelbild");
+            }
+            t.ansicht.drehe(match p.str() {
+                Some("rechts") => Some(Drehung::RECHTS),
+                Some("links") => Some(Drehung::LINKS),
+                Some("waagerecht") => Some(Drehung::WAAGERECHT),
+                Some("senkrecht") => Some(Drehung::SENKRECHT),
+                _ => None,
+            });
+        });
+        self.0.fenster.add_action(&drehen);
         self.aktion("dicom-felder", |h| {
             let t = &h.0;
             // Gehaltene Tasten wiederholen sich

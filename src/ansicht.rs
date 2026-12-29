@@ -5,6 +5,7 @@ use crate::farbe::Farbe;
 use crate::bild::{Bild, Fenster, Kennlinie, helligkeit};
 use crate::eigene::Eigene;
 use crate::lader::{Lader, Schluessel};
+use crate::drehung::{Abbildung, Drehung};
 use crate::messen::{Ergebnis, Form, Messung};
 use crate::modell::Serie;
 use adw::prelude::*;
@@ -93,6 +94,8 @@ pub struct Innen {
     farbe_umgekehrt: Cell<bool>,
     zoom: Cell<f64>,
     versatz: Cell<Punkt>,
+    /// Gedrehte und gespiegelte Serien
+    drehungen: RefCell<HashMap<usize, Drehung>>,
     maus: Cell<Option<Punkt>>,
     werkzeug: Cell<Werkzeug>,
     messungen: RefCell<HashMap<Schluessel, Vec<Messung>>>,
@@ -143,6 +146,7 @@ impl Default for Innen {
             farbe_umgekehrt: Cell::default(),
             zoom: Cell::new(1.0),
             versatz: Cell::default(),
+            drehungen: RefCell::default(),
             maus: Cell::default(),
             werkzeug: Cell::default(),
             messungen: RefCell::default(),
@@ -362,28 +366,33 @@ impl Innen {
         eigenes.or(b.fenster).or(berechnet)
     }
 
-    /// Umrechnung Bild → Fläche: (links, oben, Skala x, Skala y)
-    fn abbildung(&self) -> Option<(f64, f64, f64, f64)> {
+    fn drehung(&self) -> Drehung {
+        self.serie.get().and_then(|s| self.drehungen.borrow().get(&s).copied()).unwrap_or_default()
+    }
+
+    /// Umrechnung Bild → Fläche
+    fn abbildung(&self) -> Option<Abbildung> {
         let b = self.bild.borrow();
         let b = b.as_ref()?;
         let (w, h) = (self.obj().width() as f64, self.obj().height() as f64);
         let v = b.seitenverhaeltnis();
-        let (bw, bh) = (b.breite as f64, b.hoehe as f64 * v);
+        let drehung = self.drehung();
+        let (bw, bh) = drehung.masse((b.breite as f64, b.hoehe as f64 * v));
         let s = (w / bw).min(h / bh) * self.zoom.get();
         let (dx, dy) = self.versatz.get();
-        Some(((w - bw * s) / 2.0 + dx, (h - bh * s) / 2.0 + dy, s, s * v))
+        Some(Abbildung { drehung, skala: (s, s * v), mitte: (w / 2.0 + dx, h / 2.0 + dy), bildmitte: (b.breite as f64 / 2.0, b.hoehe as f64 / 2.0) })
     }
 
     fn ins_bild(&self, p: Punkt) -> Option<Punkt> {
-        let (l, o, sx, sy) = self.abbildung()?;
-        Some(((p.0 - l) / sx, (p.1 - o) / sy))
+        Some(self.abbildung()?.zurueck(p))
     }
 
     fn zeichne(&self, s: &gtk::Snapshot) {
         let o = self.obj();
         let (w, h) = (o.width() as f32, o.height() as f32);
         s.append_color(&gdk::RGBA::BLACK, &graphene::Rect::new(0.0, 0.0, w, h));
-        if let (Some(b), Some((l, ob, sx, sy))) = (self.bild.borrow().as_ref(), self.abbildung()) {
+        if let (Some(b), Some(ab)) = (self.bild.borrow().as_ref(), self.abbildung()) {
+            let (sx, sy) = ab.skala;
             let f = self.fenster();
             let weich = self.weich.get();
             let k = if weich { crate::farbe::feinheit(sx.max(sy), [b.breite, b.hoehe]) } else { 1 };
@@ -392,16 +401,24 @@ impl Innen {
             }
             let t = self.textur.borrow_mut().get_or_insert_with(|| textur_fein(b, f, self.umkehren.get(), k, (self.farbe.get(), self.farbe_umgekehrt.get()))).clone();
             let r = graphene::Rect::new(
-                l as f32,
-                ob as f32,
+                (-ab.bildmitte.0 * sx) as f32,
+                (-ab.bildmitte.1 * sy) as f32,
                 (b.breite as f64 * sx) as f32,
                 (b.hoehe as f64 * sy) as f32,
             );
             // Ohne weiche Darstellung stark vergrößert die einzelnen Bildpunkte zeigen statt sie zu verwischen
             let filter = if sx > 8.0 && !weich { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
+            s.save();
+            s.translate(&graphene::Point::new(ab.mitte.0 as f32, ab.mitte.1 as f32));
+            // Erst spiegeln, dann drehen
+            s.rotate(ab.drehung.grad() as f32);
+            if ab.drehung.gespiegelt() {
+                s.scale(-1.0, 1.0);
+            }
             s.append_scaled_texture(&t, filter, &r);
-            self.zeichne_messungen(s, b, (l, ob, sx, sy));
-            self.zeichne_kugeln(s, b, (l, ob, sx, sy));
+            s.restore();
+            self.zeichne_messungen(s, b, &ab);
+            self.zeichne_kugeln(s, b, &ab);
         }
         if let Some(e) = &*self.fehler.borrow() {
             self.text(s, e, 0.5, 0.5, &gdk::RGBA::new(1.0, 0.6, 0.5, 1.0));
@@ -437,6 +454,7 @@ impl Innen {
         if self.angaben_geaendert() {
             zeilen.push(GEAENDERT.into());
         }
+        zeilen.extend(self.drehung().text());
         zeilen
     }
 
@@ -466,7 +484,7 @@ impl Innen {
             Some((_, g)) => format!("Bild {} von {} · lädt {} …", g + 1, se.bilder.len(), i + 1),
             None => format!("lädt Bild {} von {} …", i + 1, se.bilder.len()),
         };
-        let prozent = self.abbildung().map(|a| format!("Zoom {:.0} %", a.2 * 100.0)).unwrap_or_default();
+        let prozent = self.abbildung().map(|a| format!("Zoom {:.0} %", a.skala.0 * 100.0)).unwrap_or_default();
         self.text(s, &zeilen(&[&nr, &prozent]), 1.0, 1.0, &weiss);
 
         let bild = self.bild.borrow();
@@ -491,7 +509,7 @@ impl Innen {
             let einheit = if self.suv_faktor().is_some() { "SUV" } else { &b.einheit };
             farbskala(&*o, s, (0.0, 0.0, o.width() as f64, o.height() as f64), 64.0, f, self.farbe.get(), self.dunkelt(b), einheit, b.kennlinie);
         }
-        if let Some([li, re, ob, un]) = b.raender() {
+        if let Some([li, re, ob, un]) = b.raender().map(|r| self.drehung().raender(r)) {
             self.text(s, &li, 0.0, 0.5, &gelb);
             self.text(s, &re, 1.0, 0.5, &gelb);
             self.text(s, &ob, 0.5, 0.0, &gelb);
@@ -499,13 +517,16 @@ impl Innen {
         }
     }
 
-    fn zeichne_messungen(&self, s: &gtk::Snapshot, b: &Bild, (l, o, sx, sy): (f64, f64, f64, f64)) {
+    fn zeichne_messungen(&self, s: &gtk::Snapshot, b: &Bild, ab: &Abbildung) {
         let Some(k) = self.gezeigt.get() else { return };
         let gruen = gdk::RGBA::new(0.3, 1.0, 0.5, 1.0);
         let alle = self.messungen.borrow();
         let laufend = self.laufend.borrow();
         for m in alle.get(&k).into_iter().flatten().chain(laufend.as_ref()) {
-            let f = |p: &Punkt| ((l + p.0 * sx) as f32, (o + p.1 * sy) as f32);
+            let f = |p: &Punkt| {
+                let (x, y) = ab.hin(*p);
+                (x as f32, y as f32)
+            };
             let (Some((x1, y1)), Some((x2, y2))) = (m.punkte.first().map(f), m.punkte.get(1).map(f)) else { continue };
             let pfad = gsk::PathBuilder::new();
             let mut hier = (x2 + 8.0, y2 + 4.0);
@@ -737,6 +758,7 @@ pub struct Zustand {
     pub fenster: Option<Fenster>,
     pub zoom: f64,
     pub versatz: Punkt,
+    pub drehung: Drehung,
     pub umkehren: bool,
     pub farbe: Farbe,
     /// Jede Messung im sichtbaren Bild
@@ -764,6 +786,7 @@ impl Ansicht {
             fenster: i.fenster(),
             zoom: i.zoom.get(),
             versatz: i.versatz.get(),
+            drehung: i.drehung(),
             umkehren: if i.farbe.get() == Farbe::Grau { i.umkehren.get() } else { i.farbe_umgekehrt.get() },
             farbe: i.farbe.get(),
             messungen: bild.as_ref().map(|b| m.into_iter().flatten().filter_map(|m| m.ergebnis(b)).collect()).unwrap_or_default(),
@@ -779,8 +802,7 @@ impl Ansicht {
 
     /// Bildkoordinate → Stelle auf der Bildfläche
     pub fn auf_flaeche(&self, p: Punkt) -> Option<Punkt> {
-        let (l, o, sx, sy) = self.imp().abbildung()?;
-        Some((l + p.0 * sx, o + p.1 * sy))
+        Some(self.imp().abbildung()?.hin(p))
     }
 
     /// Vor `setze_serien` aufrufen, damit eine alte Warnung nie über neuen Bildern steht
@@ -795,6 +817,7 @@ impl Ansicht {
         i.vorschau_offen.replace((0..serien.len()).collect());
         i.messungen.borrow_mut().clear();
         i.texte.borrow_mut().clear();
+        i.drehungen.borrow_mut().clear();
         self.halte_film_an();
         i.lader().setze_serien(serien.clone());
         i.serien.replace(serien);
@@ -1076,6 +1099,18 @@ impl Ansicht {
     pub fn einpassen(&self) {
         self.imp().zoom.set(1.0);
         self.imp().versatz.set((0.0, 0.0));
+        self.queue_draw();
+    }
+
+    /// Dreht oder spiegelt die gezeigte Serie, so wie sie zu sehen ist. None: wieder wie aufgenommen
+    pub fn drehe(&self, d: Option<Drehung>) {
+        let i = self.imp();
+        let Some(s) = i.serie.get() else { return };
+        let alt = i.drehung();
+        i.drehungen.borrow_mut().insert(s, d.map_or(Drehung::default(), |d| alt.danach(d)));
+        // Die Stelle in der Mitte bleibt dort
+        let v = i.versatz.get();
+        i.versatz.set(d.map_or_else(|| alt.zurueck(v), |d| d.an(v)));
         self.queue_draw();
     }
 

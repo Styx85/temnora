@@ -10,6 +10,7 @@ pub mod dateifelder;
 pub mod datenstrom;
 pub mod dicomweb;
 pub mod eigene;
+pub mod drehung;
 pub mod einstellungen;
 pub mod farbe;
 pub mod farbtabellen;

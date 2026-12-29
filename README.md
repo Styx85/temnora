@@ -28,6 +28,7 @@ So ist es ab Werk; alles lässt sich in den Einstellungen (Strg+Komma) ändern, 
 | Umschalt+W | Winkel: ersten Schenkel ziehen, dann das Ende des zweiten anklicken |
 | X, Punkt, Komma | Serie als Film abspielen (oder die MIP drehen), schneller, langsamer |
 | Strg+I | alle DICOM-Felder des Bildes, mit Suche |
+| Strg+R, Strg+H | Einzelbild nach rechts drehen, links und rechts spiegeln (mit Umschalt: nach links, oben und unten); Strg+0: wie aufgenommen |
 | E, Umschalt+E, C | CT nur zur Ansicht: Rauschen leicht oder stark mindern, Kanten anheben (drei Ebenen und Felder) |
 | F | Körper einpassen, die MIP wieder von vorn; noch einmal: ganze Aufnahme |
 | Doppelklick | Feld auf den ganzen Monitor und wieder zurück (auch Esc); im Einzelbild einpassen |

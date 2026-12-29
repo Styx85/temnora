@@ -247,6 +247,11 @@ impl Belegung {
         neu(b, DOPPELT, "Feld allein zeigen und zurück, Einzelbild einpassen", &[]);
         neu(b, "vollbild", "Vollbild", &["F11"]);
         neu(b, "umkehren", "Umkehren", &["i"]);
+        neu(b, "drehen::rechts", "Bild nach rechts drehen", &["<Control>r"]);
+        neu(b, "drehen::links", "Bild nach links drehen", &["<Control><Shift>r"]);
+        neu(b, "drehen::waagerecht", "Bild spiegeln: links und rechts", &["<Control>h"]);
+        neu(b, "drehen::senkrecht", "Bild spiegeln: oben und unten", &["<Control><Shift>h"]);
+        neu(b, "drehen::zurueck", "Bild wie aufgenommen zeigen", &["<Control>0"]);
         neu(b, "weich", "Weich vergrößern", &["n"]);
         neu(b, "beschriftung", "Beschriftung", &["t"]);
         neu(b, "patient", "Patientendaten im Bild", &["p"]);

@@ -258,7 +258,7 @@ impl Innen {
     /// Drücken: Rand einer Kugel greifen, sonst ihr Inneres, sonst eine neue anlegen
     pub(super) fn kugel_beginnt(&self, p: Punkt) {
         let bild = self.bild.borrow();
-        let (Some(s), Some(q), Some((.., sx, _))) = (self.serie.get(), self.ins_bild(p), self.abbildung()) else { return };
+        let (Some(s), Some(q), Some(sx)) = (self.serie.get(), self.ins_bild(p), self.abbildung().map(|a| a.skala.0)) else { return };
         let Some(e) = bild.as_deref().and_then(Ebene::von) else { return };
         let ort = e.ort(q);
         let je_mm = sx / e.schritt.0;
@@ -323,7 +323,7 @@ impl Innen {
         }
     }
 
-    pub(super) fn zeichne_kugeln(&self, s: &gtk::Snapshot, b: &Bild, (l, o, sx, sy): (f64, f64, f64, f64)) {
+    pub(super) fn zeichne_kugeln(&self, s: &gtk::Snapshot, b: &Bild, ab: &crate::drehung::Abbildung) {
         let Some(e) = Ebene::von(b) else { return };
         let farbe = gdk::RGBA::new(0.3, 0.8, 1.0, 1.0);
         let laedt = matches!(&*self.kugeln.laden.borrow(), Laden::Laeuft | Laden::Nicht);
@@ -331,7 +331,8 @@ impl Innen {
         for (k, erg) in self.kugel_ergebnisse() {
             let ((x, y), tiefe) = e.punkt(k.mitte);
             let Some(r) = schnitt(&k, tiefe) else { continue };
-            let (x, y, r) = ((l + x * sx) as f32, (o + y * sy) as f32, (r / e.schritt.0 * sx) as f32);
+            let m = ab.hin((x, y));
+            let (x, y, r) = (m.0 as f32, m.1 as f32, (r / e.schritt.0 * ab.skala.0) as f32);
             let pfad = gsk::PathBuilder::new();
             pfad.add_circle(&graphene::Point::new(x, y), r);
             let pfad = pfad.to_path();

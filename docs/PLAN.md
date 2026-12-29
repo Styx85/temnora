@@ -14,7 +14,7 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 | 3b Eigene PET-Angaben | Injektion, Nuklid, Gewicht, Größe, Aktivität je Serie ändern | fertig bis auf Handprüfung |
 | 4 MPR | axial, koronar, sagittal, schräg | fertig bis auf Messen in der MPR und Handprüfung |
 | 5 PET/CT-Überlagerung | gekoppelte Felder (5a), Fusion, MIP, Farbtabellen (5b), Hängeprotokolle und mehrere Monitore (5c) | 5a und 5b nutzbar: gekoppelte Felder, Fusion, drehbare PET-MIP |
-| 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | fertig bis auf Drehen und Spiegeln |
+| 6 Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | fertig |
 | 7 Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
 | 8 Vergleichen | mehrere Serien nebeneinander, nach Lage gekoppelt blättern, Referenzlinien | offen |
 | 9 Ausgeben | Bilder, Film, Drucken, DICOM-Export, Anonymisieren | offen |
@@ -300,7 +300,8 @@ Zuerst:
 1. (fertig, `src/messen.rs`) Flächen messen (Ellipse, Rechteck): Mittelwert, Standardabweichung, Minimum, Maximum, Fläche.
    Es zählen Bildpunkte, deren Mitte darin liegt, ohne Füllwerte; Standardabweichung der Stichprobe (n − 1); PET in SUV
 2. (fertig) Winkel messen, bei länglichen Bildpunkten nach den wahren Abständen
-3. Drehen und Spiegeln; Seitenangaben und Messungen gehen mit, mit Test
+3. (fertig, `src/drehung.rs`) Drehen in Vierteln und Spiegeln im Einzelbild; Seitenangaben und Messungen gehen mit, im
+   Bild gekennzeichnet. Offen: in Feldern und den drei Ebenen
 4. (fertig) Film: Serie oder Mehrbilddatei abspielen (X), Tempo einstellbar; offen: Tempo aus der Datei
 5. (fertig, `src/dateifelder.rs`) Alle DICOM-Felder eines Bildes anzeigen, mit Suche (Strg+I)
 
