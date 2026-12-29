@@ -172,10 +172,6 @@ impl Innen {
         self.serie.get().map_or(Abgrenzung::Alles, |s| self.abgrenzung(s))
     }
 
-    pub(super) fn hat_kugeln(&self) -> bool {
-        !self.kugeln_hier().is_empty()
-    }
-
     pub(super) fn verlange_volumen(&self, an: bool) {
         self.kugeln.gewuenscht.set(an);
         if an && matches!(*self.kugeln.laden.borrow(), Laden::Nicht) {
@@ -270,6 +266,8 @@ impl Innen {
             if !gleich || i.kugeln_hier() != gemessen || i.art_hier() != art {
                 i.miss_kugeln();
             }
+            // Die drei Ebenen zeigen das Ergebnis auch
+            i.melde();
             a.queue_draw();
         });
     }

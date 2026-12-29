@@ -134,8 +134,8 @@ es zusammengehört: injizierte Aktivität in MBq, Restaktivität der Spritze mit
 ### Schritt 4: MPR
 Stand: Drei gekoppelte Ebenen eingebaut (Taste R; `mpr.rs`, `mpransicht.rs`): Klick setzt den gemeinsamen Punkt, Linien
 sind ziehbar, dicke Schichten als Mittelwert, MIP oder MinIP, SUV-Faktor je Schicht vor dem Mischen. Griffe an den
-Linien drehen die beiden anderen Ebenen, Umschalt+R stellt sie gerade. Offen: Strecken und Messkugel in der MPR,
-Handprüfung.
+Linien drehen die beiden anderen Ebenen, Umschalt+R stellt sie gerade. Messkugeln gehen auch hier
+(`src/mpransicht/kugeln.rs`). Offen: Strecken in der MPR, Handprüfung.
 Grenze: Schräg liegende Schnitte sind interpoliert (steht am Bild), kleine Spitzen können niedriger erscheinen; SUVmax misst
 die Messkugel an den Originalwerten. Am echten Fall gegen die Rekonstruktionen des Geräts geprüft:
 Seiten und Richtungen gleich, in der Bildebene kein Versatz über 0,25 mm. Quer zur Schicht liegt das Gerät rund 1 mm

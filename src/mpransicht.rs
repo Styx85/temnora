@@ -1,5 +1,7 @@
 //! Drei gekoppelte Schnittebenen (MPR). Volumen, Fenster, SUV, Werkzeug und Hinweise kommen aus der Bildansicht, damit
 //! nichts doppelt im Speicher liegt oder auseinanderläuft.
+mod kugeln;
+
 use crate::ansicht::{Ansicht, Volumenstand, Werkzeug, komma, schrift, schriftzug, zahl};
 use crate::ansicht::RADWEG;
 use crate::belegung::{self, Rad, Zug};
@@ -75,7 +77,7 @@ impl Default for Feld {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Ziehen {
     Nichts,
     /// Diese der beiden `linien`
@@ -85,11 +87,14 @@ enum Ziehen {
     Fenstern,
     Verschieben,
     Zoomen,
+    Kugel,
 }
 
 pub struct Innen {
     quelle: glib::WeakRef<Ansicht>,
     an: Cell<bool>,
+    /// Gegriffene Messkugel
+    griff: Cell<Option<kugeln::Griff>>,
     volumen: RefCell<Option<Arc<Volumen>>>,
     meldung: RefCell<Option<String>>,
     /// Gemeinsamer Punkt aller Ebenen im Patienten
@@ -123,6 +128,7 @@ impl Default for Innen {
     fn default() -> Self {
         Innen {
             quelle: Default::default(),
+            griff: Default::default(),
             an: Default::default(),
             volumen: Default::default(),
             meldung: Default::default(),
@@ -569,13 +575,10 @@ impl Innen {
             zeilen.extend(v.hinweise.iter().map(|h| h.to_string()));
         }
         zeilen.extend(self.volumen.borrow().as_ref().and_then(|v| fassungstext(v, q.fassung(), self.gezeigte_fassung(q.fassung()), self.fassung_fehlt.get(), &*o)));
-        if q.hat_kugeln() {
-            zeilen.push(belegung::mit_taste("Messkugeln sind nur in der Einzelansicht zu sehen", "mpr"));
-        }
         let mut da = std::collections::HashSet::new();
         zeilen.retain(|z| da.insert(z.clone()));
-        if q.werkzeug().misst() {
-            zeilen.push(belegung::mit_taste("Messen geht noch nur in der Einzelansicht", "mpr"));
+        if q.werkzeug().misst() && q.werkzeug() != Werkzeug::Kugel {
+            zeilen.push(belegung::mit_taste("Diese Messung geht noch nur in der Einzelansicht, hier geht die Messkugel", "mpr"));
         }
         if !zeilen.is_empty() {
             schrift(&*o, s, ganz, &zeilen.join("\n"), 0.5, 0.93, &orange);
@@ -642,6 +645,8 @@ impl Innen {
             s.append_color(&farbe(EBENEN[linien(i)[k / 2]]), kreis.bounds());
             s.pop();
         }
+
+        self.zeichne_kugeln(s, i, flaeche, q);
 
         // Die Ebene steht immer da, denn davon hängt ab, was links und rechts ist
         let (art, grad, umgekehrt) = Ebene::naechste([schnitt.rechts, schnitt.unten]);
@@ -737,6 +742,8 @@ impl MprAnsicht {
         q.verlange_volumen(an);
         if an {
             i.gross.set(None);
+            // In den Feldern können Kugeln dazugekommen sein
+            q.kugeln_fertig();
             // Der Punkt beginnt auf der gerade gezeigten Schicht
             self.aktualisiere();
         } else {
@@ -811,6 +818,12 @@ impl MprAnsicht {
             i.felder[g].versatz.set((x * b / a, y * b / a));
         }
         self.queue_draw();
+    }
+
+    /// Löscht die Messkugeln, die in der Ebene unter dem Zeiger zu sehen sind
+    pub fn loesche_kugeln(&self) -> usize {
+        let i = self.imp();
+        i.loesche_kugeln(i.maus.get().and_then(|m| i.feld_bei(m)).unwrap_or(i.aktiv.get()))
     }
 
     pub fn fassung_geaendert(&self) {
@@ -985,7 +998,8 @@ impl MprAnsicht {
                     Zug::Verschieben => Ziehen::Verschieben,
                     Zug::Blaettern => Ziehen::Blaettern,
                     Zug::Fenstern | Zug::Grundbild => Ziehen::Fenstern,
-                    Zug::Messen | Zug::Kugel | Zug::Nichts => Ziehen::Nichts,
+                    Zug::Kugel => Ziehen::Kugel,
+                    Zug::Messen | Zug::Nichts => Ziehen::Nichts,
                     Zug::Werkzeug => {
                         // Abstand zu jeder Linie, denn sie können schräg liegen
                         let nah = i.kreuz_auf_flaeche(f).map_or([false; 2], |(kx, ky)| {
@@ -997,6 +1011,7 @@ impl MprAnsicht {
                         let griff = i.griffe(f).is_some_and(|g| g.iter().any(|(gx, gy)| (x - gx).hypot(y - gy) <= GRIFF));
                         match i.quelle.upgrade().map(|q| q.werkzeug()) {
                             Some(Werkzeug::Blaettern) => Ziehen::Blaettern,
+                            Some(Werkzeug::Kugel) => Ziehen::Kugel,
                             _ if griff => Ziehen::Drehen,
                             _ if nah != [false; 2] => Ziehen::Kreuz(nah),
                             Some(Werkzeug::Verschieben) => Ziehen::Verschieben,
@@ -1005,6 +1020,9 @@ impl MprAnsicht {
                         }
                     }
                 };
+                if was == Ziehen::Kugel {
+                    i.kugel_beginnt(f, (x, y));
+                }
                 st.set((f, was, (0.0, 0.0), false));
             });
             let (a, st) = (self.downgrade(), stand.clone());
@@ -1019,6 +1037,8 @@ impl MprAnsicht {
                 let start = g.start_point().unwrap_or_default();
                 match was {
                     Ziehen::Nichts => {}
+                    Ziehen::Kugel if !weit => {}
+                    Ziehen::Kugel => i.kugel_gezogen(f, (start.0 + x, start.1 + y), (x, y)),
                     Ziehen::Zoomen => i.zoome(f, (-dy / 150.0).exp(), start),
                     Ziehen::Verschieben => {
                         let v = i.felder[f].versatz.get();
@@ -1057,6 +1077,7 @@ impl MprAnsicht {
             z.connect_drag_end(move |g, _, _| {
                 let Some(a) = a.upgrade() else { return };
                 let (_, was, _, weit) = st.get();
+                a.imp().kugel_fertig();
                 // Neben der Aufnahme könnte eine gedrehte Ebene sie ganz verfehlen. Erst am Ende holen, sonst spränge
                 // das Kreuz unter der Hand weg
                 if matches!(was, Ziehen::Drehen) {

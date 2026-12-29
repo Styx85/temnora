@@ -1029,12 +1029,20 @@ impl Ansicht {
         self.imp().aendere_kugeln(serie, f)
     }
 
-    pub fn abgrenzung(&self, serie: usize) -> crate::voi::Abgrenzung {
-        self.imp().abgrenzung(serie)
+    /// Ende des Ziehens in den drei Ebenen; ein Klick ohne Ziehen ist keine Kugel
+    pub fn kugeln_fertig(&self) {
+        if let Some(s) = self.imp().serie.get() {
+            self.aendere_kugeln(s, |k| k.retain(|k| k.radius >= 1.0));
+        }
+        self.imp().miss_kugeln();
     }
 
-    pub fn hat_kugeln(&self) -> bool {
-        self.imp().hat_kugeln()
+    pub fn kugel_ergebnisse(&self) -> Vec<(crate::voi::Kugel, Option<kugeln::Ergebnis>)> {
+        self.imp().kugel_ergebnisse()
+    }
+
+    pub fn abgrenzung(&self, serie: usize) -> crate::voi::Abgrenzung {
+        self.imp().abgrenzung(serie)
     }
 
     pub fn beschriftung(&self) -> bool {

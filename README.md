@@ -24,7 +24,7 @@ So ist es ab Werk; alles lässt sich in den Einstellungen (Strg+Komma) ändern, 
 | Rechte Taste ziehen, Strg + Mausrad | zoomen |
 | Strg+Umschalt+E | Aufnahmeangaben der PET-Serie: Gerät, Rekonstruktion, Filter, Dauer |
 | Doppelklick in den drei Ebenen | eine Ebene allein und wieder zurück (auch Esc) |
-| K | Messkugel: ziehen legt sie an, am Rand ändern, innen verschieben. Im PET SUVmax, SUVmean, SUVpeak, Volumen und TLG; sie erscheint in CT, PET, Fusion und MIP am selben Ort |
+| K | Messkugel: ziehen legt sie an, am Rand ändern, innen verschieben. Im PET SUVmax, SUVmean, SUVpeak, Volumen und TLG; sie erscheint in CT, PET, Fusion, MIP und den drei Ebenen am selben Ort |
 | O, Q | Ellipse oder Rechteck ziehen: Mittelwert, Streuung, kleinster und größter Wert, Fläche |
 | Umschalt+W | Winkel: ersten Schenkel ziehen, dann das Ende des zweiten anklicken |
 | X, Punkt, Komma | Serie als Film abspielen (oder die MIP drehen), schneller, langsamer |

@@ -690,14 +690,17 @@ impl Hauptfenster {
         });
         self.aktion("messungen-loeschen", |h| {
             // Nichts löschen, was gerade nicht zu sehen ist
-            if !h.0.felder.ist_leer() && !h.0.mpr_an() {
-                if h.0.felder.loesche_kugeln() == 0 {
-                    h.0.hinweis("In diesem Feld ist keine Messkugel zu sehen");
-                }
-            } else if h.0.stapel.visible_child_name().as_deref() != Some("bild") {
-                h.0.hinweise.add_toast(adw::Toast::new("Messungen lassen sich nur in der Einzelansicht löschen"));
+            let n = if h.0.mpr_an() {
+                h.0.mpr.loesche_kugeln()
+            } else if !h.0.felder.ist_leer() {
+                h.0.felder.loesche_kugeln()
+            } else if h.0.stapel.visible_child_name().as_deref() == Some("bild") {
+                return h.0.ansicht.loesche_messungen();
             } else {
-                h.0.ansicht.loesche_messungen();
+                return;
+            };
+            if n == 0 {
+                h.0.hinweis("Hier ist keine Messkugel zu sehen");
             }
         });
         self.aktion("fenster-datei", |h| match h.0.felder.ist_leer() {

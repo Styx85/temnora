@@ -1161,6 +1161,46 @@ async fn ablauf_kugeln(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     liste.select_row(liste.row_at_index(ct as i32).as_ref());
     let hu = || a.zustand().kugeln.iter().any(|k| matches!(&k.1, Some(Ok(m)) if nah(m.mittel, 300.0)));
     p.pruefe("Schwelle für das PET stört Kugeln im CT nicht", bis(10.0, hu).await, &a.zustand().kugeln);
+    // Drei Ebenen im PET: Die Kugel um (40; 0; 40) ist schon da
+    aktion("win.abgrenzung", "alles");
+    a.aendere_kugeln(pet, |k| *k = vec![tomela::voi::Kugel { mitte: [-50.0, 0.0, 0.0], radius: 20.0 }]);
+    liste.select_row(liste.row_at_index(pet as i32).as_ref());
+    warte(500).await;
+    e.taste(gdk::Key::r).await;
+    let m = h.mpr().clone();
+    p.pruefe("Drei Ebenen da", bis(20.0, || m.zustand().fertig).await, &m.zustand());
+    let mstelle = |ebene: usize, ort: [f64; 3]| {
+        let q = m.stelle(ebene, ort).expect("Ebene da");
+        let o = m.compute_point(&f, &gtk::graphene::Point::new(q.0 as f32, q.1 as f32)).expect("im Fenster");
+        (o.x() as f64, o.y() as f64)
+    };
+    // Ohne Kugelwerkzeug auf die Läsion klicken, dann koronar am oberen Rand greifen
+    e.taste(gdk::Key::w).await;
+    let o = mstelle(0, [-50.0, 0.0, 0.0]);
+    e.klick(o.0, o.1).await;
+    bis(10.0, || m.zustand().fertig).await;
+    let sechs = |radius: f64| {
+        let k = a.kugel_ergebnisse();
+        k.len() == 1 && (k[0].0.radius - radius).abs() < 1.5 && matches!(&k[0].1, Some(Ok(m)) if nah(m.max, 6.0))
+    };
+    p.pruefe("Kugel in den drei Ebenen gemessen", bis(10.0, || sechs(20.0)).await, &a.kugel_ergebnisse());
+    e.taste(gdk::Key::k).await;
+    let (o, t) = (mstelle(1, [-50.0, 0.0, 20.0]), mstelle(1, [-50.0, 0.0, 32.0]));
+    e.ziehe(LINKS, o, (t.0 - o.0, t.1 - o.1)).await;
+    p.pruefe("Koronar am Rand vergrößert", bis(10.0, || sechs(32.0)).await, &a.kugel_ergebnisse());
+    e.bewege(-10000.0, -10000.0).await;
+    warte(300).await;
+    foto(&f, bilder.as_ref(), "58-kugel-mpr.png");
+    let (o, t) = (mstelle(0, [60.0, 40.0, 0.0]), mstelle(0, [72.0, 40.0, 0.0]));
+    e.ziehe(LINKS, o, (t.0 - o.0, t.1 - o.1)).await;
+    let zwei = || {
+        let k = a.kugel_ergebnisse();
+        k.len() == 2 && (k[1].0.mitte[0] - 60.0).abs() < 1.5 && (k[1].0.mitte[1] - 40.0).abs() < 1.5 && matches!(&k[1].1, Some(Ok(m)) if nah(m.max, 1.0))
+    };
+    p.pruefe("Neue Kugel in der axialen Ebene: Gewebe", bis(10.0, zwei).await, &a.kugel_ergebnisse());
+    e.zeige_auf(o.0, o.1).await;
+    e.taste(gdk::Key::Delete).await;
+    p.pruefe("Entf löscht, was in der Ebene zu sehen ist", a.kugeln_von(pet).is_empty(), &a.kugeln_von(pet));
 }
 
 /// Mehrere Felder im Gleichlauf: PET (3 mm), CT (5 mm), Lungenserie (1,5 mm, umgekehrte Folge) und ein fremdes Bezugssystem
