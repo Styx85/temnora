@@ -1,6 +1,7 @@
 //! Dialog „Aufnahme der PET-Serie“: wie sie aufgenommen und gerechnet wurde. Nur was in den Dateien steht, ohne Wertung.
 use crate::eigene::Eigene;
 use crate::modell::Serie;
+use crate::suv::Zeitpunkte;
 use crate::tags;
 use crate::zahlen::Zeichen;
 use adw::prelude::*;
@@ -8,8 +9,6 @@ use dicom_core::Tag;
 use dicom_dictionary_std::tags as t;
 use dicom_object::{InMemDicomObject, OpenFileOptions};
 use gtk::{gio, glib};
-
-const TAG: f64 = 86400.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Zeile {
@@ -22,9 +21,9 @@ const TEXTE: [(&str, Tag); 8] = [
     ("Gerät", t::MANUFACTURER_MODEL_NAME),
     ("Rekonstruktion", t::RECONSTRUCTION_METHOD),
     ("Filter", t::CONVOLUTION_KERNEL),
-    ("Schwächungskorrektur", t::ATTENUATION_CORRECTION_METHOD),
-    ("Streukorrektur", t::SCATTER_CORRECTION_METHOD),
-    ("Korrektur zufälliger Koinzidenzen", t::RANDOMS_CORRECTION_METHOD),
+    ("Verfahren der Schwächungskorrektur", t::ATTENUATION_CORRECTION_METHOD),
+    ("Verfahren der Streukorrektur", t::SCATTER_CORRECTION_METHOD),
+    ("Verfahren für zufällige Koinzidenzen", t::RANDOMS_CORRECTION_METHOD),
     ("Angewandte Korrekturen", t::CORRECTED_IMAGE),
 ];
 
@@ -38,8 +37,8 @@ fn vereint(werte: &[Option<String>]) -> String {
     }
     let luecke = werte.iter().any(Option::is_none);
     match z.len() {
-        0 => "fehlt".into(),
-        1..=4 => z.join(" / ") + if luecke { " (fehlt in einem Teil der Bilder)" } else { "" },
+        0 => "keine Angabe".into(),
+        1..=4 => z.join(" / ") + if luecke { " (bei einem Teil der Bilder keine Angabe)" } else { "" },
         n => format!("{n} verschiedene Angaben"),
     }
 }
@@ -49,11 +48,11 @@ fn spanne(werte: &[Option<f64>], gleich: f64, einheit: &str, z: &Zeichen) -> Str
     let da: Vec<f64> = werte.iter().flatten().copied().collect();
     let (a, b) = da.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(*x), b.max(*x)));
     let text = match da.len() {
-        0 => return "fehlt".into(),
+        0 => return "keine Angabe".into(),
         _ if b - a <= gleich => format!("{} {einheit}", z.text(a, 3)),
         _ => format!("{} bis {} {einheit}", z.text(a, 3), z.text(b, 3)),
     };
-    text + if da.len() < werte.len() { " (fehlt in einem Teil der Bilder)" } else { "" }
+    text + if da.len() < werte.len() { " (bei einem Teil der Bilder keine Angabe)" } else { "" }
 }
 
 fn stunden(s: f64) -> String {
@@ -62,16 +61,14 @@ fn stunden(s: f64) -> String {
 }
 
 /// Von der Injektion bis zum Beginn der ersten Aufnahme
-fn seit_injektion(serie: &Serie, eigene: &Eigene) -> String {
-    let Some(d) = serie.dateiwerte() else { return "nicht bestimmbar".into() };
-    let (zeit, zusatz) = match (eigene.injektion, d.injektion) {
-        (Some(i), _) => (d.aufnahme - i, " (eigene Injektionszeit)"),
-        (_, (Some(tag), Some(u))) => (d.aufnahme - tag - u, ""),
-        // Ohne Datum bleibt offen, ob ein Tag dazwischen liegt
-        (_, (None, Some(u))) => ((d.aufnahme - u).rem_euclid(TAG), " (Datum der Injektion fehlt)"),
-        _ => return "Injektionszeit fehlt".into(),
-    };
-    if zeit < 0.0 { "Aufnahme liegt vor der Injektion".into() } else { stunden(zeit) + zusatz }
+fn seit_injektion(zeiten: Result<Vec<Zeitpunkte>, String>, eigene: &Eigene) -> String {
+    let zusatz = if eigene.injektion.is_some() { " (eigene Injektionszeit)" } else { "" };
+    match zeiten.and_then(|z| Zeitpunkte::abstand(&z, eigene.injektion)) {
+        Err(e) => format!("nicht bestimmbar: {e}"),
+        Ok((s, _)) if s < 0.0 => format!("Aufnahme beginnt {} vor der Injektion{zusatz}", stunden(-s)),
+        Ok((s, true)) => stunden(s) + " (ohne Datum in der Datei, weniger als ein Tag angenommen)",
+        Ok((s, false)) => stunden(s) + zusatz,
+    }
 }
 
 /// Liest die Kopfdaten aller Bilder der Serie; dauert, gehört in einen Arbeitsfaden
@@ -81,9 +78,14 @@ pub fn lies(serie: &Serie, eigene: &Eigene, z: &Zeichen) -> Result<Vec<Zeile>, S
     pfade.dedup();
     let lade = |p: &std::path::Path| -> Option<InMemDicomObject> { Some(OpenFileOptions::new().read_until(t::PIXEL_DATA).open_file(p).ok()?.into_inner()) };
     let mut texte = vec![Vec::new(); TEXTE.len()];
+    let mut zeiten = Vec::new();
     let (mut zeile, mut spalte, mut dicke, mut dauer) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for p in &pfade {
         let o = lade(p).ok_or("Eine Datei der Serie ist nicht mehr lesbar")?;
+        if tags::ganz(&o, t::NUMBER_OF_FRAMES).is_some_and(|n| n > 1) || o.get(t::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).is_some() {
+            return Err("Angaben aus Mehrbilddateien werden noch nicht gelesen".into());
+        }
+        zeiten.push(Zeitpunkte::lies(&o));
         for ((_, tag), ziel) in TEXTE.iter().zip(&mut texte) {
             ziel.push(tags::text(&o, *tag).map(|s| s.split('\\').map(str::trim).collect::<Vec<_>>().join(", ")));
         }
@@ -100,14 +102,16 @@ pub fn lies(serie: &Serie, eigene: &Eigene, z: &Zeichen) -> Result<Vec<Zeile>, S
     neu("Bildpunkt, Höhe", spanne(&zeile, 1e-3, "mm", z));
     neu("Schichtdicke", spanne(&dicke, 1e-3, "mm", z));
     neu("Aufnahmedauer je Bild", spanne(&dauer, 0.5, "s", z));
-    neu("Injektion bis erste Aufnahme", seit_injektion(serie, eigene));
+    neu("Injektion bis erste Aufnahme", seit_injektion(zeiten.into_iter().collect(), eigene));
     Ok(zeilen)
 }
 
 pub fn zeige(fenster: &adw::ApplicationWindow, serie: Serie, eigene: Eigene) -> adw::Dialog {
     let liste = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    let welche = [if serie.name.is_empty() { "Ohne Bezeichnung" } else { &serie.name }, &serie.datum].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+    let titel = adw::WindowTitle::new("Aufnahme der PET-Serie", &welche);
     let warten = adw::StatusPage::builder().title("Angaben werden gelesen …").build();
-    let fuss = gtk::Label::builder().label("Angaben der Dateien, ohne Wertung").css_classes(["caption", "dim-label"]).build();
+    let fuss = gtk::Label::builder().label(if eigene.injektion.is_some() { "Angaben der Dateien und eigene Injektionszeit, ohne Wertung" } else { "Angaben der Dateien, ohne Wertung" }).css_classes(["caption", "dim-label"]).build();
     let kasten = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(12).margin_bottom(18).margin_start(18).margin_end(18).build();
     kasten.append(&liste);
     kasten.append(&fuss);
@@ -116,18 +120,20 @@ pub fn zeige(fenster: &adw::ApplicationWindow, serie: Serie, eigene: Eigene) -> 
     stapel.add_child(&warten);
     stapel.add_child(&rolle);
     let inhalt = adw::ToolbarView::builder().content(&stapel).build();
-    inhalt.add_top_bar(&adw::HeaderBar::new());
+    inhalt.add_top_bar(&adw::HeaderBar::builder().title_widget(&titel).build());
     let dialog = adw::Dialog::builder().title("Aufnahme der PET-Serie").content_width(480).content_height(720).child(&inhalt).build();
     let offen = dialog.downgrade();
+    // Nur im Hauptfaden erlaubt
+    let zeichen = Zeichen::system();
     glib::spawn_future_local(async move {
-        let r = gio::spawn_blocking(move || lies(&serie, &eigene, &Zeichen::system())).await;
+        let r = gio::spawn_blocking(move || lies(&serie, &eigene, &zeichen)).await;
         if offen.upgrade().is_none() {
             return;
         }
         match r.unwrap_or_else(|_| Err("Angaben konnten nicht gelesen werden".into())) {
             Ok(zeilen) => {
                 for x in zeilen {
-                    let z = adw::ActionRow::builder().title(x.titel).subtitle(&x.wert).use_markup(false).subtitle_selectable(true).build();
+                    let z = adw::ActionRow::builder().use_markup(false).title(x.titel).subtitle(&x.wert).subtitle_selectable(true).build();
                     z.add_css_class("property");
                     liste.append(&z);
                 }
@@ -149,13 +155,13 @@ mod tests {
         let s = |x: &str| Some(x.to_string());
         assert_eq!(vereint(&[s("OSEM"), s("OSEM")]), "OSEM");
         assert_eq!(vereint(&[s("OSEM"), s("FBP"), s("OSEM")]), "OSEM / FBP");
-        assert_eq!(vereint(&[s("OSEM"), None]), "OSEM (fehlt in einem Teil der Bilder)");
-        assert_eq!(vereint(&[None, None]), "fehlt");
+        assert_eq!(vereint(&[s("OSEM"), None]), "OSEM (bei einem Teil der Bilder keine Angabe)");
+        assert_eq!(vereint(&[None, None]), "keine Angabe");
         let z = Zeichen { dezimal: ',', gruppe: None };
         assert_eq!(spanne(&[Some(4.07283), Some(4.07284)], 1e-3, "mm", &z), "4,073 mm");
         assert_eq!(spanne(&[Some(120.0), Some(180.0)], 0.5, "s", &z), "120 bis 180 s");
-        assert_eq!(spanne(&[Some(120.0), None], 0.5, "s", &z), "120 s (fehlt in einem Teil der Bilder)");
-        assert_eq!(spanne(&[None], 0.5, "s", &z), "fehlt");
+        assert_eq!(spanne(&[Some(120.0), None], 0.5, "s", &z), "120 s (bei einem Teil der Bilder keine Angabe)");
+        assert_eq!(spanne(&[None], 0.5, "s", &z), "keine Angabe");
     }
 
     /// Phantom: Injektion 12:00, erstes Bett 13:00, 180 s, 4 × 4 mm
@@ -171,13 +177,13 @@ mod tests {
         assert_eq!(wert(&datei, "Injektion bis erste Aufnahme"), "1 h 0 min");
         assert_eq!(wert(&datei, "Aufnahmedauer je Bild"), "180 s");
         assert_eq!(wert(&datei, "Bildpunkt, Breite"), "4 mm");
-        assert_eq!(wert(&datei, "Rekonstruktion"), "fehlt");
+        assert_eq!(wert(&datei, "Rekonstruktion"), "keine Angabe");
         assert_eq!(wert(&datei, "Angewandte Korrekturen"), "DCAL, ATTN, SCAT");
         let d = serien[0].dateiwerte().unwrap();
         let eigene = Eigene { injektion: Some(d.aufnahme - 45.0 * 60.0), ..datei };
         assert_eq!(wert(&eigene, "Injektion bis erste Aufnahme"), "45 min (eigene Injektionszeit)");
         let danach = Eigene { injektion: Some(d.aufnahme + 60.0), ..datei };
-        assert_eq!(wert(&danach, "Injektion bis erste Aufnahme"), "Aufnahme liegt vor der Injektion");
+        assert_eq!(wert(&danach, "Injektion bis erste Aufnahme"), "Aufnahme beginnt 1 min vor der Injektion (eigene Injektionszeit)");
         std::fs::remove_dir_all(&ordner).unwrap();
         assert!(lies(&serien[0], &datei, &z).is_err());
     }

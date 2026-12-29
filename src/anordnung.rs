@@ -42,8 +42,8 @@ impl Rolle {
     pub fn fenster(self) -> Option<Fenster> {
         let (mitte, breite) = match self {
             Rolle::Weichteil | Rolle::Fusion => (40.0, 400.0),
-            Rolle::Lunge => (-600.0, 1500.0),
-            Rolle::Knochen => (500.0, 2000.0),
+            Rolle::Lunge => (-450.0, 1600.0),
+            Rolle::Knochen => (400.0, 1800.0),
             Rolle::Pet | Rolle::Mip => return None,
         };
         Some(Fenster { mitte, breite })

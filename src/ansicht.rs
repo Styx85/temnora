@@ -19,8 +19,15 @@ pub enum Werkzeug {
     #[default]
     Fenstern,
     Verschieben,
+    /// Klicken, halten und senkrecht ziehen
+    Blaettern,
     Messen,
     Kugel,
+}
+
+/// Bildpunkte je Bild beim Blättern mit gehaltener Taste: Knapp drei Viertel der Höhe reichen für die ganze Serie
+pub(crate) fn ziehweg(bilder: f64, hoehe: f64) -> f64 {
+    (hoehe * 0.7 / bilder.max(1.0)).clamp(0.5, 12.0)
 }
 
 /// Obergrenze für entpackte Bilder im Speicher
@@ -42,6 +49,10 @@ pub struct Innen {
     /// Gilt für alles Geladene, z. B. fehlende Bilder; steht immer im Bild
     warnung: RefCell<Option<String>>,
     textur: RefCell<Option<gdk::Texture>>,
+    /// Um so viel feiner ist `textur` gerechnet
+    feinheit: Cell<usize>,
+    /// Bilder der Nuklearmedizin weich vergrößern
+    weich: Cell<bool>,
     /// Vom Benutzer eingestelltes Fenster, gilt für die ganze Serie; in SUV, wenn es einen gibt, sonst in Messwerten
     eigenes: Cell<Option<Fenster>>,
     /// Aus dem Bildinhalt berechnet, falls die Datei keins vorgibt; bei Schichten für die ganze Serie gleich
@@ -86,6 +97,8 @@ impl Default for Innen {
             fehler: RefCell::default(),
             warnung: RefCell::default(),
             textur: RefCell::default(),
+            feinheit: Cell::new(1),
+            weich: Cell::new(true),
             eigenes: Cell::default(),
             berechnet: Cell::default(),
             umkehren: Cell::default(),
@@ -159,18 +172,28 @@ impl Default for Ansicht {
 
 /// Ohne Fenster gilt die Vorgabe der Datei
 pub fn textur(b: &Bild, f: Option<Fenster>, umkehren: bool) -> gdk::Texture {
+    textur_fein(b, f, umkehren, 1)
+}
+
+/// `k`: um so viel feiner, nur bei Graustufen
+fn textur_fein(b: &Bild, f: Option<Fenster>, umkehren: bool, k: usize) -> gdk::Texture {
+    let k = if matches!(b.pixel, crate::bild::Pixel::Rgb(_)) { 1 } else { k };
     let (daten, format, je) = match (b.grau(f, umkehren), &b.pixel) {
-        (Some(g), _) => (g, gdk::MemoryFormat::G8, 1),
+        (Some(g), _) => (crate::farbe::verfeinere_grau(g, [b.breite, b.hoehe], k), gdk::MemoryFormat::G8, 1),
         (None, crate::bild::Pixel::Rgb(v)) => (v.clone(), gdk::MemoryFormat::R8g8b8, 3),
         (None, _) => unreachable!("nur Farbbilder haben keine Graustufen"),
     };
-    gdk::MemoryTexture::new(b.breite as i32, b.hoehe as i32, format, &glib::Bytes::from_owned(daten), b.breite * je)
+    gdk::MemoryTexture::new((b.breite * k) as i32, (b.hoehe * k) as i32, format, &glib::Bytes::from_owned(daten), b.breite * k * je)
         .upcast()
 }
 
 impl Innen {
     fn lader(&self) -> &Lader {
         self.lader.get().expect("wird in constructed gesetzt")
+    }
+
+    fn nuklear(&self) -> bool {
+        self.serie.get().and_then(|k| self.serien.borrow().get(k).map(|s| crate::bild::nuklear(&s.modalitaet))).unwrap_or(false)
     }
 
     fn anzahl(&self) -> usize {
@@ -307,15 +330,21 @@ impl Innen {
         s.append_color(&gdk::RGBA::BLACK, &graphene::Rect::new(0.0, 0.0, w, h));
         if let (Some(b), Some((l, ob, sx, sy))) = (self.bild.borrow().as_ref(), self.abbildung()) {
             let f = self.fenster();
-            let t = self.textur.borrow_mut().get_or_insert_with(|| textur(b, f, self.umkehren.get())).clone();
+            let weich = self.weich.get() && self.nuklear();
+            let k = if weich { crate::farbe::feinheit(sx.max(sy), [b.breite, b.hoehe]) } else { 1 };
+            if self.feinheit.replace(k) != k {
+                self.textur.replace(None);
+            }
+            let t = self.textur.borrow_mut().get_or_insert_with(|| textur_fein(b, f, self.umkehren.get(), k)).clone();
             let r = graphene::Rect::new(
                 l as f32,
                 ob as f32,
                 (b.breite as f64 * sx) as f32,
                 (b.hoehe as f64 * sy) as f32,
             );
-            // Stark vergrößert die einzelnen Bildpunkte zeigen statt sie zu verwischen
-            let filter = if sx > 8.0 { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
+            // Stark vergrößert die einzelnen Bildpunkte zeigen statt sie zu verwischen; das grobe Raster von PET und SPECT
+            // stört dagegen nur
+            let filter = if sx > 8.0 && !weich { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
             s.append_scaled_texture(&t, filter, &r);
             self.zeichne_messungen(s, b, (l, ob, sx, sy));
             self.zeichne_kugeln(s, b, (l, ob, sx, sy));
@@ -692,6 +721,7 @@ impl Ansicht {
         self.set_cursor_from_name(Some(match w {
             Werkzeug::Fenstern => "default",
             Werkzeug::Verschieben => "grab",
+            Werkzeug::Blaettern => "ns-resize",
             Werkzeug::Messen | Werkzeug::Kugel => "crosshair",
         }));
         self.queue_draw();
@@ -712,12 +742,13 @@ impl Ansicht {
         self.imp().melde();
     }
 
-    /// Mausweg in ein Fenster umsetzen: waagerecht Breite (Kontrast), senkrecht Mitte (Helligkeit: nach oben heller)
     pub fn fenstere(&self, dx: f64, dy: f64) {
         if let Some(f) = self.fenster_oder_tabelle() {
-            let richtung = if self.dunkelt() { -1.0 } else { 1.0 };
-            let breite = (f.breite * (dx / 250.0).exp()).clamp(1e-6, 1e9);
-            self.setze_fenster(Some(Fenster { breite, mitte: f.mitte + dy * f.breite / 400.0 * richtung }));
+            let i = self.imp();
+            let nuklear = i.nuklear();
+            // Eine von Hand gesetzte untere Grenze bleibt
+            let unten = nuklear.then(|| if i.eigenes.get().is_some() { f.unten() } else { 0.0 });
+            self.setze_fenster(Some(f.gezogen(dx, dy, self.dunkelt(), unten)));
         }
     }
 
@@ -837,6 +868,21 @@ impl Ansicht {
         self.imp().melde();
     }
 
+    pub fn setze_weich(&self, an: bool) {
+        self.imp().weich.set(an);
+        self.queue_draw();
+        self.imp().melde();
+    }
+
+    pub fn weich(&self) -> bool {
+        self.imp().weich.get()
+    }
+
+    /// Gilt für die gezeigte Serie die weiche Vergrößerung?
+    pub(crate) fn zeigt_weich(&self) -> bool {
+        self.weich() && self.imp().nuklear()
+    }
+
     pub fn setze_patient(&self, an: bool) {
         self.imp().patient_zeigen.set(an);
         self.queue_draw();
@@ -924,11 +970,16 @@ impl Ansicht {
             let z = gtk::GestureDrag::new();
             z.set_button(taste);
             let letzte = std::rc::Rc::new(Cell::new((0.0, 0.0)));
+            // Gilt für den ganzen Zug, auch wenn Strg vor der Maustaste losgelassen wird
+            let strg = std::rc::Rc::new(Cell::new(false));
+            let strg_u = strg.clone();
             let (a, l) = (self.downgrade(), letzte.clone());
-            z.connect_drag_begin(move |_, x, y| {
+            z.connect_drag_begin(move |g, x, y| {
+                strg.set(g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK));
                 l.set((0.0, 0.0));
                 let Some(a) = a.upgrade() else { return };
                 let i = a.imp();
+                i.rad.set(0.0);
                 if taste == gdk::BUTTON_PRIMARY && i.werkzeug.get() == Werkzeug::Messen {
                     i.laufend.set(i.ins_bild((x, y)).map(|p| (p, p)));
                 }
@@ -944,6 +995,11 @@ impl Ansicht {
                 let (dx, dy) = (x - vx, y - vy);
                 let start = g.start_point().unwrap_or_default();
                 match (taste, i.werkzeug.get()) {
+                    (gdk::BUTTON_PRIMARY, w) if w == Werkzeug::Blaettern || strg_u.get() && matches!(w, Werkzeug::Fenstern | Werkzeug::Verschieben) => {
+                        let summe = i.rad.get() + dy / ziehweg(i.anzahl() as f64, a.height() as f64);
+                        i.rad.set(summe - summe.trunc());
+                        a.blaettere(summe.trunc() as i64);
+                    }
                     (gdk::BUTTON_SECONDARY, _) => i.zoome((-dy / 150.0).exp(), start),
                     (gdk::BUTTON_MIDDLE, _) | (_, Werkzeug::Verschieben) => {
                         let v = i.versatz.get();
@@ -957,7 +1013,7 @@ impl Ansicht {
                         }
                     }
                     (_, Werkzeug::Kugel) => i.kugel_gezogen((start.0 + x, start.1 + y)),
-                    (_, Werkzeug::Fenstern) => {
+                    (_, Werkzeug::Fenstern | Werkzeug::Blaettern) => {
                         a.fenstere(dx, dy);
                     }
                 }

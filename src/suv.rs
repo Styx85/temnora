@@ -290,6 +290,46 @@ fn injektion(o: &InMemDicomObject, r: &InMemDicomObject, halbwertszeit: f64) -> 
     Ok(Injektion::Voll(p))
 }
 
+/// Injektion und Beginn der Aufnahme eines Bildes, wie sie in der Datei stehen; auch wenn es keinen SUV gibt
+pub(crate) struct Zeitpunkte {
+    /// Fehlt sie oder ist sie unbrauchbar, kann der Benutzer sie trotzdem angegeben haben
+    injektion: Erg<Injektion>,
+    /// Unendlich, wenn unbekannt: Dann bleibt offen, ob ein Tag dazwischen liegt
+    halbwertszeit: f64,
+    aufnahme: f64,
+}
+
+impl Zeitpunkte {
+    pub(crate) fn lies(o: &InMemDicomObject) -> Erg<Self> {
+        let folge = o.get(t::RADIOPHARMACEUTICAL_INFORMATION_SEQUENCE).and_then(|e| e.items()).unwrap_or(&[]);
+        let r = match folge {
+            [r] => Ok(r),
+            [] => Err("keine Angabe zur Injektion".to_string()),
+            _ => Err("mehrere Radiopharmaka angegeben".to_string()),
+        };
+        let halbwertszeit = r.as_ref().ok().and_then(|r| tags::zahl(r, t::RADIONUCLIDE_HALF_LIFE)).filter(|z| *z > 0.0);
+        Ok(Zeitpunkte {
+            injektion: r.and_then(|r| injektion(o, r, halbwertszeit.unwrap_or(0.0))),
+            halbwertszeit: halbwertszeit.unwrap_or(f64::INFINITY),
+            aufnahme: zeitpaar(o, t::ACQUISITION_DATE, t::ACQUISITION_TIME, "Aufnahmezeit")?.ok_or("Aufnahmezeit fehlt")?,
+        })
+    }
+
+    /// Sekunden von der Injektion bis zur frühesten Aufnahme; true: Der Tag der Injektion ist angenommen
+    pub(crate) fn abstand(alle: &[Self], eigene: Option<f64>) -> Erg<(f64, bool)> {
+        let erste = alle.iter().map(|z| z.aufnahme).fold(f64::INFINITY, f64::min);
+        if let Some(e) = eigene {
+            return Ok((erste - e, false));
+        }
+        let z = alle.first().ok_or("keine Bilder")?;
+        if alle.iter().any(|x| x.injektion != z.injektion) {
+            return Err("Injektionszeit wechselt innerhalb der Serie".into());
+        }
+        let i = injektion_der_datei(&z.injektion, z.halbwertszeit, erste)?;
+        Ok((erste - i, matches!(z.injektion, Ok(Injektion::Uhrzeit(_)))))
+    }
+}
+
 impl Angaben {
     /// None, wenn das Bild kein PET-Bild ist
     pub fn lies(o: &InMemDicomObject) -> Option<Erg<Self>> {
@@ -664,6 +704,28 @@ fn korrektur_des_geraets(lambda: f64, bezug: f64, z: &Zeiten, alle: &[Zeiten]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn abstand_zur_injektion_nennt_die_annahme() {
+        let z = |injektion, halbwertszeit, aufnahme| Zeitpunkte { injektion: Ok(injektion), halbwertszeit, aufnahme };
+        let (f18, tag) = (6586.2, 20_000.0 * TAG);
+        let uhr = |s: f64| Injektion::Uhrzeit(s * 3600.0);
+        let um = |h: f64| tag + h * 3600.0;
+        assert_eq!(Zeitpunkte::abstand(&[z(uhr(12.0), f18, um(13.5)), z(uhr(12.0), f18, um(13.0))], None), Ok((3600.0, true)));
+        assert_eq!(Zeitpunkte::abstand(&[z(uhr(23.5), f18, um(0.5))], None), Ok((3600.0, true)));
+        assert_eq!(Zeitpunkte::abstand(&[z(Injektion::Voll(um(12.0)), f18, um(13.0))], None), Ok((3600.0, false)));
+        // Lange oder unbekannte Halbwertszeit: Es könnten Tage dazwischen liegen
+        for h in [3.3 * TAG, f64::INFINITY] {
+            assert!(Zeitpunkte::abstand(&[z(uhr(12.0), h, um(13.0))], None).is_err());
+        }
+        let zwei = [z(uhr(12.0), f18, um(13.0)), z(uhr(12.5), f18, um(13.0))];
+        assert!(Zeitpunkte::abstand(&zwei, None).is_err());
+        assert_eq!(Zeitpunkte::abstand(&zwei, Some(um(12.25))), Ok((2700.0, false)));
+        // Unbrauchbar in der Datei, aber von Hand angegeben
+        let ohne = [Zeitpunkte { injektion: Err("fehlt".into()), halbwertszeit: f18, aufnahme: um(13.0) }];
+        assert_eq!(Zeitpunkte::abstand(&ohne, None), Err("fehlt".into()));
+        assert_eq!(Zeitpunkte::abstand(&ohne, Some(um(12.0))), Ok((3600.0, false)));
+    }
 
     #[test]
     fn datum_und_uhrzeit() {

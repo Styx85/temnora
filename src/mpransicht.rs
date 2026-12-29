@@ -55,6 +55,8 @@ fn linien(i: usize) -> [usize; 2] {
 struct Feld {
     bild: RefCell<Option<(Schnitt, Vec<f32>)>>,
     textur: RefCell<Option<gdk::Texture>>,
+    /// Um so viel feiner ist `textur` gerechnet
+    feinheit: Cell<usize>,
     /// Dieser Schnitt wird gerade gerechnet
     rechnet: Cell<Option<Schnitt>>,
     /// Seit wann das Bild nicht mehr zum gewählten Punkt passt
@@ -66,7 +68,7 @@ struct Feld {
 
 impl Default for Feld {
     fn default() -> Self {
-        Feld { bild: RefCell::default(), textur: RefCell::default(), rechnet: Cell::default(), veraltet: Cell::default(), abbruch: RefCell::default(), zoom: Cell::new(1.0), versatz: Cell::default() }
+        Feld { bild: RefCell::default(), textur: RefCell::default(), feinheit: Cell::new(1), rechnet: Cell::default(), veraltet: Cell::default(), abbruch: RefCell::default(), zoom: Cell::new(1.0), versatz: Cell::default() }
     }
 }
 
@@ -76,6 +78,7 @@ enum Ziehen {
     /// Diese der beiden `linien`
     Kreuz([bool; 2]),
     Drehen,
+    Blaettern,
     Fenstern,
     Verschieben,
     Zoomen,
@@ -351,11 +354,17 @@ impl Innen {
     }
 
     /// Schiebt die Ebene senkrecht zu sich um ganze Schichten der Aufnahme weiter
+    /// Achse des Volumens, die der Blickrichtung dieser Ebene am nächsten liegt
+    fn blaetterachse(&self, v: &Volumen, i: usize) -> usize {
+        let n = self.normale(i);
+        let neigung = v.gitter.achsen.map(|a| skalar(a, n).abs());
+        (0..3).max_by(|a, b| neigung[*a].total_cmp(&neigung[*b])).unwrap_or(0)
+    }
+
     fn blaettere(&self, i: usize, um: f64) {
         let Some(v) = self.volumen.borrow().clone() else { return };
         let n = self.normale(i);
-        let neigung = v.gitter.achsen.map(|a| skalar(a, n).abs());
-        let a = (0..3).max_by(|a, b| neigung[*a].total_cmp(&neigung[*b])).unwrap_or(0);
+        let a = self.blaetterachse(&v, i);
         let p = self.punkt.get();
         // Wie in den gekoppelten Feldern: axial nach unten heißt fußwärts
         let um = if EBENEN[i] == Ebene::Axial { -um } else { um };
@@ -449,18 +458,23 @@ impl Innen {
             }
             return;
         };
+        let (l, ob, je) = self.abbildung(i, schnitt);
+        let weich = q.zeigt_weich();
+        let k = if weich { crate::farbe::feinheit(je * schnitt.punkt[0], schnitt.masse) } else { 1 };
+        if feld.feinheit.replace(k) != k {
+            feld.textur.replace(None);
+        }
         let t = feld
             .textur
             .borrow_mut()
             .get_or_insert_with(|| {
                 let [b, h] = schnitt.masse;
-                let g = glib::Bytes::from_owned(grau(werte, fenster, dunkelt));
-                gdk::MemoryTexture::new(b as i32, h as i32, gdk::MemoryFormat::G8, &g, b).upcast()
+                let g = glib::Bytes::from_owned(crate::farbe::verfeinere_grau(grau(werte, fenster, dunkelt), [b, h], k));
+                gdk::MemoryTexture::new((b * k) as i32, (h * k) as i32, gdk::MemoryFormat::G8, &g, b * k).upcast()
             })
             .clone();
-        let (l, ob, je) = self.abbildung(i, schnitt);
         let (bw, bh) = (schnitt.masse[0] as f64 * schnitt.punkt[0] * je, schnitt.masse[1] as f64 * schnitt.punkt[1] * je);
-        let filter = if je * schnitt.punkt[0] > 8.0 { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
+        let filter = if je * schnitt.punkt[0] > 8.0 && !weich { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
         s.append_scaled_texture(&t, filter, &graphene::Rect::new(l as f32, ob as f32, bw as f32, bh as f32));
 
         // Linien der beiden anderen Ebenen, in der Mitte offen, damit sie den Befund nicht verdecken
@@ -741,10 +755,12 @@ impl MprAnsicht {
             z.set_button(taste);
             let stand = std::rc::Rc::new(Cell::new((0usize, Ziehen::Nichts, (0.0, 0.0), false)));
             let (a, st) = (self.downgrade(), stand.clone());
-            z.connect_drag_begin(move |_, x, y| {
+            z.connect_drag_begin(move |g, x, y| {
                 let Some(a) = a.upgrade() else { return };
                 a.grab_focus();
                 let i = a.imp();
+                i.rad.set(0.0);
+                let strg = g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK);
                 let Some(f) = i.feld_bei((x, y)) else { return st.set((0, Ziehen::Nichts, (0.0, 0.0), true)) };
                 let was = match taste {
                     gdk::BUTTON_SECONDARY => Ziehen::Zoomen,
@@ -759,6 +775,8 @@ impl MprAnsicht {
                         });
                         let griff = i.griffe(f).is_some_and(|g| g.iter().any(|(gx, gy)| (x - gx).hypot(y - gy) <= GRIFF));
                         match i.quelle.upgrade().map(|q| q.werkzeug()) {
+                            Some(Werkzeug::Blaettern) => Ziehen::Blaettern,
+                            Some(Werkzeug::Fenstern | Werkzeug::Verschieben) if strg => Ziehen::Blaettern,
                             _ if griff => Ziehen::Drehen,
                             _ if nah != [false; 2] => Ziehen::Kreuz(nah),
                             Some(Werkzeug::Verschieben) => Ziehen::Verschieben,
@@ -789,6 +807,16 @@ impl MprAnsicht {
                     Ziehen::Fenstern => {
                         if let Some(q) = i.quelle.upgrade() {
                             q.fenstere(dx, dy);
+                        }
+                    }
+                    Ziehen::Blaettern if !weit => {}
+                    Ziehen::Blaettern => {
+                        let bilder = i.volumen.borrow().as_ref().map_or(1, |v| v.masse[i.blaetterachse(v, f)]);
+                        // Der Punkt rastet auf Schichten ein: Bruchteile sammeln, sonst würde jeder auf eine ganze gerundet
+                        let summe = i.rad.get() + dy / crate::ansicht::ziehweg(bilder as f64, i.flaechen()[f].3);
+                        i.rad.set(summe - summe.trunc());
+                        if summe.trunc() != 0.0 {
+                            i.blaettere(f, summe.trunc());
                         }
                     }
                     // Bis hierher könnte es noch ein Klick sein
