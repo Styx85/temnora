@@ -691,16 +691,16 @@ impl Hauptfenster {
         self.aktion("messungen-loeschen", |h| {
             // Nichts löschen, was gerade nicht zu sehen ist
             let n = if h.0.mpr_an() {
-                h.0.mpr.loesche_kugeln()
+                h.0.mpr.loesche_messungen()
             } else if !h.0.felder.ist_leer() {
-                h.0.felder.loesche_kugeln()
+                h.0.felder.loesche_messungen()
             } else if h.0.stapel.visible_child_name().as_deref() == Some("bild") {
                 return h.0.ansicht.loesche_messungen();
             } else {
                 return;
             };
             if n == 0 {
-                h.0.hinweis("Hier ist keine Messkugel zu sehen");
+                h.0.hinweis("Hier ist keine Messung zu löschen; in der MIP geht es nicht, dort liegt alles übereinander");
             }
         });
         self.aktion("fenster-datei", |h| match h.0.felder.ist_leer() {

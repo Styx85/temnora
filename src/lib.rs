@@ -28,6 +28,7 @@ pub mod mpransicht;
 pub mod pacs;
 pub mod programm;
 pub mod startseite;
+pub mod strecken;
 pub mod suv;
 pub mod tabelle;
 pub mod tags;

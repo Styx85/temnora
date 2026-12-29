@@ -158,6 +158,10 @@ impl Innen {
         self.kugeln.je_serie.borrow().get(&serie).cloned().unwrap_or_default()
     }
 
+    pub(super) fn kugel_loslassen(&self) {
+        self.kugeln.griff.set(None);
+    }
+
     pub(super) fn aendere_kugeln<R>(&self, serie: usize, f: impl FnOnce(&mut Vec<Kugel>) -> R) -> R {
         f(self.kugeln.je_serie.borrow_mut().entry(serie).or_default())
     }
@@ -274,6 +278,7 @@ impl Innen {
 
     /// Drücken: Rand einer Kugel greifen, sonst ihr Inneres, sonst eine neue anlegen
     pub(super) fn kugel_beginnt(&self, p: Punkt) {
+        self.obj().halte_film_an();
         let bild = self.bild.borrow();
         let (Some(s), Some(q), Some(sx)) = (self.serie.get(), self.ins_bild(p), self.abbildung().map(|a| a.skala.0)) else { return };
         let Some(e) = bild.as_deref().and_then(Ebene::von) else { return };
@@ -304,10 +309,11 @@ impl Innen {
         let (Some(s), Some(q), Some(g)) = (self.serie.get(), self.ins_bild(p), self.kugeln.griff.get()) else { return };
         let Some(e) = bild.as_deref().and_then(Ebene::von) else { return };
         let ort = e.ort(q);
-        if let Some(k) = self.kugeln.je_serie.borrow_mut().get_mut(&s) {
+        let (Griff::Groesse(i) | Griff::Mitte(i, _)) = g;
+        if let Some(k) = self.kugeln.je_serie.borrow_mut().get_mut(&s).and_then(|k| k.get_mut(i)) {
             match g {
-                Griff::Groesse(i) => k[i].radius = abstand(ort, k[i].mitte),
-                Griff::Mitte(i, d) => k[i].mitte = std::array::from_fn(|a| ort[a] + d[a]),
+                Griff::Groesse(_) => k.radius = abstand(ort, k.mitte),
+                Griff::Mitte(_, d) => k.mitte = std::array::from_fn(|a| ort[a] + d[a]),
             }
         }
         self.obj().queue_draw();

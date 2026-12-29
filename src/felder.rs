@@ -262,6 +262,7 @@ enum Ziehen {
     Drehen,
     Blaettern,
     Kugel,
+    Strecke,
 }
 
 /// Anklickbare Beschriftung: öffnet die Auswahl für Fenster und Farben
@@ -916,8 +917,8 @@ impl Innen {
         if erstes {
             if let Some(q) = self.quelle.upgrade() {
                 z.extend(q.warnung());
-                if q.werkzeug().misst() && q.werkzeug() != Werkzeug::Kugel {
-                    z.push("Diese Messung geht noch nur in der Einzelansicht, hier geht die Messkugel".into());
+                if q.werkzeug().misst() && !matches!(q.werkzeug(), Werkzeug::Kugel | Werkzeug::Messen) {
+                    z.push("Diese Messung geht noch nur in der Einzelansicht".into());
                 }
             }
         }
@@ -986,6 +987,7 @@ impl Innen {
             }
         }
         self.zeichne_kugeln(s, i);
+        self.zeichne_strecken(s, i);
         // Fadenkreuz am gewählten Punkt, in der Mitte offen. Der Zeiger der anderen Felder erscheint als kleines Kreuz.
         let kreuz_an = |ort: V3, innen: f32, aussen: f32, farbe: &gdk::RGBA| {
             let Some((x, y)) = self.auf_flaeche(i, ort) else { return };
@@ -1534,9 +1536,9 @@ impl Felder {
         self.imp().flecken.borrow().iter().map(|k| (k.feld, k.ueberlagert, (k.platz.0 + k.platz.2 / 2.0, k.platz.1 + k.platz.3 / 2.0))).collect()
     }
 
-    /// Löscht die Messkugeln, die im aktiven Feld zu sehen sind
-    pub fn loesche_kugeln(&self) -> usize {
-        self.imp().loesche_kugeln(self.imp().ziel())
+    /// Löscht Kugeln und Strecken, die im aktiven Feld zu sehen sind
+    pub fn loesche_messungen(&self) -> usize {
+        self.imp().loesche_messungen(self.imp().ziel())
     }
 
     /// Serie, Kugel und Ergebnis, sobald gerechnet
@@ -1934,6 +1936,7 @@ impl Felder {
                         Some(Werkzeug::Fenstern) => Zug::Fenstern,
                         Some(Werkzeug::Verschieben) => Zug::Verschieben,
                         Some(Werkzeug::Kugel) => Zug::Kugel,
+                        Some(Werkzeug::Messen) => Zug::Messen,
                         _ => Zug::Nichts,
                     },
                     z => z,
@@ -1946,10 +1949,13 @@ impl Felder {
                     Zug::Verschieben => Ziehen::Verschieben,
                     Zug::Zoomen => Ziehen::Zoomen,
                     Zug::Kugel => Ziehen::Kugel,
-                    Zug::Werkzeug | Zug::Messen | Zug::Nichts => Ziehen::Nichts,
+                    Zug::Messen => Ziehen::Strecke,
+                    Zug::Werkzeug | Zug::Nichts => Ziehen::Nichts,
                 };
-                if was == Ziehen::Kugel && fl.get().is_none() {
-                    i.kugel_beginnt(f, (x, y));
+                match was {
+                    Ziehen::Kugel if fl.get().is_none() => i.kugel_beginnt(f, (x, y)),
+                    Ziehen::Strecke if fl.get().is_none() => i.strecke_beginnt(f, (x, y)),
+                    _ => {}
                 }
                 st.set((f, was, (0.0, 0.0), false));
             });
@@ -1977,6 +1983,10 @@ impl Felder {
                     Ziehen::Drehen => i.drehe(f, -dx * 0.5),
                     Ziehen::Blaettern => i.ziehe_schichten(f, dy),
                     Ziehen::Fenstern(grund) => i.fenstere(f, dx, dy, grund),
+                    Ziehen::Strecke => {
+                        let (sx, sy) = g.start_point().unwrap_or_default();
+                        i.strecke_gezogen(f, (sx + x, sy + y));
+                    }
                     Ziehen::Kugel => {
                         let (sx, sy) = g.start_point().unwrap_or_default();
                         i.kugel_gezogen(f, (sx + x, sy + y), (x, y));
@@ -1987,7 +1997,8 @@ impl Felder {
             z.connect_drag_end(move |_, _, _| {
                 let Some(a) = a.upgrade() else { return };
                 let (f, _, _, weit) = stand.get();
-                a.imp().kugel_fertig();
+                a.imp().kugel_fertig(f);
+                a.imp().strecke_fertig();
                 if !weit && belegung::klick(&a, taste, |um| a.imp().blaettere(f, um as f64)) {
                     return;
                 }

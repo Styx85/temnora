@@ -135,7 +135,8 @@ es zusammengehört: injizierte Aktivität in MBq, Restaktivität der Spritze mit
 Stand: Drei gekoppelte Ebenen eingebaut (Taste R; `mpr.rs`, `mpransicht.rs`): Klick setzt den gemeinsamen Punkt, Linien
 sind ziehbar, dicke Schichten als Mittelwert, MIP oder MinIP, SUV-Faktor je Schicht vor dem Mischen. Griffe an den
 Linien drehen die beiden anderen Ebenen, Umschalt+R stellt sie gerade. Messkugeln gehen auch hier
-(`src/mpransicht/kugeln.rs`). Offen: Strecken in der MPR, Handprüfung.
+(`src/mpransicht/kugeln.rs`). Strecken ebenso
+(`src/strecken.rs`). Offen: Flächen und Winkel in der MPR, Handprüfung.
 Grenze: Schräg liegende Schnitte sind interpoliert (steht am Bild), kleine Spitzen können niedriger erscheinen; SUVmax misst
 die Messkugel an den Originalwerten. Am echten Fall gegen die Rekonstruktionen des Geräts geprüft:
 Seiten und Richtungen gleich, in der Bildebene kein Versatz über 0,25 mm. Quer zur Schicht liegt das Gerät rund 1 mm
@@ -147,7 +148,8 @@ daneben, vermutlich gibt es den Rand statt der Mitte seiner Schicht an.
 Stand: CT Weichteil und Lunge (D, mit Knochen Umschalt+D), CT und PET (B, mit Lungenfenster Umschalt+B), G löst die
 Kopplung, ein Klick in die Serienliste belegt das aktive Feld. Beschreibung in `src/anordnung.rs`, Felder in
 `src/felder.rs`. Messkugeln gibt es auch in den Feldern
-(`src/felder/kugeln.rs`), dieselben wie in der Einzelansicht. Offen: Filter je Feld, Strecken und Flächen in den Feldern.
+(`src/felder/kugeln.rs`), dieselben wie in der Einzelansicht. Strecken auch
+(`src/strecken.rs`). Offen: Filter je Feld, Flächen und Winkel in den Feldern, Rückgängig für gelöschte Messungen.
 Entschieden: Von mehreren PET geht das mit berechenbarem SUV vor. Nennt sich keine Serie nach der Lunge, bietet Tomela
 eine mit anderem Faltungskern an und nennt nur das Kürzel, denn es ist je Hersteller verschieden.
 Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.

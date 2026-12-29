@@ -25,8 +25,8 @@ So ist es ab Werk; alles lässt sich in den Einstellungen (Strg+Komma) ändern, 
 | Strg+Umschalt+E | Aufnahmeangaben der PET-Serie: Gerät, Rekonstruktion, Filter, Dauer |
 | Doppelklick in den drei Ebenen | eine Ebene allein und wieder zurück (auch Esc) |
 | K | Messkugel: ziehen legt sie an, am Rand ändern, innen verschieben. Im PET SUVmax, SUVmean, SUVpeak, Volumen und TLG; sie erscheint in CT, PET, Fusion, MIP und den drei Ebenen am selben Ort |
-| O, Q | Ellipse oder Rechteck ziehen: Mittelwert, Streuung, kleinster und größter Wert, Fläche |
-| Umschalt+W | Winkel: ersten Schenkel ziehen, dann das Ende des zweiten anklicken |
+| O, Q | im Einzelbild Ellipse oder Rechteck ziehen: Mittelwert, Streuung, kleinster und größter Wert, Fläche |
+| Umschalt+W | im Einzelbild Winkel: ersten Schenkel ziehen, dann das Ende des zweiten anklicken |
 | X, Punkt, Komma | Serie als Film abspielen (oder die MIP drehen), schneller, langsamer |
 | Strg+I | alle DICOM-Felder des Bildes, mit Suche |
 | Strg+R, Strg+H | Einzelbild nach rechts drehen, links und rechts spiegeln (mit Umschalt: nach links, oben und unten); Strg+0: wie aufgenommen |
@@ -40,7 +40,8 @@ So ist es ab Werk; alles lässt sich in den Einstellungen (Strg+Komma) ändern, 
 | H | Fenstergrenzen von Hand, auch die untere beim PET |
 | N | weich vergrößern oder einzelne Bildpunkte zeigen |
 | I / T / P | umkehren / Beschriftung / Patientendaten |
-| Entf | Messungen im Bild löschen |
+| M | Strecke; in Feldern und drei Ebenen dort zu sehen, wo beide Enden in der Schicht liegen |
+| Entf | Messungen im Bild löschen, in Feldern und drei Ebenen die sichtbaren unter dem Zeiger |
 | R | drei Ebenen (MPR), Umschalt+R stellt sie gerade |
 | D, B | CT Weichteil und Lunge, CT und PET nebeneinander (mit Umschalt: ein Feld mehr) |
 | U, Umschalt+U | CT, PET und Fusion; Fusion groß |

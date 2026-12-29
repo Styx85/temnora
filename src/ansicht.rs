@@ -111,6 +111,8 @@ pub struct Innen {
     /// Nur bei PET: Faktor zu SUVbw je Bild der Serie oder warum es keinen gibt
     suv: RefCell<Option<Result<Vec<f64>, String>>>,
     kugeln: kugeln::Stand,
+    /// In Feldern und drei Ebenen gemessen, dort auch zu sehen
+    strecken: RefCell<Vec<crate::strecken::Strecke>>,
     /// Eigene Angaben je Serie; Patientendaten, nur im Speicher
     eigene: RefCell<HashMap<usize, Eigene>>,
     /// Für MPR und Felder, die Volumen, Fenster und Hinweise mitbenutzen
@@ -160,6 +162,7 @@ impl Default for Innen {
             rad: Cell::default(),
             suv: RefCell::default(),
             kugeln: Default::default(),
+            strecken: RefCell::default(),
             eigene: RefCell::default(),
             bei_aenderung: RefCell::default(),
         }
@@ -426,6 +429,8 @@ impl Innen {
         // Auch ohne Beschriftung
         let mut zeilen = self.hinweise();
         zeilen.extend(self.kugel_hinweis());
+        // Nur hier: Die drei Ebenen und die Felder drehen und spiegeln nicht mit
+        zeilen.extend(self.drehung().text());
         if !zeilen.is_empty() {
             self.text(s, &zeilen.join("\n"), 0.5, 0.93, &gdk::RGBA::new(1.0, 0.7, 0.3, 1.0));
         }
@@ -454,7 +459,6 @@ impl Innen {
         if self.angaben_geaendert() {
             zeilen.push(GEAENDERT.into());
         }
-        zeilen.extend(self.drehung().text());
         zeilen
     }
 
@@ -597,6 +601,8 @@ impl Innen {
     }
 
     fn messung_beginnt(&self, p: Punkt, mit_werkzeug: bool) {
+        // Der nächste Bildwechsel verwürfe die angefangene Messung
+        self.obj().halte_film_an();
         let Some(p) = self.ins_bild(p) else { return };
         // Ein halber Winkel wartet auf seinen zweiten Schenkel
         if self.laufend.borrow().as_ref().is_some_and(|m| m.punkte.len() == 3) {
@@ -828,6 +834,7 @@ impl Ansicht {
         i.suv.replace(None);
         i.eigene.borrow_mut().clear();
         i.kugeln_vergessen();
+        i.strecken.borrow_mut().clear();
         i.wuensche();
         self.queue_draw();
     }
@@ -1020,6 +1027,15 @@ impl Ansicht {
         i.serie.get().map(|s| (Arc::downgrade(&i.serien.borrow()), s))
     }
 
+    /// Strecken aus Feldern und drei Ebenen
+    pub fn strecken(&self) -> Vec<crate::strecken::Strecke> {
+        self.imp().strecken.borrow().clone()
+    }
+
+    pub fn aendere_strecken<R>(&self, f: impl FnOnce(&mut Vec<crate::strecken::Strecke>) -> R) -> R {
+        f(&mut self.imp().strecken.borrow_mut())
+    }
+
     /// Messkugeln einer Serie; die Felder zeigen und ändern dieselben
     pub fn kugeln_von(&self, serie: usize) -> Vec<crate::voi::Kugel> {
         self.imp().kugeln_von(serie)
@@ -1031,6 +1047,7 @@ impl Ansicht {
 
     /// Ende des Ziehens in den drei Ebenen; ein Klick ohne Ziehen ist keine Kugel
     pub fn kugeln_fertig(&self) {
+        self.imp().kugel_loslassen();
         if let Some(s) = self.imp().serie.get() {
             self.aendere_kugeln(s, |k| k.retain(|k| k.radius >= 1.0));
         }
@@ -1128,9 +1145,14 @@ impl Ansicht {
         let i = self.imp();
         let Some(s) = i.serie.get() else { return };
         let alt = i.drehung();
+        let skala = || i.abbildung().map(|a| a.skala.0);
+        let vorher = skala();
         i.drehungen.borrow_mut().insert(s, d.map_or(Drehung::default(), |d| alt.danach(d)));
+        // Hochformat passt quer anders in die Fläche
+        let q = vorher.zip(skala()).map_or(1.0, |(a, b)| b / a);
         // Die Stelle in der Mitte bleibt dort
         let v = i.versatz.get();
+        let v = (v.0 * q, v.1 * q);
         i.versatz.set(d.map_or_else(|| alt.zurueck(v), |d| d.an(v)));
         self.queue_draw();
     }

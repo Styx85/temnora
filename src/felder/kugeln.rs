@@ -2,6 +2,7 @@
 //! deshalb in jedem Feld mit demselben Bezugssystem; die Bildansicht verwahrt sie.
 use super::*;
 use crate::ansicht::kugeln::{Ergebnis, beschreibe, schnitt};
+use crate::strecken::{self, Schicht, Strecke};
 use crate::voi::{Abgrenzung, Kugel, messe};
 use std::sync::Weak;
 
@@ -28,6 +29,8 @@ pub struct Stand {
     griff: Cell<Option<(usize, usize, Griff)>>,
     ergebnisse: RefCell<Vec<Gemessen>>,
     rechnet: Cell<bool>,
+    /// Strecke, die gerade gezogen wird
+    strecke: Cell<Option<Strecke>>,
 }
 
 impl Innen {
@@ -62,6 +65,67 @@ impl Innen {
         Some((mitte, schnitt(k, tiefe)?, tiefe))
     }
 
+    /// Ort unter einer Stelle, genau in der gezeigten Schicht: Der gewählte Ort kann bis zu einer halben daneben liegen
+    fn in_schicht(&self, i: usize, p: Punkt) -> Option<V3> {
+        let (ort, (eben, n)) = (self.ort_bei(i, p)?, self.ebene(i)?);
+        let weg = skalar(eben, n) - skalar(ort, n);
+        Some(std::array::from_fn(|k| ort[k] + n[k] * weg))
+    }
+
+    /// Seitlich genau die Stelle, in der Tiefe der Bildpunkt, von dem das Maximum stammt
+    fn in_mip(&self, i: usize, p: Punkt) -> Option<V3> {
+        let (ort, herd) = (self.ort_bei(i, p)?, self.treffer(i, p)?);
+        let [r, u] = self.felder.borrow().get(i)?.achsen();
+        let n = kreuz(r, u);
+        let weg = skalar(herd, n) - skalar(ort, n);
+        Some(std::array::from_fn(|k| ort[k] + n[k] * weg))
+    }
+
+    fn schicht(&self, i: usize) -> Option<Schicht> {
+        let (ort, normale) = self.ebene(i)?;
+        let felder = self.felder.borrow();
+        let f = felder.get(i).filter(|f| !f.ist_mip())?;
+        Some(Schicht { ort, normale, halb: schichtabstand(&*f.volumen()?, normale) / 2.0 })
+    }
+
+    pub(super) fn strecke_beginnt(&self, i: usize, p: Punkt) {
+        let felder = self.felder.borrow();
+        // In der Projektion der MIP wären Strecken zu kurz
+        let neu = felder.get(i).filter(|f| !f.ist_mip()).and_then(|f| Some(Strecke { serie: f.serie.get(), enden: [self.in_schicht(i, p)?; 2] }));
+        self.kugeln.strecke.set(neu);
+    }
+
+    pub(super) fn strecke_gezogen(&self, i: usize, p: Punkt) {
+        if let (Some(mut s), Some(ort)) = (self.kugeln.strecke.get(), self.in_schicht(i, p)) {
+            s.enden[1] = ort;
+            self.kugeln.strecke.set(Some(s));
+            self.obj().queue_draw();
+        }
+    }
+
+    pub(super) fn strecke_fertig(&self) {
+        if let (Some(s), Some(q)) = (self.kugeln.strecke.take().filter(|s| s.mm() >= 1.0), self.quelle.upgrade()) {
+            q.aendere_strecken(|alle| alle.push(s));
+        }
+        self.obj().queue_draw();
+    }
+
+    fn strecken_hier(&self, i: usize, alle: Vec<Strecke>) -> Vec<Strecke> {
+        let (Some(schicht), serien) = (self.schicht(i), self.kugelserien(i)) else { return Vec::new() };
+        alle.into_iter().filter(|s| serien.contains(&s.serie) && s.liegt_in(&schicht)).collect()
+    }
+
+    pub(super) fn zeichne_strecken(&self, s: &gtk::Snapshot, i: usize) {
+        let Some(q) = self.quelle.upgrade() else { return };
+        let mut alle = q.strecken();
+        alle.extend(self.kugeln.strecke.get());
+        for x in self.strecken_hier(i, alle) {
+            if let (Some(a), Some(b)) = (self.auf_flaeche(i, x.enden[0]), self.auf_flaeche(i, x.enden[1])) {
+                strecken::zeichne(&*self.obj(), s, [a, b], x.mm(), self.flaeche(i));
+            }
+        }
+    }
+
     /// Drücken: Rand einer Kugel greifen, sonst ihr Inneres, sonst eine neue anlegen
     pub(super) fn kugel_beginnt(&self, i: usize, p: Punkt) {
         self.kugeln.griff.set(None);
@@ -84,13 +148,8 @@ impl Innen {
             if serie != f.serie.get() && !gleicher_bezug(&self.serien.borrow(), f.serie.get(), serie) {
                 return None;
             }
-            let mut mitte = self.treffer(i, p)?;
-            if !f.ist_mip() {
-                // Genau in die gezeigte Schicht: Der gewählte Ort kann bis zu einer halben Schicht daneben liegen
-                let (ort, n) = self.ebene(i)?;
-                let weg = skalar(ort, n) - skalar(mitte, n);
-                mitte = std::array::from_fn(|k| mitte[k] + n[k] * weg);
-            }
+            f.oberster().volumen()?;
+            let mitte = if f.ist_mip() { self.in_mip(i, p)? } else { self.in_schicht(i, p)? };
             q.aendere_kugeln(serie, |k| {
                 k.push(Kugel { mitte, radius: 0.0 });
                 Some((serie, k.len() - 1, Griff::Groesse))
@@ -120,25 +179,39 @@ impl Innen {
         self.obj().queue_draw();
     }
 
-    pub(super) fn kugel_fertig(&self) {
-        let (Some((s, ..)), Some(q)) = (self.kugeln.griff.take(), self.quelle.upgrade()) else { return };
+    pub(super) fn kugel_fertig(&self, i: usize) {
+        let (Some((s, n, griff)), Some(q)) = (self.kugeln.griff.take(), self.quelle.upgrade()) else { return };
+        // In der MIP ist die Tiefe nicht zu sehen: Nach dem Verschieben gilt die des Maximums an der neuen Stelle, sonst
+        // läge der Kreis auf einem Herd und die Kugel weit davor oder dahinter
+        if let Griff::Mitte(vorher) = griff
+            && self.felder.borrow().get(i).is_some_and(|f| f.ist_mip())
+            && let Some(k) = q.kugeln_von(s).get(n).filter(|k| k.mitte != vorher)
+        {
+            let neu = self.auf_flaeche(i, k.mitte).and_then(|p| self.in_mip(i, p)).unwrap_or(vorher);
+            q.aendere_kugeln(s, |alle| alle[n].mitte = neu);
+        }
         // Ein Klick ohne Ziehen ist keine Kugel
         q.aendere_kugeln(s, |k| k.retain(|k| k.radius >= 1.0));
         self.obj().queue_draw();
     }
 
-    /// Löscht, was im Feld zu sehen ist; in der MIP nichts, dort liegt alles übereinander. Zahl der gelöschten Kugeln
-    pub(super) fn loesche_kugeln(&self, i: usize) -> usize {
+    /// Löscht, was im Feld zu sehen ist; in der MIP nichts, dort liegt alles übereinander. Zahl der gelöschten Messungen
+    pub(super) fn loesche_messungen(&self, i: usize) -> usize {
         self.kugeln.griff.set(None);
         let Some(q) = self.quelle.upgrade().filter(|_| self.felder.borrow().get(i).is_some_and(|f| !f.ist_mip())) else { return 0 };
+        let (Some((_, je)), flaeche) = (self.ausschnitt(i), self.flaeche(i)) else { return 0 };
         let weg = |s: usize| {
             q.aendere_kugeln(s, |k| {
                 let vorher = k.len();
-                k.retain(|k| self.kugelkreis(i, k).is_none());
+                k.retain(|k| !self.kugelkreis(i, k).is_some_and(|(m, r, _)| strecken::in_flaeche([m, m], r * je, flaeche)));
                 vorher - k.len()
             })
         };
-        let n = self.kugelserien(i).into_iter().map(weg).sum();
+        let kugeln: usize = self.kugelserien(i).into_iter().map(weg).sum();
+        let mut weg = self.strecken_hier(i, q.strecken());
+        weg.retain(|s| matches!(s.enden.map(|e| self.auf_flaeche(i, e)), [Some(a), Some(b)] if strecken::in_flaeche([a, b], 0.0, flaeche)));
+        q.aendere_strecken(|alle| alle.retain(|s| !weg.contains(s)));
+        let n = kugeln + weg.len();
         self.obj().queue_draw();
         n
     }
@@ -195,8 +268,8 @@ impl Innen {
         let farbe = gdk::RGBA::new(0.3, 0.8, 1.0, 1.0);
         let felder = self.felder.borrow();
         let (mip, oben) = (felder[i].ist_mip(), felder[i].oberster().serie.get());
-        // Zahlen stehen dort, wo die gemessene Serie zu sehen ist; in der MIP nur, wenn es kein anderes Feld gibt
-        let sonst = |serie: usize| felder.iter().enumerate().any(|(j, f)| self.zu_sehen(j) && !f.ist_mip() && f.oberster().serie.get() == serie);
+        // Zahlen stehen dort, wo die gemessene Serie zu sehen ist; in der MIP nur, wenn kein anderes Feld die Kugel zeigt
+        let sonst = |serie: usize, k: &Kugel| felder.iter().enumerate().any(|(j, f)| self.zu_sehen(j) && !f.ist_mip() && f.oberster().serie.get() == serie && self.kugelkreis(j, k).is_some());
         let (l, o, b, h) = self.flaeche(i);
         for serie in self.kugelserien(i) {
             for (n, k) in q.kugeln_von(serie).into_iter().enumerate() {
@@ -207,7 +280,7 @@ impl Innen {
                 let pfad = pfad.to_path();
                 s.append_stroke(&pfad, &gsk::Stroke::new(3.5), &gdk::RGBA::new(0.0, 0.0, 0.0, 0.6));
                 s.append_stroke(&pfad, &gsk::Stroke::new(1.5), &farbe);
-                if serie != oben || mip && sonst(serie) {
+                if serie != oben || mip && sonst(serie, &k) {
                     continue;
                 }
                 let gegriffen = self.kugeln.griff.get().is_some_and(|g| (g.0, g.1) == (serie, n));
@@ -222,6 +295,7 @@ impl Innen {
                         t
                     }
                     Some(Err(e)) => e,
+                    None if self.volumen_von(serie).is_none() => "Ohne Messwert: Bilder nicht geladen".into(),
                     None => "misst …".into(),
                 };
                 let p = self.obj().create_pango_layout(Some(&text));

@@ -373,7 +373,7 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     let q = auf(ort);
     // Nach rechts gedreht: aus (dx, dy) wird (-dy, dx)
     let (dx, dy) = (vorn.0 - hinten.0, vorn.1 - hinten.1);
-    p.pruefe("Strg+R dreht nach rechts", (q.0 - hinten.0 + dy).abs() < 1.0 && (q.1 - hinten.1 - dx).abs() < 1.0 && a.hinweise().contains(&"Bild um 90° gedreht".to_string()), &(vorn, q, a.hinweise()));
+    p.pruefe("Strg+R dreht nach rechts", (q.0 - hinten.0 + dy).abs() < 1.0 && (q.1 - hinten.1 - dx).abs() < 1.0 && z().drehung.text().as_deref() == Some("Bild um 90° gedreht") && a.hinweise().iter().all(|h| !h.contains("gedreht")), &(vorn, q, z().drehung));
     e.mit_strg(gdk::Key::h).await;
     e.zeige_auf(auf(ort).0, auf(ort).1).await;
     foto(&f, bilder.as_ref(), "55-gedreht.png");
@@ -387,7 +387,7 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     e.taste(gdk::Key::Delete).await;
     e.taste(gdk::Key::q).await;
     e.mit_strg(gdk::Key::_0).await;
-    p.pruefe("Strg+0 zeigt das Bild wie aufgenommen", z().drehung == Default::default() && !a.hinweise().iter().any(|h| h.contains("gedreht")), &z().drehung);
+    p.pruefe("Strg+0 zeigt das Bild wie aufgenommen", z().drehung == Default::default(), &z().drehung);
     // Film
     let von = z().index;
     e.taste(gdk::Key::x).await;
@@ -1143,14 +1143,39 @@ async fn ablauf_kugeln(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     e.bewege(-10000.0, -10000.0).await;
     warte(300).await;
     foto(&f, bilder.as_ref(), "57-kugeln.png");
+    // In der MIP verschoben: Die Tiefe folgt dem neuen Herd, und zurück
+    let da = |x: f64, zz: f64, suv: f64| r.kugeln().iter().any(|k| k.0 == pet && (k.1.mitte[0] - x).abs() < 5.0 && (k.1.mitte[2] - zz).abs() < 5.0 && k.1.mitte[1].abs() <= 16.0 && matches!(&k.2, Some(Ok(m)) if nah(m.max, suv)));
+    let (o, t) = (stelle(3, [40.0, 0.0, 40.0]), stelle(3, [-50.0, 0.0, 0.0]));
+    e.ziehe(LINKS, o, (t.0 - o.0, t.1 - o.1)).await;
+    p.pruefe("Kugel in der MIP auf den anderen Herd gezogen: SUVmax 6", bis(10.0, || da(-50.0, 0.0, 6.0)).await, &r.kugeln());
+    e.ziehe(LINKS, (t.0 + 8.0, t.1), (o.0 - t.0, o.1 - t.1)).await;
+    p.pruefe("und zurück: SUVmax 10", bis(10.0, || da(40.0, 40.0, 10.0)).await, &r.kugeln());
     aktion("win.abgrenzung", "41");
     p.pruefe("Andere Abgrenzung wird neu gemessen", bis(10.0, || fertig(3)(&r.kugeln()) && a.abgrenzung(pet) != tomela::voi::Abgrenzung::Alles).await, &r.kugeln());
+    // Strecke im CT: 80 mm quer, auch in PET und Fusion zu sehen, nicht in der MIP
+    e.taste(gdk::Key::m).await;
+    let (o, t) = (stelle(0, [-20.0, 40.0, z(0)]), stelle(0, [60.0, 40.0, z(0)]));
+    e.ziehe(LINKS, o, (t.0 - o.0, t.1 - o.1)).await;
+    let l = a.strecken();
+    p.pruefe("Strecke im CT misst 80 mm", l.len() == 1 && (l[0].mm() - 80.0).abs() < 1.5, &l);
+    e.bewege(-10000.0, -10000.0).await;
+    warte(300).await;
+    foto(&f, bilder.as_ref(), "59-strecke-felder.png");
+    let gruen = |q: (f64, f64)| {
+        (-3..=3).any(|d| {
+            let [r, g, b] = farbpunkt(&f, (q.0, q.1 + d as f64));
+            g > 180 && g > r + 60 && g > b + 60
+        })
+    };
+    for (i, da) in [(0, true), (1, true), (2, true), (3, false)] {
+        p.pruefe(&format!("Strecke in Feld {i}: {da}"), gruen(stelle(i, [20.0, 40.0, z(0)])) == da, &farbpunkt(&f, stelle(i, [20.0, 40.0, z(0)])));
+    }
     // Entf löscht nur, was im Feld unter dem Zeiger zu sehen ist
     let o = stelle(1, [0.0, 0.0, z(1)]);
     e.zeige_auf(o.0, o.1).await;
     e.taste(gdk::Key::Delete).await;
     let n = r.kugeln();
-    p.pruefe("Entf löscht die Kugeln dieser Schicht, die andere bleibt", n.len() == 1 && (n[0].1.mitte[2] - 40.0).abs() < 4.0, &n);
+    p.pruefe("Entf löscht die Kugeln dieser Schicht, die andere bleibt", n.len() == 1 && (n[0].1.mitte[2] - 40.0).abs() < 4.0 && a.strecken().is_empty(), &n);
     // Dieselbe Kugel im Einzelbild
     aktion("win.anordnung", "");
     warte(500).await;
@@ -1198,9 +1223,15 @@ async fn ablauf_kugeln(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
         k.len() == 2 && (k[1].0.mitte[0] - 60.0).abs() < 1.5 && (k[1].0.mitte[1] - 40.0).abs() < 1.5 && matches!(&k[1].1, Some(Ok(m)) if nah(m.max, 1.0))
     };
     p.pruefe("Neue Kugel in der axialen Ebene: Gewebe", bis(10.0, zwei).await, &a.kugel_ergebnisse());
+    // Sagittale Strecke: 60 mm entlang der Längsachse
+    e.taste(gdk::Key::m).await;
+    let (von, nach) = (mstelle(2, [-50.0, 30.0, -20.0]), mstelle(2, [-50.0, 30.0, 40.0]));
+    e.ziehe(LINKS, von, (nach.0 - von.0, nach.1 - von.1)).await;
+    let l = a.strecken();
+    p.pruefe("Strecke sagittal 60 mm", l.len() == 1 && (l[0].mm() - 60.0).abs() < 1.5 && l[0].enden.iter().all(|e| (e[0] + 50.0).abs() < 2.5), &l);
     e.zeige_auf(o.0, o.1).await;
     e.taste(gdk::Key::Delete).await;
-    p.pruefe("Entf löscht, was in der Ebene zu sehen ist", a.kugeln_von(pet).is_empty(), &a.kugeln_von(pet));
+    p.pruefe("Entf löscht, was in der axialen Ebene zu sehen ist", a.kugeln_von(pet).is_empty() && a.strecken().len() == 1, &a.kugeln_von(pet));
 }
 
 /// Mehrere Felder im Gleichlauf: PET (3 mm), CT (5 mm), Lungenserie (1,5 mm, umgekehrte Folge) und ein fremdes Bezugssystem
