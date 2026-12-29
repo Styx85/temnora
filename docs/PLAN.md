@@ -9,11 +9,16 @@ eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 | Schritt | Inhalt | Stand |
 |---|---|---|
 | 1 Ansehen | Ordner öffnen, Serienliste, Blättern, Fenster, Zoom, Strecken | fertig |
-| 2 PACS | Studien suchen und laden: zuerst DICOMweb, dann klassisches DICOM; Zwischenspeicher | offen |
+| 2 PACS | Studien suchen und laden: zuerst DICOMweb, dann klassisches DICOM; Zwischenspeicher | begonnen (DICOMweb) |
+| 2a Werkzeuge für den Alltag | Flächen, Winkel, Drehen und Spiegeln, Film, alle DICOM-Felder | offen |
 | 2b Import und Senden | Bilder von CD, USB, Ordner, QR-Code übernehmen, Patientendaten zuordnen, ans PACS senden | offen |
 | 3 Vergleichen | mehrere Serien nebeneinander, nach Lage gekoppelt blättern, Referenzlinien | offen |
 | 4 MPR | axial, koronar, sagittal, schräg | offen |
 | 5 PET/CT | Überlagerung, SUV, MIP | offen |
+| 6 Ausgeben | Bilder, Film, Drucken, DICOM-Export, Anonymisieren | offen |
+| 7 3D und Spezielles | Volumendarstellung, Zeitkurven, DSA, Tomosynthese | offen |
+
+Einzelheiten stehen unter „Funktionen je Schritt“.
 
 ## Bildquellen
 Tomela ist in erster Linie ein Betrachter für PACS und hat **keine eigene Datenbank** (auch kein PostgreSQL).
@@ -28,6 +33,59 @@ Wer lokal ein Archiv will, nimmt Orthanc; das kann selbst PostgreSQL nutzen.
 - Zugangsdaten gehören in den Schlüsselbund des Betriebssystems, nie in Klartextdateien; TLS-Zertifikate werden geprüft
 - Getestet wird nur mit künstlichen oder öffentlichen, anonymisierten Bildern, nie gegen ein Klinik-PACS
 - Eine Liste „zuletzt geöffnet“ käme später höchstens als kleine SQLite-Datei
+
+## Funktionen je Schritt
+Die ersten fünf Werkzeuge in Schritt 2a sind fest gewünscht. Der Rest stammt aus einem Vergleich mit den
+Funktionslisten von RadiAnt; die Einordnung ist ein Vorschlag. Übernommen werden nur Funktionen und Bedienideen,
+nicht Name, Symbole, Texte oder Aussehen.
+
+### Schritt 2: PACS
+- Suche auch nach Modalität, Untersuchung, Auftragsnummer und Arzt; gespeicherte Suchen
+- Alle Studien eines Patienten; einzelne Serien laden; schon während des Ladens ansehen
+- Ladeliste mit Abbruch je Studie; Verbindungstest (bei klassischem DICOM C-ECHO)
+- Studien empfangen, die das PACS schickt (C-STORE-Empfänger), nur von erlaubten Gegenstellen
+
+### Schritt 2a: Werkzeuge für den Alltag
+Zuerst:
+1. Flächen messen (Ellipse, Rechteck): Mittelwert, Standardabweichung, Minimum, Maximum, Fläche
+2. Winkel messen
+3. Drehen und Spiegeln; Seitenangaben und Messungen gehen mit, mit Test
+4. Film: Serie oder Mehrbilddatei abspielen, Geschwindigkeit einstellbar oder aus der Datei
+5. Alle DICOM-Felder eines Bildes anzeigen, mit Suche
+
+Danach:
+- Messen: Kreis, offenes und geschlossenes Polygon, Cobb-Winkel, Abweichung, Verhältnis, Volumen aus
+  Ellipsoid oder Kugel, Pfeil und Freihand
+- Maßstab: Strecke von Hand kalibrieren, kalibrierte Ultraschallregionen, Vergrößerungsfaktor bei Röntgen
+- Darstellung: eigene Fenstervorgaben und genaue Eingabe, Schärfen und Glätten (im Bild gekennzeichnet),
+  Overlays, Vollbild, Sortierung der Serie wählbar
+- Bedienung: anpassbare Tasten, Touch-Gesten
+
+### Schritt 2b: Import
+Zusätzlich zum Abschnitt „Import und Senden“: ZIP auch mit Kennwort.
+
+### Schritt 3: Vergleichen
+- Serien gleicher Ebene automatisch koppeln, verschiedene Studien von Hand
+- 3D-Cursor, mehrere Fenster, mehrere Serien in einem Feld hintereinander
+
+### Schritt 4: MPR
+- Dicke Schichten mit MIP, MinIP oder Mittelwert; Schnittpunkt zwischen den Ansichten gekoppelt
+
+### Schritt 5: PET/CT
+- Überlagerung auch für andere Paare (z. B. T2 und DWI), Farbtabellen
+- SUVbw in Flächenmessung und Fenster, Fenstervorgaben für PET
+
+### Schritt 6: Ausgeben
+- PNG, JPEG, Film, Zwischenablage, Drucken, DICOM-Export
+- Anonymisieren nach PS3.15; Gesichter und eingebrannte Texte gesondert beachten, denn das Ändern der Kopfdaten entfernt sie nicht
+
+### Schritt 7: 3D und Spezielles
+- Volumendarstellung mit Schnittwerkzeug, STL-Export
+- Zeit-Intensitäts-Kurven, DSA mit Maske und Pixelverschiebung, Tomosynthese
+
+### Später entscheiden
+- Eigenes lokales Archiv mit Schlagwörtern (widerspricht bisher „keine eigene Datenbank“)
+- Viewer zum Mitbrennen auf CD, Aufruf über ein URL-Schema, viele maschinell übersetzte Sprachen
 
 ## Import und Senden (Schritt 2b)
 Fremde Aufnahmen übernehmen und unter dem richtigen Patienten ins eigene PACS geben.
@@ -64,7 +122,7 @@ und die Stelle im Code oder Test nennen (z. B. „PS3.3 C.7.6.2“).
 Bis dahin gilt: Nicht Unterstütztes wird mit Meldung abgelehnt, nie falsch oder stillschweigend unvollständig gezeigt.
 
 1. **Alle Bildformate:** Palettenfarben, 16-Bit-Farben, YBR 4:2:2, Modality-/VOI-Tabellen, alle üblichen Kompressionen
-   (JPEG, JPEG-LS, JPEG 2000, HTJ2K, RLE), Videos
+   (JPEG, JPEG-LS, JPEG 2000, HTJ2K, JPEG XL, RLE), Videos, auch seltene Zeichensätze
 2. **Alle Bildarten:** CT, MR, PET, NM (planar, dynamisch, SPECT), Röntgen, Mammographie, Ultraschall, Angiographie,
    Enhanced-/Multiframe-Objekte
 3. **Zusatzobjekte ansehen:** Segmentierungen, Strukturen und Dosis aus der Strahlentherapie, Presentation States,
@@ -77,6 +135,9 @@ Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Archivbetrieb, Arbeitsliste
 - Testbilder sind künstlich (`src/testdaten.rs`) oder öffentlich und anonymisiert. Nie echte Patientendaten ins Repo.
 - Alles, was Werte, Längen oder Seiten betrifft, braucht einen Test mit bekanntem Ergebnis.
 - Was nicht sicher richtig dargestellt werden kann, wird mit einer Meldung abgelehnt, nicht geraten.
+- Dateien und Antworten vom PACS gelten als nicht vertrauenswürdig (Vorschlag): Größen prüfen, kaputte Dateien und
+  JPEG-Daten automatisiert testen. Anlass: RadiAnt 2026.1 behob einen Absturz durch manipulierte JPEG-Daten
+  (CVE-2026-17264, laut Versionsseite des Herstellers).
 - Betriebssystemoffen (Linux, Windows, macOS), Linux/GNOME zuerst: keine Linux-Eigenheiten im Code (Pfade nur über `Path`, kein D-Bus,
   keine festen Verzeichnisse); neue Abhängigkeiten nur, wenn es sie für alle drei gibt. Was unvermeidbar
   systemabhängig ist, kommt in eine eigene Datei mit `cfg`.
@@ -89,7 +150,21 @@ Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Archivbetrieb, Arbeitsliste
 - `datenstrom.rs` Kopfdaten komprimierter Bilder gegen die DICOM-Felder prüfen
 - `tabelle.rs` Umrechnungs- und Kontrasttabellen, Farbpaletten
 - `lader.rs` Vorausladen in Arbeitsfäden, Speicher begrenzt auf 1,5 GB
+- `dicomweb.rs` Suchen und Laden aus dem PACS (nur lesend), `pacs.rs` der Dialog dazu
+- `zwischenspeicher.rs` Bilder aus dem PACS, beim Schließen gelöscht
+- `gegenstelle.rs` nachgebauter Server, nur für Tests
 - `ansicht.rs` Bildfläche, `hauptfenster.rs` Fenster, Liste, Aktionen
+
+## Stand PACS
+- Fertig: Studie nach Name, Patienten-ID oder Datum suchen, ganze Studie laden und anzeigen, nur lesend
+- **Offen: Test mit einem echten Orthanc.** Bisher lief alles nur gegen die eigene nachgebaute Gegenstelle auf
+  localhost. Die prüft das Verhalten von Tomela, nicht das eines echten PACS, und ersetzt diesen Test nicht.
+- Offen: Kennwort im Schlüsselbund (bisher jedes Mal eingeben), mehrere Server, Proxy (wird bisher bewusst ignoriert), einzelne Serien laden,
+  Bilder schon während des Ladens zeigen, C-FIND/C-MOVE für PACS ohne DICOMweb
+
+## Bedienungstest
+`cargo build --examples`, dann `tests/bedienung.sh`: echte Maus- und Tastaturereignisse in einer unsichtbaren,
+abgeschotteten GNOME-Sitzung (braucht `mutter` und `dbus-run-session`). Nur Linux.
 
 ## Windows
 Noch nie unter Windows gebaut oder gestartet. GTK4 und libadwaita gibt es dort über MSYS2 oder gvsbuild.
@@ -100,6 +175,7 @@ Vorbereitet (nur unter Linux geprüft): kein Konsolenfenster (`main.rs`), alle S
 
 ## Vor der Veröffentlichung
 - Name „Tomela“ bei DPMA und EUIPO direkt prüfen, auch ähnlich klingende Marken
+- Vorschlag: Lizenzen aller verwendeten Pakete automatisch auf Verträglichkeit mit der AGPL prüfen
 
 ## Bekannte Lücken
 - Abgelehnt mit Meldung: segmentierte Farbpaletten, YBR mit mehr als 8 Bit, YBR 4:2:0, Graustufenbilder mit Farbüberlagerung,

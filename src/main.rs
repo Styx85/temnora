@@ -4,6 +4,7 @@
 use adw::prelude::*;
 use gtk::{gio, glib};
 use tomela::hauptfenster::{APP_ID, Hauptfenster};
+use tomela::zwischenspeicher;
 
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
@@ -16,5 +17,9 @@ fn main() -> glib::ExitCode {
         h.fenster().present();
         h.lade(dateien.iter().filter_map(|f| f.path()).collect());
     });
-    app.run()
+    // Reste eines Absturzes enthalten Patientendaten: bei jedem Start entfernen, nicht erst beim nächsten PACS-Zugriff
+    std::thread::spawn(|| zwischenspeicher::raeume_auf(&tomela::pacs::wurzel()));
+    let ende = app.run();
+    zwischenspeicher::beende();
+    ende
 }

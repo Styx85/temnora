@@ -2,11 +2,13 @@
 use crate::ansicht::{Ansicht, Werkzeug};
 use crate::bild::Fenster;
 use crate::modell::{self, Serie};
+use crate::pacs::Pacs;
+use crate::zwischenspeicher::Ordner;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -41,6 +43,27 @@ struct Teile {
     serien: RefCell<Arc<Vec<Serie>>>,
     abbruch: RefCell<Arc<AtomicBool>>,
     lauf: Cell<u64>,
+    /// Bilder aus dem PACS; der Ordner verschwindet, sobald andere Bilder gezeigt werden
+    ordner: RefCell<Option<Ordner>>,
+    pacs: OnceCell<Pacs>,
+}
+
+pub fn unlesbar(dateien: usize) -> Option<String> {
+    let text = match dateien {
+        0 => return None,
+        1 => "1 Datei ist".into(),
+        n => format!("{n} Dateien sind"),
+    };
+    Some(format!("{text} unlesbar, Serien können unvollständig sein"))
+}
+
+/// Verweis, der das Fenster nicht am Leben hält
+pub struct Schwach(Weak<Teile>);
+
+impl Schwach {
+    pub fn stark(&self) -> Option<Hauptfenster> {
+        self.0.upgrade().map(Hauptfenster)
+    }
 }
 
 impl Hauptfenster {
@@ -94,6 +117,7 @@ impl Hauptfenster {
         let dat = gio::Menu::new();
         dat.append(Some("Ordner öffnen …"), Some("win.oeffnen"));
         dat.append(Some("Dateien öffnen …"), Some("win.dateien"));
+        dat.append(Some("Aus PACS öffnen …"), Some("win.pacs"));
         menue.append_section(None, &dat);
         let ans = gio::Menu::new();
         ans.append(Some("Einpassen"), Some("win.einpassen"));
@@ -142,6 +166,13 @@ impl Hauptfenster {
                 .action_name("win.oeffnen")
                 .build(),
         );
+        seitenkopf.pack_start(
+            &gtk::Button::builder()
+                .icon_name("tomela-pacs-symbolic")
+                .tooltip_text("Aus PACS öffnen (Strg+P)")
+                .action_name("win.pacs")
+                .build(),
+        );
         seite.add_top_bar(&seitenkopf);
         let teilung = adw::OverlaySplitView::builder()
             .sidebar(&seite)
@@ -182,14 +213,32 @@ impl Hauptfenster {
             serien: RefCell::default(),
             abbruch: RefCell::default(),
             lauf: Cell::default(),
+            ordner: RefCell::default(),
+            pacs: OnceCell::new(),
         }));
         h.0.fenster.add_action(&gio::PropertyAction::new("leiste", &teilung, "show-sidebar"));
         h.verbinde(app);
         h
     }
 
+    pub fn schwach(&self) -> Schwach {
+        Schwach(Rc::downgrade(&self.0))
+    }
+
+    pub fn pacs(&self) -> &Pacs {
+        self.0.pacs.get_or_init(|| Pacs::neu(self))
+    }
+
     pub fn fenster(&self) -> &adw::ApplicationWindow {
         &self.0.fenster
+    }
+
+    pub fn serien(&self) -> Arc<Vec<Serie>> {
+        self.0.serien.borrow().clone()
+    }
+
+    pub fn liste(&self) -> &gtk::ListBox {
+        &self.0.liste
     }
 
     pub fn ansicht(&self) -> &Ansicht {
@@ -225,6 +274,7 @@ impl Hauptfenster {
     fn verbinde(&self, app: &adw::Application) {
         self.aktion(app, "oeffnen", &["<Control>o"], |h| h.waehle(true));
         self.aktion(app, "dateien", &["<Control><Shift>o"], |h| h.waehle(false));
+        self.aktion(app, "pacs", &["<Control>p"], |h| h.pacs().zeige(&h.0.fenster));
         self.aktion(app, "einpassen", &["f"], |h| h.0.ansicht.einpassen());
         self.aktion(app, "umkehren", &["i"], |h| h.0.ansicht.umkehren());
         self.aktion(app, "messungen-loeschen", &["Delete"], |h| h.0.ansicht.loesche_messungen());
@@ -311,13 +361,19 @@ impl Hauptfenster {
         self.0.fenster.connect_close_request(move |_| {
             if let Some(t) = t.upgrade() {
                 t.abbruch.borrow().store(true, Ordering::Relaxed);
+                if let Some(p) = t.pacs.get() {
+                    p.beende();
+                }
             }
             glib::Propagation::Proceed
         });
         // Das Fenster hält seine Teile selbst am Leben
         let halten = RefCell::new(Some(self.0.clone()));
         self.0.fenster.connect_destroy(move |_| {
-            halten.take();
+            if let Some(t) = halten.take() {
+                // Patientendaten sofort entfernen, auch wenn noch jemand auf das Fenster verweist
+                t.ordner.take();
+            }
         });
     }
 
@@ -339,11 +395,26 @@ impl Hauptfenster {
         });
     }
 
-    pub fn lade(&self, pfade: Vec<PathBuf>) {
+    /// Studie aus dem Zwischenspeicher zeigen; der Ordner bleibt, solange ihre Bilder zu sehen sind.
+    pub fn zeige_studie(&self, serien: Vec<Serie>, ordner: Ordner, warnung: Option<String>) {
+        // Ein noch laufendes Einlesen darf diese Bilder nicht gleich wieder ersetzen
+        self.neuer_lauf();
+        if self.zeige(serien, warnung) {
+            // Erst jetzt den bisherigen Ordner freigeben: Bis hierher waren seine Bilder zu sehen
+            self.0.ordner.replace(Some(ordner));
+        }
+    }
+
+    fn neuer_lauf(&self) -> (u64, Arc<AtomicBool>) {
         let abbruch = Arc::new(AtomicBool::new(false));
         self.0.abbruch.replace(abbruch.clone()).store(true, Ordering::Relaxed);
-        let lauf = self.0.lauf.get() + 1;
-        self.0.lauf.set(lauf);
+        self.0.lauf.set(self.0.lauf.get() + 1);
+        self.0.balken.set_visible(false);
+        (self.0.lauf.get(), abbruch)
+    }
+
+    pub fn lade(&self, pfade: Vec<PathBuf>) {
+        let (lauf, abbruch) = self.neuer_lauf();
         self.0.balken.set_fraction(0.0);
         self.0.balken.set_visible(true);
         let (s, r) = async_channel::unbounded();
@@ -364,13 +435,10 @@ impl Hauptfenster {
                     Meldung::Stand(i, n) => t.balken.set_fraction(i as f64 / n.max(1) as f64),
                     Meldung::Fertig(serien, kaputt) => {
                         t.balken.set_visible(false);
-                        if kaputt > 0 {
-                            let text = if kaputt == 1 { "1 Datei ist".into() } else { format!("{kaputt} Dateien sind") };
-                            let h = adw::Toast::new(&format!("{text} unlesbar – Serien können unvollständig sein"));
-                            h.set_timeout(0);
-                            t.hinweise.add_toast(h);
+                        let h = Hauptfenster(t);
+                        if h.zeige(serien, unlesbar(kaputt)) {
+                            h.0.ordner.take();
                         }
-                        Hauptfenster(t).zeige(serien);
                         return;
                     }
                 }
@@ -378,11 +446,12 @@ impl Hauptfenster {
         });
     }
 
-    fn zeige(&self, serien: Vec<Serie>) {
+    /// false: nichts zu zeigen, die bisherigen Bilder bleiben
+    fn zeige(&self, serien: Vec<Serie>, warnung: Option<String>) -> bool {
         let t = &self.0;
         if serien.is_empty() {
             t.hinweise.add_toast(adw::Toast::new("Keine DICOM-Bilder gefunden"));
-            return;
+            return false;
         }
         let serien = Arc::new(serien);
         t.liste.remove_all();
@@ -397,10 +466,12 @@ impl Hauptfenster {
             let neu = vor.is_none_or(|v| fuer_kopf.get(v.index() as usize).is_none_or(|v| v.studie_uid != s.studie_uid));
             z.set_header(neu.then(|| studienkopf(s)).as_ref());
         });
+        t.ansicht.setze_warnung(warnung);
         t.ansicht.setze_serien(serien);
         t.stapel.set_visible_child_name("bild");
         t.liste.select_row(t.liste.row_at_index(0).as_ref());
         t.ansicht.grab_focus();
+        true
     }
 
     fn info(&self) {

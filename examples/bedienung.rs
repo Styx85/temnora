@@ -1,0 +1,315 @@
+//! Bedienungstest mit echten Maus- und Tastaturereignissen: `bedienung ORDNER [BILDER]`.
+//! Nur in einer isolierten Sitzung (`mutter --headless`), siehe docs/PLAN.md: Er steuert den Mauszeiger über Mutter.
+//! ORDNER enthält die Testbilder aus `testdaten`; nach BILDER kommen Bildschirmfotos.
+use adw::prelude::*;
+use gtk::glib::translate::IntoGlib;
+use gtk::{gdk, gio, glib};
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+use tomela::ansicht::Zustand;
+use tomela::gegenstelle::{Verhalten, starte};
+use tomela::hauptfenster::Hauptfenster;
+
+const LINKS: i32 = 0x110;
+const RECHTS: i32 = 0x111;
+const MITTE: i32 = 0x112;
+
+struct Eingabe {
+    bus: gio::DBusConnection,
+    sitzung: String,
+}
+
+async fn warte(ms: u64) {
+    glib::timeout_future(Duration::from_millis(ms)).await;
+}
+
+impl Eingabe {
+    fn neu() -> Self {
+        let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).expect("Sitzungsbus");
+        let name = "org.gnome.Mutter.RemoteDesktop";
+        let r = bus
+            .call_sync(Some(name), "/org/gnome/Mutter/RemoteDesktop", name, "CreateSession", None, None, gio::DBusCallFlags::NONE, 5000, gio::Cancellable::NONE)
+            .expect("Mutter-Fernsteuerung");
+        let sitzung = r.child_value(0).str().expect("Pfad").to_string();
+        let e = Eingabe { bus, sitzung };
+        e.rufe("Start", None);
+        e
+    }
+
+    fn rufe(&self, was: &str, p: Option<glib::Variant>) {
+        self.bus
+            .call_sync(Some("org.gnome.Mutter.RemoteDesktop"), &self.sitzung, "org.gnome.Mutter.RemoteDesktop.Session", was, p.as_ref(), None, gio::DBusCallFlags::NONE, 5000, gio::Cancellable::NONE)
+            .unwrap_or_else(|e| panic!("{was}: {e}"));
+    }
+
+    async fn bewege(&self, dx: f64, dy: f64) {
+        self.rufe("NotifyPointerMotionRelative", Some((dx, dy).to_variant()));
+        warte(25).await;
+    }
+
+    /// Fenster ist im Vollbild, also sind Fenster- und Bildschirmkoordinaten gleich
+    async fn zeige_auf(&self, x: f64, y: f64) {
+        self.bewege(-10000.0, -10000.0).await;
+        self.bewege(x, y).await;
+    }
+
+    async fn knopf(&self, k: i32, an: bool) {
+        self.rufe("NotifyPointerButton", Some((k, an).to_variant()));
+        warte(40).await;
+    }
+
+    async fn klick(&self, x: f64, y: f64) {
+        self.zeige_auf(x, y).await;
+        self.knopf(LINKS, true).await;
+        self.knopf(LINKS, false).await;
+        warte(250).await;
+    }
+
+    async fn ziehe(&self, k: i32, von: (f64, f64), um: (f64, f64)) {
+        self.zeige_auf(von.0, von.1).await;
+        self.knopf(k, true).await;
+        for _ in 0..10 {
+            self.bewege(um.0 / 10.0, um.1 / 10.0).await;
+        }
+        self.knopf(k, false).await;
+        warte(200).await;
+    }
+
+    async fn rad(&self, schritte: i32) {
+        for _ in 0..schritte.abs() {
+            self.rufe("NotifyPointerAxisDiscrete", Some((0u32, schritte.signum()).to_variant()));
+            warte(40).await;
+        }
+        warte(250).await;
+    }
+
+    fn taste_roh(&self, k: gdk::Key, an: bool) {
+        self.rufe("NotifyKeyboardKeysym", Some((k.into_glib(), an).to_variant()));
+    }
+
+    async fn taste(&self, k: gdk::Key) {
+        self.taste_roh(k, true);
+        warte(30).await;
+        self.taste_roh(k, false);
+        warte(200).await;
+    }
+
+    async fn mit_strg(&self, k: gdk::Key) {
+        self.taste_roh(gdk::Key::Control_L, true);
+        warte(30).await;
+        self.taste(k).await;
+        self.taste_roh(gdk::Key::Control_L, false);
+        warte(200).await;
+    }
+}
+
+struct Pruefer {
+    gut: Cell<u32>,
+    schlecht: Cell<u32>,
+}
+
+impl Pruefer {
+    fn pruefe(&self, was: &str, ok: bool, z: &impl std::fmt::Debug) {
+        if ok {
+            self.gut.set(self.gut.get() + 1);
+            println!("ok      {was}");
+        } else {
+            self.schlecht.set(self.schlecht.get() + 1);
+            println!("FEHLER  {was}: {z:?}");
+        }
+    }
+}
+
+fn mitte(w: &impl IsA<gtk::Widget>, f: &impl IsA<gtk::Widget>) -> (f64, f64) {
+    let p = w.compute_point(f, &gtk::graphene::Point::new(w.width() as f32 / 2.0, w.height() as f32 / 2.0)).expect("im Fenster");
+    (p.x() as f64, p.y() as f64)
+}
+
+fn foto(f: &adw::ApplicationWindow, ordner: Option<&PathBuf>, name: &str) {
+    let Some(o) = ordner else { return };
+    let s = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(f)).snapshot(&s, f.width() as f64, f.height() as f64);
+    if let (Some(n), Some(r)) = (s.to_node(), f.renderer()) {
+        r.render_texture(n, None).save_to_png(o.join(name)).expect("PNG schreiben");
+    }
+}
+
+async fn bis(sek: f64, f: impl Fn() -> bool) -> bool {
+    for _ in 0..(sek * 20.0) as u32 {
+        if f() {
+            return true;
+        }
+        warte(50).await;
+    }
+    f()
+}
+
+fn cache_ordner() -> usize {
+    std::fs::read_dir(glib::user_cache_dir().join("tomela/pacs")).map_or(0, |d| d.count())
+}
+
+async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<Pruefer>) {
+    let f = h.fenster().clone();
+    let a = h.ansicht().clone();
+    let z = || a.zustand();
+    let geladen = || z().gezeigt == Some(z().index);
+    p.pruefe("Bilder laden", bis(20.0, || h.serien().len() == 4 && geladen()).await, &h.serien().len());
+    warte(500).await;
+    let e = Eingabe::neu();
+    // Mutter meldet die virtuelle Tastatur erst mit der ersten Taste an, diese geht verloren
+    e.taste(gdk::Key::Shift_L).await;
+    warte(300).await;
+    let m = mitte(&a, &f);
+    let start: Zustand = z();
+    e.klick(m.0, m.1).await;
+
+    // Blättern
+    e.rad(3).await;
+    p.pruefe("Mausrad nach unten: 3 Bilder weiter", z().index == start.index + 3, &z().index);
+    e.rad(-5).await;
+    p.pruefe("Mausrad nach oben: 5 zurück", z().index == start.index - 2, &z().index);
+    e.taste(gdk::Key::Down).await;
+    p.pruefe("Pfeil ab: 1 weiter", z().index == start.index - 1, &z().index);
+    e.taste(gdk::Key::Page_Down).await;
+    p.pruefe("Bild ab: 10 weiter", z().index == start.index + 9, &z().index);
+    e.taste(gdk::Key::Home).await;
+    p.pruefe("Pos1: erstes Bild", z().index == 0 && bis(3.0, geladen).await, &z());
+    e.rad(-2).await;
+    p.pruefe("Am Anfang bleibt es stehen", z().index == 0, &z().index);
+
+    // Fenster
+    let w = |z: Zustand| z.fenster.map_or((f64::NAN, f64::NAN), |f| (f.mitte, f.breite));
+    p.pruefe("Fenster der Datei 40/400", w(z()) == (40.0, 400.0), &w(z()));
+    e.ziehe(LINKS, m, (100.0, 0.0)).await;
+    p.pruefe("Ziehen nach rechts: breiter, Mitte bleibt", w(z()).1 > 500.0 && (w(z()).0 - 40.0).abs() < 1.0, &w(z()));
+    let vor = w(z());
+    e.ziehe(LINKS, m, (0.0, -100.0)).await;
+    p.pruefe("Ziehen nach oben: Mitte kleiner, also heller", w(z()).0 < vor.0 - 50.0 && (w(z()).1 - vor.1).abs() < 1.0, &w(z()));
+    e.taste(gdk::Key::_2).await;
+    p.pruefe("Taste 2: Lungenfenster", w(z()) == (-600.0, 1500.0), &w(z()));
+    e.taste(gdk::Key::_0).await;
+    p.pruefe("Taste 0: Vorgabe der Datei", w(z()) == (40.0, 400.0), &w(z()));
+
+    // Zoom und Verschieben
+    e.ziehe(RECHTS, m, (0.0, -100.0)).await;
+    let gross = z().zoom;
+    p.pruefe("Rechts nach oben ziehen: größer", gross > 1.5, &gross);
+    e.ziehe(MITTE, m, (60.0, 30.0)).await;
+    let v = z().versatz;
+    p.pruefe("Mittlere Taste verschiebt um 60/30", (v.0 - 60.0).abs() < 2.0 && (v.1 - 30.0).abs() < 2.0, &v);
+    e.taste(gdk::Key::f).await;
+    p.pruefe("F passt ein", z().zoom == 1.0 && z().versatz == (0.0, 0.0), &z());
+    e.zeige_auf(m.0, m.1).await;
+    e.taste_roh(gdk::Key::Control_L, true);
+    warte(50).await;
+    let i = z().index;
+    e.rad(-2).await;
+    e.taste_roh(gdk::Key::Control_L, false);
+    warte(100).await;
+    p.pruefe("Strg+Mausrad zoomt und blättert nicht", z().zoom > 1.05 && z().index == i, &(z().zoom, z().index));
+    e.taste(gdk::Key::f).await;
+    e.taste(gdk::Key::v).await;
+    e.ziehe(LINKS, m, (40.0, 0.0)).await;
+    p.pruefe("V: linke Taste verschiebt", (z().versatz.0 - 40.0).abs() < 2.0 && w(z()) == (40.0, 400.0), &z());
+    e.taste(gdk::Key::f).await;
+
+    // Messen: 128 Bildpunkte zu 0,78125 mm sind 100 mm
+    e.taste(gdk::Key::m).await;
+    let auf = |b: (f64, f64)| {
+        let q = a.auf_flaeche(b).expect("Bild da");
+        let o = a.compute_point(&f, &gtk::graphene::Point::new(q.0 as f32, q.1 as f32)).expect("im Fenster");
+        (o.x() as f64, o.y() as f64)
+    };
+    let (s, t) = (auf((192.0, 256.0)), auf((320.0, 256.0)));
+    e.ziehe(LINKS, s, (t.0 - s.0, t.1 - s.1)).await;
+    let l = z().messungen;
+    p.pruefe("Gemessene Strecke 100 mm", l.len() == 1 && (l[0].0 - 100.0).abs() < 1.5 && l[0].1 == "mm", &l);
+    foto(&f, bilder.as_ref(), "1-messen.png");
+    e.taste(gdk::Key::Delete).await;
+    p.pruefe("Entf löscht die Messung", z().messungen.is_empty(), &z().messungen);
+    e.taste(gdk::Key::w).await;
+    e.taste(gdk::Key::i).await;
+    p.pruefe("I kehrt um", z().umkehren, &z().umkehren);
+    e.taste(gdk::Key::i).await;
+
+    // Serie in der Liste wählen
+    let r = h.liste().row_at_index(2).expect("dritte Serie");
+    let o = mitte(&r, &f);
+    e.klick(o.0, o.1).await;
+    p.pruefe("Klick in die Liste zeigt den Thorax", z().serie == Some(2) && bis(5.0, geladen).await && z().fehler.is_none(), &z());
+    p.pruefe("Kontrast nach Datei", z().fenster.is_none(), &z().fenster);
+    e.ziehe(LINKS, m, (30.0, 0.0)).await;
+    p.pruefe("Eigenes Fenster statt Kontrasttabelle", z().fenster.is_some(), &z().fenster);
+    e.taste(gdk::Key::_0).await;
+    p.pruefe("Taste 0: wieder nach Datei", z().fenster.is_none(), &z().fenster);
+    foto(&f, bilder.as_ref(), "2-thorax.png");
+
+    // PACS
+    let kennwort = "nur-zum-testen";
+    let g = starte(&daten, Verhalten { anmeldung: Some(("test".into(), kennwort.into())), ..Verhalten::default() }).expect("Gegenstelle");
+    e.mit_strg(gdk::Key::p).await;
+    warte(600).await;
+    let d = h.pacs().teile();
+    d.adresse.set_text(&g.adresse);
+    d.benutzer.set_text("test");
+    d.kennwort.set_text("falsch");
+    d.name.grab_focus();
+    for k in [gdk::Key::m, gdk::Key::u, gdk::Key::s, gdk::Key::t] {
+        e.taste(k).await;
+    }
+    p.pruefe("Tasten landen im Suchfeld", d.name.text() == "must", &d.name.text());
+    e.taste(gdk::Key::Return).await;
+    p.pruefe("Falsches Kennwort wird gemeldet", bis(5.0, || d.meldung.text().contains("Anmeldung")).await, &d.meldung.text());
+    d.kennwort.set_text(kennwort);
+    let o = mitte(&d.suchen, &f);
+    e.klick(o.0, o.1).await;
+    p.pruefe("Suche findet eine Studie", bis(5.0, || d.meldung.text() == "1 Studie").await, &d.meldung.text());
+    warte(400).await;
+    foto(&f, bilder.as_ref(), "3-pacs.png");
+    let ini = std::fs::read_to_string(glib::user_config_dir().join("tomela/pacs.ini")).unwrap_or_default();
+    p.pruefe("Adresse gespeichert, Kennwort nicht", ini.contains(&g.adresse) && !ini.contains(kennwort), &"pacs.ini");
+    let vorher = h.serien();
+    let r = d.ergebnis.row_at_index(0).expect("Treffer");
+    r.grab_focus();
+    warte(400).await;
+    let o = mitte(&r, &f);
+    e.klick(o.0, o.1).await;
+    let neu = bis(30.0, || !std::sync::Arc::ptr_eq(&vorher, &h.serien())).await;
+    let n: Vec<_> = h.serien().iter().map(|s| s.bilder.len()).collect();
+    p.pruefe("Studie aus dem PACS vollständig geladen", neu && n == [60, 30, 1, 1], &n);
+    p.pruefe("Erstes Bild erscheint", bis(10.0, geladen).await && z().fehler.is_none(), &z());
+    p.pruefe("Keine Warnung bei vollständiger Studie", z().warnung.is_none(), &z().warnung);
+    p.pruefe("Ein Ordner im Zwischenspeicher", cache_ordner() == 1, &cache_ordner());
+    warte(600).await;
+    foto(&f, bilder.as_ref(), "4-aus-pacs.png");
+    let vorher = h.serien();
+    h.lade(vec![daten]);
+    bis(20.0, || !std::sync::Arc::ptr_eq(&vorher, &h.serien())).await;
+    p.pruefe("Zwischenspeicher nach Wechsel leer", bis(3.0, || cache_ordner() == 0).await, &cache_ordner());
+}
+
+fn main() -> glib::ExitCode {
+    let a: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    // Schutz: nie in der echten Sitzung den Mauszeiger übernehmen
+    assert!(std::env::var("TOMELA_ISOLIERT").is_ok_and(|v| v == "ja"), "Nur in einer isolierten Sitzung starten (TOMELA_ISOLIERT=ja)");
+    assert!(a.first().is_some_and(|p| Path::new(p).is_dir()), "Ordner mit Testbildern angeben");
+    let app = adw::Application::builder().application_id("io.github.Styx85.TomelaTest").flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    let p = Rc::new(Pruefer { gut: Cell::new(0), schlecht: Cell::new(0) });
+    let q = p.clone();
+    app.connect_activate(move |app| {
+        let h = Hauptfenster::neu(app);
+        h.fenster().fullscreen();
+        h.fenster().present();
+        h.lade(vec![a[0].clone()]);
+        let (app, a, q) = (app.clone(), a.clone(), q.clone());
+        glib::spawn_future_local(async move {
+            ablauf(h, a[0].clone(), a.get(1).cloned(), q).await;
+            app.quit();
+        });
+    });
+    app.run_with_args::<&str>(&[]);
+    println!("{} gut, {} schlecht", p.gut.get(), p.schlecht.get());
+    if p.schlecht.get() == 0 && p.gut.get() > 0 { glib::ExitCode::SUCCESS } else { glib::ExitCode::FAILURE }
+}

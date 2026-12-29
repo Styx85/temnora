@@ -31,6 +31,8 @@ pub struct Innen {
     /// Bild, zu dem `bild` und `textur` gehören
     gezeigt: Cell<Option<Schluessel>>,
     fehler: RefCell<Option<String>>,
+    /// Gilt für alles Geladene, z. B. fehlende Bilder; steht immer im Bild
+    warnung: RefCell<Option<String>>,
     textur: RefCell<Option<gdk::Texture>>,
     /// Vom Benutzer eingestelltes Fenster, gilt für die ganze Serie
     eigenes: Cell<Option<Fenster>>,
@@ -60,6 +62,7 @@ impl Default for Innen {
             bild: RefCell::default(),
             gezeigt: Cell::default(),
             fehler: RefCell::default(),
+            warnung: RefCell::default(),
             textur: RefCell::default(),
             eigenes: Cell::default(),
             berechnet: Cell::default(),
@@ -271,10 +274,10 @@ impl Innen {
             self.text(s, e, 0.5, 0.5, &gdk::RGBA::new(1.0, 0.6, 0.5, 1.0));
         }
         // Einschränkungen stehen immer im Bild, auch ohne Beschriftung
-        if let Some(b) = self.bild.borrow().as_ref()
-            && !b.hinweise.is_empty()
-        {
-            self.text(s, &b.hinweise.join("\n"), 0.5, 0.93, &gdk::RGBA::new(1.0, 0.7, 0.3, 1.0));
+        let mut zeilen: Vec<String> = self.warnung.borrow().iter().cloned().collect();
+        zeilen.extend(self.bild.borrow().iter().flat_map(|b| b.hinweise.iter().map(|h| h.to_string())));
+        if !zeilen.is_empty() {
+            self.text(s, &zeilen.join("\n"), 0.5, 0.93, &gdk::RGBA::new(1.0, 0.7, 0.3, 1.0));
         }
         if self.beschriftung.get() && self.serie.get().is_some() {
             self.zeichne_texte(s);
@@ -409,7 +412,55 @@ fn zahl(v: f64) -> String {
     komma(v, if b >= 100.0 || v == v.round() { 0 } else if b >= 1.0 { 1 } else { (2.0 - b.log10().floor()) as usize })
 }
 
+/// Momentaufnahme für Oberflächentests
+#[derive(Debug, Clone, PartialEq)]
+pub struct Zustand {
+    pub serie: Option<usize>,
+    pub index: usize,
+    /// Nummer des sichtbaren Bildes; weicht beim Laden kurz von `index` ab
+    pub gezeigt: Option<usize>,
+    pub fenster: Option<Fenster>,
+    pub zoom: f64,
+    pub versatz: Punkt,
+    pub umkehren: bool,
+    /// Länge jeder Messung im sichtbaren Bild
+    pub messungen: Vec<(f64, &'static str)>,
+    pub fehler: Option<String>,
+    pub warnung: Option<String>,
+}
+
 impl Ansicht {
+    pub fn zustand(&self) -> Zustand {
+        let i = self.imp();
+        let bild = i.bild.borrow();
+        let m = i.messungen.borrow();
+        let m = i.gezeigt.get().and_then(|k| m.get(&k));
+        Zustand {
+            serie: i.serie.get(),
+            index: i.index.get(),
+            gezeigt: i.gezeigt.get().map(|k| k.1),
+            fenster: i.fenster(),
+            zoom: i.zoom.get(),
+            versatz: i.versatz.get(),
+            umkehren: i.umkehren.get(),
+            messungen: bild.as_ref().map(|b| m.into_iter().flatten().map(|(a, e)| b.strecke(*a, *e)).collect()).unwrap_or_default(),
+            fehler: i.fehler.borrow().clone(),
+            warnung: i.warnung.borrow().clone(),
+        }
+    }
+
+    /// Bildkoordinate → Stelle auf der Bildfläche
+    pub fn auf_flaeche(&self, p: Punkt) -> Option<Punkt> {
+        let (l, o, sx, sy) = self.imp().abbildung()?;
+        Some((l + p.0 * sx, o + p.1 * sy))
+    }
+
+    /// Vor `setze_serien` aufrufen, damit eine alte Warnung nie über neuen Bildern steht
+    pub fn setze_warnung(&self, w: Option<String>) {
+        self.imp().warnung.replace(w);
+        self.queue_draw();
+    }
+
     pub fn setze_serien(&self, serien: Arc<Vec<Serie>>) {
         let i = self.imp();
         i.vorschau_offen.replace((0..serien.len()).collect());
