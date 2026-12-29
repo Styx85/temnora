@@ -195,7 +195,7 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
   Deutschen Röntgengesellschaft, Low-Dose-Volumen-HRCT 05.2020
   (https://gvs.bgetem.de/formulare/informationen-fuer-den-arzt/204); Leber 30/150, Knochen 400/1800, Gefäße 200/600 und
   Gehirn 40/80 nach https://radiopaedia.org/articles/windowing-ct; Weichteil 40/400 als üblicher Wert
-- Farbtabellen (`src/farbtabellen.rs`) unverändert aus DICOM PS3.6, Anhang B.1. Die beiden „Regenbogen“ und „Gleichmäßig“
+- Farbtabellen (`src/farbtabellen.rs`) unverändert aus DICOM PS3.6, Anhang B.1. Die drei „Regenbogen“ und „Gleichmäßig“
   (in CIELAB gerechnet) sind keine Norm, sondern eigene Festlegungen und heißen nach ihren Enden
 - Farbtabelle auch im Einzelbild und in den drei Ebenen, für PET und SPECT; CT bleibt grau
 
