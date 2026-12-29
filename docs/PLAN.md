@@ -131,6 +131,9 @@ es zusammengehört: injizierte Aktivität in MBq, Restaktivität der Spritze mit
   über zwei Betten. Danach Gegenprüfung
 
 ### Schritt 4: MPR
+Stand: Rechenkern fertig (`mpr.rs`), Oberfläche in Arbeit. Am echten Fall gegen die Rekonstruktionen des Geräts geprüft:
+Seiten und Richtungen gleich, in der Bildebene kein Versatz über 0,25 mm. Quer zur Schicht liegt das Gerät rund 1 mm
+daneben, vermutlich gibt es den Rand statt der Mitte seiner Schicht an.
 - Dicke Schichten mit MIP, MinIP oder Mittelwert; Schnittpunkt zwischen den Ansichten gekoppelt
 
 ### Schritt 5: PET/CT-Überlagerung
@@ -456,6 +459,7 @@ Immer selbst schreiben: SUV, SUVpeak, MTV/TLG, Fusion.
 - `suv.rs` Faktor von Messwert zu SUVbw je Bild, `voi.rs` Messen in der Kugel
 - `eigene.rs` eigene Angaben und Nuklidtabelle, `angaben.rs` der Dialog dazu
 - `zahlen.rs` Zahlen lesen und schreiben nach Ländereinstellung, für alle Eingaben
+- `mpr.rs` Schnitte in beliebiger Lage und Dicke durch ein Volumen, Ergebnis sind Messwerte
 - `lader.rs` Vorausladen in Arbeitsfäden, Speicher begrenzt auf 1,5 GB
 - `dicomweb.rs` Suchen und Laden aus dem PACS (nur lesend), `pacs.rs` der Dialog dazu
 - `zwischenspeicher.rs` Bilder aus dem PACS, beim Schließen gelöscht
