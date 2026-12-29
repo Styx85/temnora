@@ -55,6 +55,8 @@ fn linien(i: usize) -> [usize; 2] {
 struct Feld {
     bild: RefCell<Option<(Schnitt, Vec<f32>)>>,
     textur: RefCell<Option<gdk::Texture>>,
+    /// Um so viel feiner ist `textur` gerechnet
+    feinheit: Cell<usize>,
     /// Dieser Schnitt wird gerade gerechnet
     rechnet: Cell<Option<Schnitt>>,
     /// Seit wann das Bild nicht mehr zum gewählten Punkt passt
@@ -66,7 +68,7 @@ struct Feld {
 
 impl Default for Feld {
     fn default() -> Self {
-        Feld { bild: RefCell::default(), textur: RefCell::default(), rechnet: Cell::default(), veraltet: Cell::default(), abbruch: RefCell::default(), zoom: Cell::new(1.0), versatz: Cell::default() }
+        Feld { bild: RefCell::default(), textur: RefCell::default(), feinheit: Cell::new(1), rechnet: Cell::default(), veraltet: Cell::default(), abbruch: RefCell::default(), zoom: Cell::new(1.0), versatz: Cell::default() }
     }
 }
 
@@ -456,18 +458,23 @@ impl Innen {
             }
             return;
         };
+        let (l, ob, je) = self.abbildung(i, schnitt);
+        let weich = q.zeigt_weich();
+        let k = if weich { crate::farbe::feinheit(je * schnitt.punkt[0], schnitt.masse) } else { 1 };
+        if feld.feinheit.replace(k) != k {
+            feld.textur.replace(None);
+        }
         let t = feld
             .textur
             .borrow_mut()
             .get_or_insert_with(|| {
                 let [b, h] = schnitt.masse;
-                let g = glib::Bytes::from_owned(grau(werte, fenster, dunkelt));
-                gdk::MemoryTexture::new(b as i32, h as i32, gdk::MemoryFormat::G8, &g, b).upcast()
+                let g = glib::Bytes::from_owned(crate::farbe::verfeinere_grau(grau(werte, fenster, dunkelt), [b, h], k));
+                gdk::MemoryTexture::new((b * k) as i32, (h * k) as i32, gdk::MemoryFormat::G8, &g, b * k).upcast()
             })
             .clone();
-        let (l, ob, je) = self.abbildung(i, schnitt);
         let (bw, bh) = (schnitt.masse[0] as f64 * schnitt.punkt[0] * je, schnitt.masse[1] as f64 * schnitt.punkt[1] * je);
-        let filter = if je * schnitt.punkt[0] > 8.0 { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
+        let filter = if je * schnitt.punkt[0] > 8.0 && !weich { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
         s.append_scaled_texture(&t, filter, &graphene::Rect::new(l as f32, ob as f32, bw as f32, bh as f32));
 
         // Linien der beiden anderen Ebenen, in der Mitte offen, damit sie den Befund nicht verdecken

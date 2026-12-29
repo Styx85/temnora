@@ -181,6 +181,8 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
 - PET und andere Bilder der Nuklearmedizin (NM): Mit der Maus wandert nur die obere Grenze, die untere bleibt auf 0 oder
   auf dem Wert, der von Hand eingegeben wurde (H)
 - F5 bis F8 schalten feste Fenster: im CT Weichteil, Lunge, Knochen, Leber, im PET SUV 0 bis 3, 5, 10, 15
+- PET und NM werden für die Anzeige weich vergrößert (N schaltet um): kubisch in den Messwerten, vor dem Einfärben, nie über
+  oder unter die benachbarten Messpunkte. Zeigerwert und Messungen kommen weiter aus den Messpunkten
 - Doppelklick zeigt ein Feld allein auf dem ganzen Monitor, der nächste (oder Esc) stellt alles wieder her
 - CT-Fenster (`bild::CT_FENSTER`), genormt ist keines. Lunge -450/1600 und Mediastinum 45/400 nach der AG DRauE der
   Deutschen Röntgengesellschaft, Low-Dose-Volumen-HRCT 05.2020

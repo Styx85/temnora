@@ -310,6 +310,7 @@ impl Hauptfenster {
         ans.append(Some("Angaben zur PET-Serie …"), Some("win.pet-angaben"));
         ans.append(Some("Aufnahme der PET-Serie …"), Some("win.pet-aufnahme"));
         ans.append(Some("Beschriftung"), Some("win.beschriftung"));
+        ans.append(Some("PET und SPECT weich vergrößern (N)"), Some("win.weich"));
         ans.append(Some("Patientendaten im Bild"), Some("win.patient"));
         menue.append_section(None, &ans);
         let anordnungen = gio::Menu::new();
@@ -653,12 +654,16 @@ impl Hauptfenster {
         self.aktion(app, "info", &[], |h| h.info());
         self.aktion(app, "schliessen", &["<Control>w"], |h| h.0.fenster.close());
         self.schalter(app, "beschriftung", &["t"], |a, an| a.setze_beschriftung(an));
+        self.schalter(app, "weich", &["n"], |a, an| a.setze_weich(an));
         self.schalter(app, "patient", &["p"], |a, an| a.setze_patient(an));
 
         let w = gio::SimpleAction::new_stateful("werkzeug", Some(glib::VariantTy::STRING), &"fenstern".to_variant());
         let s = self.0.ansicht.downgrade();
         w.connect_activate(move |a, p| {
             let (Some(p), Some(s)) = (p, s.upgrade()) else { return };
+            // Dieselbe Taste noch einmal führt zurück zum Fenstern
+            let zurueck = "fenstern".to_variant();
+            let p = if a.state().as_ref() == Some(p) { &zurueck } else { p };
             a.set_state(p);
             s.setze_werkzeug(match p.str() {
                 Some("messen") => Werkzeug::Messen,

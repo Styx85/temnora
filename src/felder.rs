@@ -5,7 +5,7 @@ use crate::ansicht::{Ansicht, GEAENDERT, PET_FENSTER, Werkzeug, komma, schrift, 
 use crate::bild::{CT_FENSTER, Fenster, nuklear};
 use crate::grenzen::Grenzen;
 use crate::eigene::Eigene;
-use crate::farbe::{Farbe, faerbe};
+use crate::farbe::{Farbe, faerbe, feinheit, verfeinere};
 use crate::geometrie::{Lage, V3, kreuz, skalar};
 use crate::mip;
 use crate::modell::Serie;
@@ -68,6 +68,8 @@ struct Inhalt {
     /// Nur bei der MIP: woher jeder Bildpunkt stammt
     stellen: RefCell<Vec<u32>>,
     textur: RefCell<Option<gdk::Texture>>,
+    /// Um so viel feiner ist `textur` gerechnet
+    feinheit: Cell<usize>,
 }
 
 impl Inhalt {
@@ -86,6 +88,7 @@ impl Inhalt {
             bild: RefCell::default(),
             stellen: RefCell::default(),
             textur: RefCell::default(),
+            feinheit: Cell::new(1),
         }
     }
 
@@ -868,19 +871,25 @@ impl Innen {
         for inhalt in f.inhalte() {
             let bild = inhalt.bild.borrow();
             let (Some((schnitt, werte)), Some((fe, _)), Some((_, je))) = (bild.as_ref(), self.fenster(f, inhalt), self.ausschnitt(i)) else { continue };
+            // Das grobe Raster von PET und SPECT stört nur; verfeinert wird vor dem Einfärben, sonst entstünden falsche Farben
+            let weich = q.weich() && nuklear(&modalitaet(&self.serien.borrow(), inhalt));
+            let k = if weich { feinheit(je * schnitt.punkt[0], schnitt.masse) } else { 1 };
+            if inhalt.feinheit.replace(k) != k {
+                inhalt.textur.replace(None);
+            }
             let t = inhalt
                 .textur
                 .borrow_mut()
                 .get_or_insert_with(|| {
                     let [b, h] = schnitt.masse;
-                    let g = glib::Bytes::from_owned(faerbe(werte, fe, inhalt.dunkelt(), inhalt.farbe.get(), inhalt.ueberlagert));
-                    gdk::MemoryTexture::new(b as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &g, b * 4).upcast()
+                    let g = glib::Bytes::from_owned(faerbe(&verfeinere(werte, [b, h], k), fe, inhalt.dunkelt(), inhalt.farbe.get(), inhalt.ueberlagert));
+                    gdk::MemoryTexture::new((b * k) as i32, (h * k) as i32, gdk::MemoryFormat::R8g8b8a8, &g, b * k * 4).upcast()
                 })
                 .clone();
             // Lage aus dem Ort im Patienten: So liegen verschieden große Bildfelder richtig zueinander
             if let Some((l, ob)) = self.auf_flaeche(i, schnitt.ort_von(-0.5, -0.5)) {
                 let (bw, bh) = (schnitt.masse[0] as f64 * schnitt.punkt[0] * je, schnitt.masse[1] as f64 * schnitt.punkt[1] * je);
-                let nah = je * schnitt.punkt[0] > 8.0 && !inhalt.ueberlagert;
+                let nah = je * schnitt.punkt[0] > 8.0 && !weich && !inhalt.ueberlagert;
                 let filter = if nah { gsk::ScalingFilter::Nearest } else { gsk::ScalingFilter::Trilinear };
                 if inhalt.ueberlagert {
                     s.push_opacity(self.deckkraft.get());

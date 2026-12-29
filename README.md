@@ -16,7 +16,7 @@ Gebraucht werden Rust, `gtk4`, `libadwaita`, `cmake` und ein C++-Compiler.
 | Eingabe | Wirkung |
 |---|---|
 | Mausrad, Pfeiltasten | blättern (Bild auf/ab: 10 Bilder) |
-| Linke Taste ziehen | gewähltes Werkzeug: Fenster (W), Blättern (S), Verschieben (V), Messen (M), Messkugel (K) |
+| Linke Taste ziehen | gewähltes Werkzeug: Fenster (W), Blättern (S), Verschieben (V), Messen (M), Messkugel (K); dieselbe Taste noch einmal: zurück zum Fenstern |
 | Strg + linke Taste ziehen | schnell blättern, beim Fenstern und Verschieben; die ganze Serie liegt auf knapp drei Vierteln der Höhe |
 | Mittlere Taste ziehen | verschieben |
 | Rechte Taste ziehen, Strg + Mausrad | zoomen |
@@ -28,6 +28,7 @@ Gebraucht werden Rust, `gtk4`, `libadwaita`, `cmake` und ein C++-Compiler.
 | F5 bis F8 | CT: Weichteil, Lunge, Knochen, Leber; PET: SUV 0 bis 3, 5, 10, 15 |
 | 1 bis 7, 0 | alle CT-Fenster (beim PET 1 bis 5: SUV-Bereiche), Vorgabe der Datei |
 | H | Fenstergrenzen von Hand, auch die untere beim PET |
+| N | PET und SPECT weich vergrößern oder einzelne Bildpunkte zeigen |
 | I / T / P | umkehren / Beschriftung / Patientendaten |
 | Entf | Messungen im Bild löschen |
 | R | drei Ebenen (MPR), Umschalt+R stellt sie gerade |

@@ -99,9 +99,72 @@ pub fn faerbe(werte: &[f32], f: Fenster, umgekehrt: bool, farbe: Farbe, ueberlag
         .collect()
 }
 
+/// Um wie viel feiner ein grobes Bild gerechnet wird, wenn ein Bildpunkt so breit auf dem Schirm steht. Den Rest der
+/// Vergrößerung macht die Grafikkarte; dann liegen benachbarte Werte schon so eng, dass keine falschen Farben entstehen.
+pub fn feinheit(breite_am_schirm: f64, [b, h]: [usize; 2]) -> usize {
+    let k = if breite_am_schirm < 1.5 { 1 } else if breite_am_schirm < 3.0 { 2 } else { 4 };
+    if b * h * k * k > 4_000_000 { 1 } else { k }
+}
+
+/// `k`-fach feineres Bild, nur für die Anzeige. Kubisch (Catmull und Rom), aber nie über oder unter den beiden Werten,
+/// zwischen denen ein Punkt liegt: Es entstehen keine neuen Maxima. Neben Lücken gilt der nächste Messpunkt.
+pub fn verfeinere(werte: &[f32], [b, h]: [usize; 2], k: usize) -> Vec<f32> {
+    if k <= 1 || b * h == 0 {
+        return werte.to_vec();
+    }
+    // Lage jedes feinen Punkts: linker Nachbar und Anteil bis zum rechten
+    let lagen: Vec<(isize, f32)> = (0..k).map(|j| (j as f32 + 0.5) / k as f32 - 0.5).map(|x| (x.floor() as isize, x - x.floor())).collect();
+    let zwischen = |n: usize, j: usize, wert: &dyn Fn(usize) -> f32| {
+        let (links, t) = lagen[j % k];
+        let i = (j / k) as isize + links;
+        let w: [f32; 4] = std::array::from_fn(|d| wert((i + d as isize - 1).clamp(0, n as isize - 1) as usize));
+        if !w.iter().all(|w| w.is_finite()) {
+            return wert(j / k);
+        }
+        let kubisch = w[1] + 0.5 * t * (w[2] - w[0] + t * (2.0 * w[0] - 5.0 * w[1] + 4.0 * w[2] - w[3] + t * (3.0 * (w[1] - w[2]) + w[3] - w[0])));
+        kubisch.clamp(w[1].min(w[2]), w[1].max(w[2]))
+    };
+    let breit: Vec<f32> = werte.chunks(b).flat_map(|z| (0..b * k).map(move |x| (z, x))).map(|(z, x)| zwischen(b, x, &|i| z[i])).collect();
+    (0..h * k).flat_map(|y| (0..b * k).map(move |x| (x, y))).map(|(x, y)| zwischen(h, y, &|i| breit[i * b * k + x])).collect()
+}
+
+/// Dasselbe für fertige Graustufen
+pub fn verfeinere_grau(g: Vec<u8>, masse: [usize; 2], k: usize) -> Vec<u8> {
+    if k <= 1 {
+        return g;
+    }
+    let werte: Vec<f32> = g.into_iter().map(f32::from).collect();
+    verfeinere(&werte, masse, k).into_iter().map(|w| w.round() as u8).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verfeinern_erfindet_keine_werte() {
+        // Eine Rampe bleibt eine Rampe: Punkt j liegt bei (j + 0,5) / 4 - 0,5
+        let rampe: Vec<f32> = (0..3).flat_map(|_| (0..8).map(|x| x as f32 * 10.0)).collect();
+        let f = verfeinere(&rampe, [8, 3], 4);
+        assert_eq!(f.len(), 32 * 12);
+        for x in 8..24 {
+            assert!((f[5 * 32 + x] - ((x as f32 + 0.5) / 4.0 - 0.5) * 10.0).abs() < 1e-4, "{x}");
+        }
+        // Ein einzelner heißer Punkt: nie heißer als gemessen, nie unter null, sein Höchstwert bleibt am Ort
+        let mut punkt = vec![1.0f32; 49];
+        punkt[3 * 7 + 3] = 10.0;
+        let f = verfeinere(&punkt, [7, 7], 4);
+        assert!(f.iter().all(|w| (1.0..=10.0).contains(w)));
+        let (ort, max) = f.iter().enumerate().fold((0, 0.0), |a, (i, w)| if *w > a.1 { (i, *w) } else { a });
+        assert!(max > 8.5 && (12..16).contains(&(ort % 28)) && (12..16).contains(&(ort / 28)), "{max} bei {ort}");
+        // Symmetrisch, also ohne Versatz
+        assert!((0..28).all(|y| (0..28).all(|x| (f[y * 28 + x] - f[(27 - y) * 28 + 27 - x]).abs() < 1e-5)));
+        // Lücken bleiben Lücken und breiten sich nicht aus
+        let mut luecke = vec![5.0f32; 25];
+        luecke[12] = f32::NAN;
+        assert_eq!(verfeinere(&luecke, [5, 5], 2).iter().filter(|w| w.is_nan()).count(), 4);
+        assert_eq!(verfeinere(&luecke, [5, 5], 1).len(), 25);
+    }
 
     #[test]
     fn hot_iron_wie_im_standard() {

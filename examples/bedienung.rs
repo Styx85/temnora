@@ -1037,6 +1037,24 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     p.pruefe("Doppelklick zeigt das PET allein auf dem ganzen Monitor", r.gross() == Some(1) && r.width() == 1400 && r.height() == 900 && f.is_fullscreen() && n[1].je_mm > vor[1].je_mm * 1.5, &(r.gross(), r.width(), r.height()));
     p.pruefe("und versetzt das Kreuz nicht", n[1].blick == vor[1].blick && fertig().await && n.iter().zip(&vor).all(|(a, b)| a.fenster == b.fenster && a.auflage == b.auflage), &n[1].blick);
     foto(&f, bilder.as_ref(), "34-gross.png");
+    // Über den Rand des Körpers: weich gibt es Zwischenstufen, mit N nur die beiden gemessenen
+    e.taste(gdk::Key::F5).await;
+    let stufen = || {
+        let (a, b) = (stelle(1, [130.0, 0.0, 0.0]), stelle(1, [190.0, 0.0, 0.0]));
+        let mut v: Vec<i32> = (0..60).map(|k| farbpunkt(&f, (a.0 + (b.0 - a.0) * k as f64 / 60.0, a.1))[0]).collect();
+        v.sort();
+        v.dedup();
+        v.len()
+    };
+    let weich = stufen();
+    foto(&f, bilder.as_ref(), "35-weich.png");
+    e.taste(gdk::Key::n).await;
+    let hart = stufen();
+    e.taste(gdk::Key::n).await;
+    p.pruefe("PET im Vollbild weich, mit N in einzelnen Bildpunkten", weich >= 6 && hart <= 3, &(weich, hart));
+    if let Some(alt) = vor[1].fenster {
+        r.setze_fenster("PT", alt);
+    }
     let o = stelle(1, [-60.0, 30.0, 0.0]);
     e.doppelklick(o.0, o.1).await;
     p.pruefe("Zweiter Doppelklick: alles wie zuvor", r.gross().is_none() && r.width() < 1400 && z().iter().zip(&vor).all(|(a, b)| a.je_mm == b.je_mm && a.blick == b.blick && a.fenster == b.fenster && a.auflage == b.auflage), &(r.gross(), r.width(), z()));
@@ -1057,6 +1075,8 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     p.pruefe("Blättern mit gehaltener Taste: nach unten fußwärts, 60 Punkte sind mehrere Schichten", n <= vor - 25.0 && z()[2].tiefe == Some(n), &(vor, n));
     e.ziehe(LINKS, o, (0.0, -60.0)).await;
     fertig().await;
+    e.taste(gdk::Key::s).await;
+    p.pruefe("S noch einmal: zurück zum Fenstern", a.werkzeug() == tomela::ansicht::Werkzeug::Fenstern, &a.werkzeug());
     p.pruefe("und zurück", (tief()[0].unwrap() - vor).abs() <= 5.0, &(vor, tief()));
     e.taste(gdk::Key::w).await;
     let ct_fenster = z()[0].fenster;
