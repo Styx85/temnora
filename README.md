@@ -3,7 +3,7 @@
 **Free and open-source DICOM viewer. Blazing fast.**
 
 Temnora opens CT, PET/CT, SPECT, MR and X-ray images from folders or a PACS. It is written in Rust with GTK 4 and
-inspired by RadiAnt: open, scroll, window, measure, without waiting.
+inspired by [RadiAnt](https://www.radiantviewer.com/): open, scroll, window, measure, without waiting.
 
 ![CT, PET, fusion and rotating MIP side by side, artificial phantom](docs/images/pet-ct.png)
 
