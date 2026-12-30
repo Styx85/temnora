@@ -91,20 +91,31 @@ impl Innen {
     pub(super) fn strecke_beginnt(&self, i: usize, p: Punkt) {
         let felder = self.felder.borrow();
         // In der Projektion der MIP wären Strecken zu kurz
-        let neu = felder.get(i).filter(|f| !f.ist_mip()).and_then(|f| Some(Strecke { serie: f.serie.get(), enden: [self.in_schicht(i, p)?; 2] }));
+        let neu = felder.get(i).filter(|f| !f.ist_mip()).and_then(|f| Some(Strecke { serie: f.serie.get(), enden: [self.in_schicht(i, p)?; 2], projektion: false }));
         self.kugeln.strecke.set(neu);
     }
 
     pub(super) fn strecke_gezogen(&self, i: usize, p: Punkt) {
         if let (Some(mut s), Some(ort)) = (self.kugeln.strecke.get(), self.in_schicht(i, p)) {
             s.enden[1] = ort;
-            self.kugeln.strecke.set(Some(s));
+            self.kugeln.strecke.set(self.eben(i, &s).then_some(s));
             self.obj().queue_draw();
         }
     }
 
-    pub(super) fn strecke_fertig(&self) {
-        if let (Some(s), Some(q)) = (self.kugeln.strecke.take().filter(|s| s.mm() >= 1.0), self.quelle.upgrade()) {
+    /// Wer beim Ziehen blättert, misst sonst über zwei Schichten
+    fn eben(&self, i: usize, s: &Strecke) -> bool {
+        self.ebene(i).is_some_and(|(ort, n)| s.in_ebene(ort, n))
+    }
+
+    /// Angefangenes gehört zu den alten Bildern
+    pub(super) fn vergiss_angefangenes(&self) {
+        self.kugeln.strecke.set(None);
+        self.kugeln.griff.set(None);
+    }
+
+    pub(super) fn strecke_fertig(&self, i: usize) {
+        if let (Some(s), Some(q)) = (self.kugeln.strecke.take().filter(|s| s.mm() >= 1.0 && self.eben(i, s)), self.quelle.upgrade()) {
             q.aendere_strecken(|alle| alle.push(s));
         }
         self.obj().queue_draw();
@@ -121,7 +132,7 @@ impl Innen {
         alle.extend(self.kugeln.strecke.get());
         for x in self.strecken_hier(i, alle) {
             if let (Some(a), Some(b)) = (self.auf_flaeche(i, x.enden[0]), self.auf_flaeche(i, x.enden[1])) {
-                strecken::zeichne(&*self.obj(), s, [a, b], x.mm(), self.flaeche(i));
+                strecken::zeichne(&*self.obj(), s, [a, b], &x.text(), self.flaeche(i));
             }
         }
     }

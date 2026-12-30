@@ -756,7 +756,10 @@ impl Innen {
                     Err(e) => Laden::Fehler(e),
                 });
             }
-            ich.hole_fassung(i);
+            // Ein geladenes PET ändert am CT nichts; dessen Rechnung finge sonst von vorn an
+            if !auflage {
+                ich.hole_fassung(i);
+            }
             ich.rechne();
             o.queue_draw();
         });
@@ -838,7 +841,8 @@ impl Innen {
                     x.fassung_fehlt.set(neu.is_none() && !f.vorschau);
                     x.besser.replace(neu.map(|n| (f, n)));
                 }
-                if fertig {
+                // Erst melden, wenn auch die anderen Felder so weit sind
+                if fertig && ich.felder.borrow().iter().all(|f| f.grund.rechnet_fassung.borrow().is_none()) {
                     let _ = o.activate_action("win.ct-fertig", Some(&soll.name().to_variant()));
                 }
                 ich.rechne();
@@ -1303,7 +1307,8 @@ impl Innen {
             fenster.extend(belegung::mit(|b| b.pet.clone()).into_iter().map(|f| (format!("SUV {} bis {}", zahl(f.unten()), zahl(f.oben())), Some(f))));
         }
         fenster.push(("Vorgabe".into(), None));
-        let grenzen = Grenzen::neu(ist, ct);
+        let nuklear = self.serien.borrow().get(x.serie.get()).is_some_and(|s| matches!(s.modalitaet.as_str(), "PT" | "NM"));
+        let grenzen = Grenzen::neu(ist, !nuklear);
 
         let auswahl = gtk::Popover::builder().position(gtk::PositionType::Top).build();
         let spalten = gtk::Box::builder().spacing(12).build();
@@ -1439,6 +1444,7 @@ impl Felder {
         });
         let felder: Vec<_> = felder.collect();
         i.setze_gross(None);
+        i.vergiss_angefangenes();
         drop(i.felder.replace(felder));
         i.serien.replace(serien);
         i.belegung.set(i.belegung.get() + 1);
@@ -1456,6 +1462,7 @@ impl Felder {
         i.stand.set(i.stand.get() + 1);
         i.belegung.set(i.belegung.get() + 1);
         i.setze_gross(None);
+        i.vergiss_angefangenes();
         drop(i.felder.take());
         i.serien.take();
         self.halte_film_an();
@@ -2014,7 +2021,7 @@ impl Felder {
                 let Some(a) = a.upgrade() else { return };
                 let (f, _, _, weit) = stand.get();
                 a.imp().kugel_fertig(f);
-                a.imp().strecke_fertig();
+                a.imp().strecke_fertig(f);
                 if !weit && belegung::klick(&a, taste, |um| a.imp().blaettere(f, um as f64)) {
                     return;
                 }

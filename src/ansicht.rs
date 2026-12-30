@@ -121,7 +121,7 @@ pub struct Innen {
     /// In Feldern und drei Ebenen gemessen, dort auch zu sehen
     strecken: RefCell<Vec<crate::strecken::Strecke>>,
     /// Zuletzt gelöschte Messungen, für Rückgängig
-    geloescht: RefCell<Option<Geloescht>>,
+    geloescht: RefCell<Vec<Geloescht>>,
     /// Eigene Angaben je Serie; Patientendaten, nur im Speicher
     eigene: RefCell<HashMap<usize, Eigene>>,
     /// Für MPR und Felder, die Volumen, Fenster und Hinweise mitbenutzen
@@ -845,7 +845,7 @@ impl Ansicht {
         i.eigene.borrow_mut().clear();
         i.kugeln_vergessen();
         i.strecken.borrow_mut().clear();
-        i.geloescht.replace(None);
+        i.geloescht.borrow_mut().clear();
         i.wuensche();
         self.queue_draw();
     }
@@ -1183,15 +1183,16 @@ impl Ansicht {
         };
         let n = weg.kugeln.len() + weg.strecken.len() + weg.messungen.len();
         if n > 0 {
-            i.geloescht.replace(Some(weg));
+            i.geloescht.borrow_mut().push(weg);
         }
         n
     }
 
-    /// Holt die zuletzt gelöschten Messungen zurück; inzwischen neue bleiben. false: nichts da
-    pub fn hole_geloeschte(&self) -> bool {
+    /// Holt die zuletzt gelöschten Messungen zurück, beim nächsten Mal die davor; inzwischen neue bleiben. Wie viele
+    pub fn hole_geloeschte(&self) -> usize {
         let i = self.imp();
-        let Some(g) = i.geloescht.take() else { return false };
+        let Some(g) = i.geloescht.borrow_mut().pop() else { return 0 };
+        let n = g.kugeln.len() + g.strecken.len() + g.messungen.len();
         g.kugeln.into_iter().for_each(|(s, k)| self.aendere_kugeln(s, |alle| alle.push(k)));
         i.strecken.borrow_mut().extend(g.strecken);
         for (k, m) in g.messungen {
@@ -1200,7 +1201,7 @@ impl Ansicht {
         i.miss_kugeln();
         self.queue_draw();
         i.melde();
-        true
+        n
     }
 
     pub fn loesche_messungen(&self) {

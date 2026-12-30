@@ -689,7 +689,10 @@ impl Hauptfenster {
             true => h.0.ansicht.umkehren(),
             false => h.0.felder.umkehren(),
         });
-        self.aktion("messungen-loeschen", |h| {
+        // Nur die jüngste Meldung darf stehen: Ihr Knopf holt zurück, was sie nennt
+        let letzte = Rc::new(RefCell::new(glib::WeakRef::<adw::Toast>::new()));
+        let alt = letzte.clone();
+        self.aktion("messungen-loeschen", move |h| {
             let t = &h.0;
             // Nichts löschen, was gerade nicht zu sehen ist
             let n = t.ansicht.loesche_mit_rueckweg(|| {
@@ -705,12 +708,22 @@ impl Hauptfenster {
                 return t.hinweis("Hier ist keine Messung zu löschen; in der MIP geht es nicht, dort liegt alles übereinander");
             }
             let text = if n == 1 { "1 Messung gelöscht".to_string() } else { format!("{n} Messungen gelöscht") };
-            t.hinweise.add_toast(adw::Toast::builder().title(text).button_label("Rückgängig").action_name("win.messungen-zurueck").build());
-        });
-        self.aktion("messungen-zurueck", |h| {
-            if !h.0.ansicht.hole_geloeschte() {
-                h.0.hinweis("Es gibt keine gelöschte Messung");
+            if let Some(x) = alt.borrow().upgrade() {
+                x.dismiss();
             }
+            let x = adw::Toast::builder().title(text).button_label("Rückgängig").action_name("win.messungen-zurueck").build();
+            alt.borrow().set(Some(&x));
+            t.hinweise.add_toast(x);
+        });
+        self.aktion("messungen-zurueck", move |h| {
+            if let Some(x) = letzte.borrow().upgrade() {
+                x.dismiss();
+            }
+            h.0.hinweis(&match h.0.ansicht.hole_geloeschte() {
+                0 => "Es gibt keine gelöschte Messung".to_string(),
+                1 => "1 Messung zurückgeholt".into(),
+                n => format!("{n} Messungen zurückgeholt"),
+            });
         });
         self.aktion("fenster-datei", |h| match h.0.felder.ist_leer() {
             true => h.0.ansicht.setze_fenster(None),

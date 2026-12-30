@@ -1097,9 +1097,9 @@ impl MprAnsicht {
             let (a, st) = (self.downgrade(), stand);
             z.connect_drag_end(move |g, _, _| {
                 let Some(a) = a.upgrade() else { return };
-                let (_, was, _, weit) = st.get();
+                let (f, was, _, weit) = st.get();
                 a.imp().kugel_fertig();
-                a.imp().strecke_fertig();
+                a.imp().strecke_fertig(f);
                 // Neben der Aufnahme könnte eine gedrehte Ebene sie ganz verfehlen. Erst am Ende holen, sonst spränge
                 // das Kreuz unter der Hand weg
                 if matches!(was, Ziehen::Drehen) {

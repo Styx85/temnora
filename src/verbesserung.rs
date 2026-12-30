@@ -181,7 +181,7 @@ fn schicht(masse: [usize; 3], werte: &[f32], rauschen: &[Rauschen], z: usize, ar
         let Some(zq) = z.checked_add_signed(dz).filter(|z| *z < n) else { continue };
         let (dort, v1) = (sauber(zq), rauschen[zq].varianz(b, h));
         // Punkte des Körpers, deren Gegenüber im Bild liegt
-        let bereich = |k: &std::ops::Range<usize>, d: isize, n: usize| k.start.max((-d).max(0) as usize)..k.end.min((n as isize - d.max(0)) as usize);
+        let bereich = |k: &std::ops::Range<usize>, d: isize, n: usize| k.start.max((-d).max(0) as usize)..k.end.min((n as isize - d.max(0)).max(0) as usize);
         for dy in vy.clone() {
             let ys = bereich(&ky, dy, h);
             for dx in vx.clone() {
@@ -821,6 +821,16 @@ mod tests {
         }
         let a = Staerke::Leicht.art(SCHRITT);
         assert_eq!((a.weit, a.sprung), ([2, 4, 1], [1; 3]), "5-mm-Serien wie abgestimmt");
+    }
+
+    #[test]
+    fn suchweg_groesser_als_das_bild() {
+        let v: Vec<f32> = (0..32 * 32 * 3).map(|i| 40.0 + (i * 7919 % 41) as f32).collect();
+        for mm in [0.1, 0.05] {
+            assert!(geeignet("HU", [32, 32, 3]).is_ok());
+            let g = verbessere([32, 32, 3], [mm, mm, mm], &v, Staerke::Leicht, &AtomicBool::new(false), |_, _| {}).unwrap();
+            assert!(g.len() == v.len() && g.iter().all(|w| (40.0..=80.0).contains(w)));
+        }
     }
 
     #[test]

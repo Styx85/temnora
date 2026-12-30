@@ -1214,6 +1214,16 @@ async fn ablauf_kugeln(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     for (i, da) in [(0, true), (1, true), (2, true), (3, false)] {
         p.pruefe(&format!("Strecke in Feld {i}: {da}"), gruen(stelle(i, [20.0, 40.0, z(0)])) == da, &farbpunkt(&f, stelle(i, [20.0, 40.0, z(0)])));
     }
+    // Beim Ziehen geblättert: keine Strecke über zwei Schichten
+    let o = stelle(0, [-20.0, -30.0, z(0)]);
+    e.zeige_auf(o.0, o.1).await;
+    e.knopf(LINKS, true).await;
+    e.bewege(30.0, 0.0).await;
+    e.rad(1).await;
+    e.bewege(30.0, 0.0).await;
+    e.knopf(LINKS, false).await;
+    e.rad(-1).await;
+    p.pruefe("Beim Ziehen geblättert: keine Strecke", a.strecken().len() == 1, &a.strecken());
     // Entf löscht nur, was im Feld unter dem Zeiger zu sehen ist
     let o = stelle(1, [0.0, 0.0, z(1)]);
     e.zeige_auf(o.0, o.1).await;
@@ -1282,6 +1292,24 @@ async fn ablauf_kugeln(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     e.zeige_auf(o.0, o.1).await;
     e.taste(gdk::Key::Delete).await;
     p.pruefe("Entf löscht, was in der axialen Ebene zu sehen ist", a.kugeln_von(pet).is_empty() && a.strecken().len() == 1, &a.kugeln_von(pet));
+    // Dicke Schicht: Die Tiefe ist nicht zu sehen, das steht an der Zahl
+    for dicke in ["20", "0"] {
+        aktion("win.mpr-dicke", dicke);
+        warte(300).await;
+        bis(10.0, || m.zustand().fertig).await;
+        let (von, nach) = (mstelle(0, [-20.0, 30.0, 0.0]), mstelle(0, [40.0, 30.0, 0.0]));
+        e.ziehe(LINKS, von, (nach.0 - von.0, nach.1 - von.1)).await;
+        let l = a.strecken();
+        let gut = l.len() == 2 && (l[1].mm() - 60.0).abs() < 1.5 && l[1].text().ends_with("in der Projektion") == (dicke == "20");
+        p.pruefe(&format!("Strecke in {dicke} mm dicker Schicht"), gut, &l);
+        e.taste(gdk::Key::Delete).await;
+    }
+    // Zweimal gelöscht, zweimal zurück: das Letzte zuerst
+    e.mit_strg(gdk::Key::z).await;
+    let eins = a.strecken();
+    e.mit_strg(gdk::Key::z).await;
+    let l = a.strecken();
+    p.pruefe("Strg+Z zweimal holt beide", eins.len() == 2 && !eins[1].projektion && l.len() == 3 && l[2].projektion, &l);
 }
 
 /// Mehrere Felder im Gleichlauf: PET (3 mm), CT (5 mm), Lungenserie (1,5 mm, umgekehrte Folge) und ein fremdes Bezugssystem

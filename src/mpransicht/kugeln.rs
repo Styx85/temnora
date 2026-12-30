@@ -66,19 +66,26 @@ impl Innen {
 
     pub(super) fn strecke_beginnt(&self, i: usize, p: Punkt) {
         let serie = self.quelle.upgrade().and_then(|q| q.gezeigte_serie()).map(|s| s.1);
-        self.strecke.set(serie.zip(self.in_schicht(i, p)).map(|(serie, ort)| Strecke { serie, enden: [ort; 2] }));
+        // Bis 5 mm fällt die Tiefe kaum ins Gewicht: 30 mm wären höchstens 30,4
+        let dick = self.felder[i].bild.borrow().as_ref().is_some_and(|b| b.0.dicke > 5.0);
+        self.strecke.set(serie.zip(self.in_schicht(i, p)).map(|(serie, ort)| Strecke { serie, enden: [ort; 2], projektion: dick }));
     }
 
     pub(super) fn strecke_gezogen(&self, i: usize, p: Punkt) {
         if let (Some(mut s), Some(ort)) = (self.strecke.get(), self.in_schicht(i, p)) {
             s.enden[1] = ort;
-            self.strecke.set(Some(s));
+            self.strecke.set(self.eben(i, &s).then_some(s));
             self.obj().queue_draw();
         }
     }
 
-    pub(super) fn strecke_fertig(&self) {
-        if let (Some(s), Some(q)) = (self.strecke.take().filter(|s| s.mm() >= 1.0), self.quelle.upgrade()) {
+    /// Wer beim Ziehen blättert oder dreht, misst sonst über zwei Schichten
+    fn eben(&self, i: usize, s: &Strecke) -> bool {
+        self.felder[i].bild.borrow().as_ref().is_some_and(|b| s.in_ebene(b.0.ort, b.0.normale()))
+    }
+
+    pub(super) fn strecke_fertig(&self, i: usize) {
+        if let (Some(s), Some(q)) = (self.strecke.take().filter(|s| s.mm() >= 1.0 && self.eben(i, s)), self.quelle.upgrade()) {
             q.aendere_strecken(|alle| alle.push(s));
         }
         self.obj().queue_draw();
@@ -92,7 +99,7 @@ impl Innen {
     pub(super) fn zeichne_strecken(&self, s: &gtk::Snapshot, i: usize, flaeche: (f64, f64, f64, f64), q: &Ansicht) {
         for x in self.strecken_hier(i, q) {
             if let Some((schnitt, _)) = &*self.felder[i].bild.borrow() {
-                strecken::zeichne(&*self.obj(), s, x.enden.map(|e| self.auf_flaeche(i, schnitt, e)), x.mm(), flaeche);
+                strecken::zeichne(&*self.obj(), s, x.enden.map(|e| self.auf_flaeche(i, schnitt, e)), &x.text(), flaeche);
             }
         }
     }

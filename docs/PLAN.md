@@ -136,7 +136,8 @@ Stand: Drei gekoppelte Ebenen eingebaut (Taste R; `mpr.rs`, `mpransicht.rs`): Kl
 sind ziehbar, dicke Schichten als Mittelwert, MIP oder MinIP, SUV-Faktor je Schicht vor dem Mischen. Griffe an den
 Linien drehen die beiden anderen Ebenen, Umschalt+R stellt sie gerade. Messkugeln gehen auch hier
 (`src/mpransicht/kugeln.rs`). Strecken ebenso
-(`src/strecken.rs`). Offen: Flächen und Winkel in der MPR, Handprüfung.
+(`src/strecken.rs`); in Schichten über 5 mm steht „in der Projektion“ dabei, denn die Tiefe ist dort nicht zu sehen. Wer
+beim Ziehen blättert, verwirft die Strecke. Offen: Flächen und Winkel in der MPR, Handprüfung.
 Grenze: Schräg liegende Schnitte sind interpoliert (steht am Bild), kleine Spitzen können niedriger erscheinen; SUVmax misst
 die Messkugel an den Originalwerten. Am echten Fall gegen die Rekonstruktionen des Geräts geprüft:
 Seiten und Richtungen gleich, in der Bildebene kein Versatz über 0,25 mm. Quer zur Schicht liegt das Gerät rund 1 mm
