@@ -289,7 +289,9 @@ Rauschen neben Knochen wird dann mit angehoben, wer das nicht will, nimmt E dazu
 schnelle Vorschau, gekennzeichnet; die genaue Fassung ersetzt sie mit kurzer Meldung. Fertige Fassungen bleiben beim
 Original im Speicher (höchstens 1,6 GB je Volumen).
 Angehoben wird nur an Knochen und Kalk (Übergang 150 bis 250 HU in der direkten Nachbarschaft, eigene Festlegung): Haut,
-Pleura und Luftwege bekämen sonst einen hellen Saum, der wie ein Befund aussieht. Das Lungenfenster gewinnt dadurch
+Pleura und Luftwege bekämen sonst einen hellen Saum, der wie ein Befund aussieht. Wie kräftig es wirkt, bestimmt die
+Grenze fürs Überschwingen: nach oben bis 200 HU, nach unten neben Weichteil bis 100 HU, sonst entstünde im
+Weichteilfenster eine schwarze Linie um den Knochen (Wunsch vom 30.12.2026: kräftiger). Das Lungenfenster gewinnt dadurch
 nichts. Bei feinen Voxeln vergleicht die Rauschminderung mit Lücken, damit dünne Schichten nicht viel länger dauern. Im Bild steht
 immer, was verändert ist; Messwerte kommen aus dem Original. Gerechnet wird einmal je Volumen im Hintergrund.
 Die drei Ebenen zeigen CT mit 3 mm Dicke und bis 1,5 mm Schritt in ganzen Schichten (Mittelwert), einstellbar; PET bleibt dünn. Offen: Stärke je

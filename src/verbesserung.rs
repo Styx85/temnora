@@ -331,10 +331,12 @@ fn glaette(masse: [usize; 3], werte: &[f32], art: Art, abbruch: &AtomicBool, for
 
 /// Kantenanhebung wie bei einem schärferen Rekonstruktionskern, für Knochenfenster aus Weichteilserien
 const KANTE_MM: f64 = 1.0;
-const KANTE_STAERKE: f32 = 2.0;
-/// Überschwingen über die Werte der direkten Nachbarn: höchstens dieser Teil ihrer Spanne und höchstens so viele HU
-const SAUM_TEIL: f32 = 0.3;
-const SAUM_HU: f32 = 100.0;
+const KANTE_STAERKE: f32 = 3.0;
+/// Überschwingen über die Werte der direkten Nachbarn: höchstens dieser Teil ihrer Spanne und höchstens so viele HU. Diese
+/// Grenze bestimmt, wie kräftig es wirkt; mehr Stärke allein ändert an Bälkchen nichts
+const SAUM: (f32, f32) = (0.7, 200.0);
+/// Nach unten neben Weichteil: Mehr zöge im Weichteilfenster eine schwarze Linie um den Knochen
+const SAUM_DUNKEL: (f32, f32) = (0.3, 100.0);
 /// Nur wo Knochen oder Kalk dabei ist: ab dem ersten Wert in der direkten Nachbarschaft beginnend, ab dem zweiten ganz.
 /// Sonst bekämen Haut, Pleura und Luftwege einen hellen Saum, der im Weichteil- und Lungenfenster wie ein Befund aussieht
 const KNOCHEN: [f32; 2] = [150.0, 250.0];
@@ -392,13 +394,17 @@ fn schaerfe_schicht([b, h]: [usize; 2], schritt: [f64; 3], bild: &[f32], varianz
                 let w = bild[nah(y, k / 3, 1, h) * b + nah(x, k % 3, 1, b)];
                 (klein, gross) = (klein.min(w), gross.max(w));
             }
-            let knochen = ((gross - KNOCHEN[0]) / (KNOCHEN[1] - KNOCHEN[0])).clamp(0.0, 1.0);
+            let anteil = |w: f32| ((w - KNOCHEN[0]) / (KNOCHEN[1] - KNOCHEN[0])).clamp(0.0, 1.0);
+            let knochen = anteil(gross);
             if knochen == 0.0 {
                 continue;
             }
-            let saum = (SAUM_TEIL * (gross - klein)).min(SAUM_HU);
+            let saum = |(teil, hu): (f32, f32)| (teil * (gross - klein)).min(hu);
+            let (hell, dunkel) = (saum(SAUM), saum(SAUM_DUNKEL));
+            // Mitten im Knochen darf es auch zwischen den Bälkchen dunkler werden
+            let dunkel = dunkel + anteil(klein) * (hell - dunkel);
             let echt = d * d / (d * d + varianz[i] + 1e-6);
-            aus[i] = (bild[i] + KANTE_STAERKE * knochen * echt * d).clamp(klein - saum, gross + saum);
+            aus[i] = (bild[i] + KANTE_STAERKE * knochen * echt * d).clamp(klein - dunkel, gross + hell);
         }
     }
 }
@@ -666,7 +672,7 @@ mod tests {
         let v = verrauscht(masse, 0.0, |x, _, _| 40.0 + 860.0 / (1.0 + (-(x as f64 - 24.0) / 1.2).exp()));
         let g = schaerfe(masse, SCHRITT, &v, &v, &AtomicBool::new(false)).unwrap();
         let (a, b) = g.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), w| (a.min(*w), b.max(*w)));
-        assert!(a >= 40.0 - SAUM_HU && b <= 900.0 + SAUM_HU, "{a} {b}");
+        assert!(a >= 40.0 - SAUM_DUNKEL.1 && b <= 900.0 + SAUM.1, "{a} {b}");
         assert!(g[25] - g[22] > 1.1 * (v[25] - v[22]) && (g[2] - v[2]).abs() < 0.1 && (g[45] - v[45]).abs() < 0.1);
         let mut v = v;
         v[100] = f32::NAN;
