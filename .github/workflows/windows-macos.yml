@@ -21,6 +21,9 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      # The cmake crate looks for MSYS make by default and finds none
+      CMAKE_GENERATOR: Ninja
     defaults:
       run:
         shell: msys2 {0}
