@@ -105,10 +105,12 @@ pub struct Innen {
     achsen: Cell<Achsen>,
     /// None: Vorgabe, beim CT nach den Einstellungen, sonst dünn
     dicke: Cell<Option<f64>>,
-    /// Verbesserte Fassung des gezeigten CT
+    /// Verbesserte Fassung des gezeigten CT oder PET
     besser: RefCell<Option<(Fassung, Arc<Volumen>)>>,
     wartet: RefCell<Option<glib::JoinHandle<()>>>,
     fassung_fehlt: Cell<bool>,
+    /// Fassung, die zuletzt verlangt wurde
+    gewuenscht: Cell<Fassung>,
     art: Cell<Art>,
     /// Serie, zu der der Punkt gehört
     serie: RefCell<Option<(Weak<Vec<Serie>>, usize)>>,
@@ -142,6 +144,7 @@ impl Default for Innen {
             besser: Default::default(),
             wartet: Default::default(),
             fassung_fehlt: Default::default(),
+            gewuenscht: Default::default(),
             art: Default::default(),
             serie: Default::default(),
             felder: Default::default(),
@@ -205,20 +208,23 @@ pub struct MprZustand {
     pub gross: Option<usize>,
 }
 
-/// Steht immer im Bild, wenn das CT nicht aussieht, wie es aufgenommen wurde, oder die Rechnung noch läuft
+/// Steht immer im Bild, wenn CT oder PET nicht aussehen, wie sie aufgenommen wurden, oder die Rechnung noch läuft
 /// `ist` gehört zum Bild, das gerade zu sehen ist, `fehlt`: Die Rechnung ist gescheitert.
 pub(crate) fn fassungstext(v: &Arc<Volumen>, soll: Fassung, ist: Fassung, fehlt: bool, w: &impl IsA<gtk::Widget>) -> Option<String> {
-    if v.einheit != "HU" || soll.original() && ist.original() {
+    if soll.original() && ist.original() {
         return None;
     }
+    let pet = crate::ctbild::ist_pet(v);
+    let was = if pet { "PET" } else { "CT" };
     if ist == soll || soll.original() {
-        return Some(format!("CT nur zur Ansicht {}, Messwerte vom Original", ist.name()));
+        let warnung = if pet { "\nKleine oder schwache Herde und Aussparungen können verblassen" } else { "" };
+        return Some(format!("{was} nur zur Ansicht {}, Messwerte vom Original{warnung}", ist.name()));
     }
     if let Err(grund) = crate::ctbild::geht(v) {
         return Some(grund.into());
     }
-    if fehlt {
-        return Some("CT konnte nicht verbessert werden, zu sehen ist das Original".into());
+    if fehlt && ist.original() {
+        return Some(format!("{was} konnte nicht verbessert werden, zu sehen ist das Original"));
     }
     // Fortschritt nachzeichnen; höchstens ein Wecker, sonst käme mit jeder Mausbewegung einer dazu
     thread_local!(static WECKER: Cell<bool> = const { Cell::new(false) });
@@ -231,7 +237,7 @@ pub(crate) fn fassungstext(v: &Arc<Volumen>, soll: Fassung, ist: Fassung, fehlt:
     }
     let vorher = if ist.vorschau { format!("; Vorschau, {}", ist.name()) } else if ist.original() { String::new() } else { format!("; noch {}", ist.name()) };
     let weit = crate::ctbild::fortschritt(v, soll).map_or(String::new(), |p| format!(" {p} %"));
-    Some(format!("CT wird verbessert …{weit}{vorher}"))
+    Some(format!("{was} wird verbessert …{weit}{vorher}"))
 }
 
 pub(crate) fn grau(werte: &[f32], f: Fenster, dunkelt: bool) -> Vec<u8> {
@@ -329,12 +335,17 @@ impl Innen {
 
     /// Verbesserte Fassung holen oder wieder das Original zeigen
     fn hole_fassung(&self) {
+        let v = self.volumen.borrow().clone();
+        let f = self.quelle.upgrade().zip(v.as_ref()).map(|(q, v)| q.fassung().fuer(v)).unwrap_or_default();
+        // Der Schalter des anderen Verfahrens ändert hier nichts; die laufende Rechnung finge sonst von vorn an
+        if self.gewuenscht.replace(f) == f && self.wartet.borrow().is_some() {
+            return;
+        }
         self.fassung_fehlt.set(false);
         if let Some(w) = self.wartet.take() {
             w.abort();
         }
-        let f = self.quelle.upgrade().map(|q| q.fassung()).unwrap_or_default();
-        let v = self.volumen.borrow().clone().filter(|v| !f.original() && crate::ctbild::geht(v).is_ok());
+        let v = v.filter(|v| !f.original() && crate::ctbild::geht(v).is_ok());
         let Some(v) = v else {
             self.besser.replace(None);
             return self.rechne_alle();
@@ -351,7 +362,7 @@ impl Innen {
                 }
                 if i.volumen.borrow().as_ref().is_some_and(|x| Arc::ptr_eq(x, &v)) {
                     if grob.is_some() && !f.vorschau && neu.is_some() {
-                        let _ = o.activate_action("win.ct-fertig", Some(&f.name().to_variant()));
+                        let _ = o.activate_action("win.fassung-fertig", Some(&crate::ctbild::fertigtext(&v, f).to_variant()));
                     }
                     i.fassung_fehlt.set(neu.is_none() && !f.vorschau);
                     i.besser.replace(neu.map(|n| (f, n)));
@@ -532,7 +543,7 @@ impl Innen {
         if x < 0.0 || y < 0.0 || x >= s.masse[0] as f64 || y >= s.masse[1] as f64 {
             return None;
         }
-        let w = if s.fassung == 0 { werte[y as usize * s.masse[0] + x as usize] } else { crate::mpr::einzelwert(v, Self::faktoren(v), s, x, y)? };
+        let w = crate::mpr::messwert(v, Self::faktoren(v), s, werte, x as usize, y as usize)?;
         let w = Some(w as f64).filter(|w| w.is_finite())?;
         let t = if Self::faktoren(v).is_some() { format!("SUV {}", komma(w, 2)) } else { format!("{} {}", zahl(w), v.einheit) };
         Some(match (echt, s.dicke > 0.0) {
@@ -586,7 +597,7 @@ impl Innen {
         if let Some(v) = &*self.volumen.borrow() {
             zeilen.extend(v.hinweise.iter().map(|h| h.to_string()));
         }
-        zeilen.extend(self.volumen.borrow().as_ref().and_then(|v| fassungstext(v, q.fassung(), self.gezeigte_fassung(q.fassung()), self.fassung_fehlt.get(), &*o)));
+        zeilen.extend(self.volumen.borrow().as_ref().and_then(|v| fassungstext(v, q.fassung().fuer(v), self.gezeigte_fassung(q.fassung().fuer(v)), self.fassung_fehlt.get(), &*o)));
         let mut da = std::collections::HashSet::new();
         zeilen.retain(|z| da.insert(z.clone()));
         if q.werkzeug().misst() && !matches!(q.werkzeug(), Werkzeug::Kugel | Werkzeug::Messen) {

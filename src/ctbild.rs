@@ -1,6 +1,7 @@
-//! Verbesserte Fassungen eines CT für die Anzeige: je Volumen und Wahl nur einmal gerechnet, im Hintergrund.
+//! Verbesserte Fassungen eines CT oder PET für die Anzeige: je Volumen und Wahl nur einmal gerechnet, im Hintergrund.
 //! Fertige bleiben beim Original im Speicher: Aus- und wieder Einschalten rechnet nichts neu.
 //! Nur im Oberflächenfaden rufen. Messwerte kommen immer vom Original.
+use crate::petrauschen;
 use crate::verbesserung::{Staerke, geeignet, glaette_schnell, schaerfe, verbessere};
 use crate::volumen::Volumen;
 use gtk::{gio, glib};
@@ -45,6 +46,34 @@ impl Fassung {
         });
         glatt.into_iter().chain(self.scharf.then_some("Kanten angehoben")).collect::<Vec<_>>().join(", ")
     }
+}
+
+/// Was der Benutzer für CT und PET eingeschaltet hat, unabhängig voneinander; ab Werk nichts
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Wunsch {
+    pub ct: Fassung,
+    pub pet: Option<Staerke>,
+}
+
+impl Wunsch {
+    pub fn fuer(self, v: &Volumen) -> Fassung {
+        if ist_pet(v) {
+            Fassung { glatt: self.pet, ..Fassung::default() }
+        } else if v.einheit == "HU" {
+            self.ct
+        } else {
+            Fassung::default()
+        }
+    }
+}
+
+pub fn ist_pet(v: &Volumen) -> bool {
+    v.suv.is_some()
+}
+
+/// Meldung, wenn die genaue Fassung die Vorschau ablöst
+pub fn fertigtext(v: &Volumen, f: Fassung) -> String {
+    format!("{} fertig gerechnet: {}", if ist_pet(v) { "PET" } else { "CT" }, f.name())
 }
 
 /// Fertige Fassungen eines Volumens, die zuletzt gebrauchte am Ende
@@ -123,7 +152,10 @@ impl Drop for Warten {
 }
 
 pub fn geht(v: &Volumen) -> Result<(), &'static str> {
-    geeignet(&v.einheit, v.masse)
+    match &v.suv {
+        Some(suv) => petrauschen::geeignet(suv, v.masse, v.gitter.schritt),
+        None => geeignet(&v.einheit, v.masse),
+    }
 }
 
 /// Fertige Schichten in Prozent, solange gerechnet wird
@@ -181,6 +213,23 @@ async fn rechne(lauf: Rc<Lauf>, v: Arc<Volumen>, f: Fassung) {
     }
 }
 
+/// Gerechnet wird in SUV, weil jede Schicht ihren eigenen Faktor haben kann; das Ergebnis steht wieder in der Einheit der Datei
+fn glaette_pet(v: &Volumen, f: Fassung, s: Staerke, ab: &AtomicBool, stand: impl Fn(usize) + Sync) -> Option<Vec<f32>> {
+    let faktoren = v.suv.as_ref()?.as_ref().ok()?;
+    let je = v.masse[0] * v.masse[1];
+    let mal = |mut werte: Vec<f32>, um: fn(f64) -> f64| {
+        werte.chunks_mut(je).zip(faktoren).for_each(|(w, f)| w.iter_mut().for_each(|w| *w = (*w as f64 * um(*f)) as f32));
+        werte
+    };
+    let suv = mal(v.werte.clone(), |f| f);
+    let art = match s {
+        Staerke::Leicht => petrauschen::Art::LEICHT,
+        Staerke::Stark => petrauschen::Art::STARK,
+    };
+    let neu = if f.vorschau { petrauschen::vorschau(v.masse, v.gitter.schritt, &suv, art, ab)? } else { petrauschen::verbessere(v.masse, v.gitter.schritt, &suv, art, ab, stand)? };
+    Some(mal(neu, |f| 1.0 / f))
+}
+
 /// Geglättet wird nur, wenn gewünscht: Das dauert, das Anheben der Kanten allein kaum
 fn rechne_fassung(v: &Volumen, f: Fassung, ab: &AtomicBool, stand: impl Fn(usize) + Sync) -> Option<Arc<Volumen>> {
     let nur_glatt = Fassung { scharf: false, ..f };
@@ -189,7 +238,7 @@ fn rechne_fassung(v: &Volumen, f: Fassung, ab: &AtomicBool, stand: impl Fn(usize
         Some(s) => Some(match verwahrt(v, nur_glatt) {
             Some(g) => g,
             None => {
-                let werte = if f.vorschau { glaette_schnell(v.masse, &v.werte, s, ab)? } else { verbessere(v.masse, v.gitter.schritt, &v.werte, s, ab, |n, _| stand(n))? };
+                let werte = if ist_pet(v) { glaette_pet(v, f, s, ab, &stand)? } else if f.vorschau { glaette_schnell(v.masse, &v.werte, s, ab)? } else { verbessere(v.masse, v.gitter.schritt, &v.werte, s, ab, |n, _| stand(n))? };
                 let g = Arc::new(v.mit_werten(werte));
                 verwahre(v, nur_glatt, g.clone(), HOECHSTENS);
                 g
@@ -219,6 +268,43 @@ mod tests {
             assert_eq!(Fassung::aus_nummer(f.nummer()), f);
             assert_eq!(f.original(), f.name().is_empty());
         }
+    }
+
+    /// Zwei Betten mit verschiedenen Faktoren, überall SUV 2: Die Bettgrenze darf nicht verschmieren
+    #[test]
+    fn pet_rechnet_in_suv_und_nur_auf_wunsch() {
+        use crate::volumen::Gitter;
+        let achsen = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let faktor = |z: usize| if z < 6 { 0.001 } else { 0.004 };
+        let mut v = Volumen {
+            masse: [24, 24, 12],
+            werte: (0..24 * 24 * 12).map(|i| (2.0 / faktor(i / 576)) as f32).collect(),
+            einheit: "Bq/ml".into(),
+            gitter: Gitter { ort: [0.0; 3], achsen, schritt: [4.0, 4.0, 3.0] },
+            bezug: "1".into(),
+            bilder: (0..12).collect(),
+            suv: Some(Ok((0..12).map(faktor).collect())),
+            hinweise: Vec::new(),
+            tier: false,
+            koerper: None,
+            fassungen: Default::default(),
+        };
+        let kanten = Fassung { scharf: true, ..Fassung::default() };
+        assert!(Wunsch { ct: kanten, pet: None }.fuer(&v).original());
+        let f = Wunsch { ct: kanten, pet: Some(Staerke::Stark) }.fuer(&v);
+        assert_eq!(f, Fassung { glatt: Some(Staerke::Stark), scharf: false, vorschau: false });
+        assert!(geht(&v).is_ok());
+        for f in [vorschau(&v, f).expect("dauert"), f] {
+            let g = rechne_fassung(&v, f, &AtomicBool::new(false), |_| ()).unwrap();
+            assert!(g.werte.iter().enumerate().all(|(i, w)| (*w as f64 * faktor(i / 576) - 2.0).abs() < 1e-4), "{f:?}");
+            assert_eq!(g.suv, v.suv);
+        }
+        v.suv = Some(Err("Gewicht fehlt".into()));
+        assert!(geht(&v).is_err());
+        v.suv = None;
+        assert!(Wunsch { ct: kanten, pet: Some(Staerke::Stark) }.fuer(&v).original());
+        v.einheit = "HU".into();
+        assert_eq!(Wunsch { ct: kanten, pet: Some(Staerke::Stark) }.fuer(&v), kanten);
     }
 
     #[test]

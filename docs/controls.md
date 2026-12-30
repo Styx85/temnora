@@ -40,6 +40,7 @@ function keys.
 | 1 to 7, 0 | more windows, default of the file |
 | H | type the window: centre and width; for PET and scintigraphy lower and upper limit |
 | E, Shift+E, C | CT display only: reduce noise lightly or strongly, enhance edges |
+| J, Shift+J | PET display only: reduce noise lightly or strongly |
 | N, I, T, P | smooth or pixel-exact, invert, annotations, patient data |
 
 **Measuring and information**

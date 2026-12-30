@@ -921,6 +921,17 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     warte(1500).await;
     foto(&f, bilder.as_ref(), "47-mpr-farbe.png");
     p.pruefe("MPR in derselben Farbe", bunt(farbpunkt(&f, (m.0 - 400.0, m.1 + 60.0))), &farbpunkt(&f, (m.0 - 400.0, m.1 + 60.0)));
+    // PET-Rauschen mindern auch in den drei Ebenen
+    let y = || h.mpr().zustand();
+    e.zeige_auf(m.0 - 400.0, m.1 + 60.0).await;
+    let vorher = y().zeiger;
+    e.taste(gdk::Key::j).await;
+    p.pruefe("PET beruhigt in den drei Ebenen, Messwert bleibt", bis(40.0, || y().fertig && y().fassung == 1).await && vorher.as_ref().is_some_and(|z| z.contains("SUV")) && y().zeiger == vorher, &(&vorher, y()));
+    e.taste(gdk::Key::e).await;
+    p.pruefe("Die CT-Taste ändert am PET nichts", y().fassung == 1, &y());
+    e.taste(gdk::Key::e).await;
+    e.taste(gdk::Key::j).await;
+    p.pruefe("und wieder Original", bis(5.0, || y().fertig && y().fassung == 0).await, &y());
     WidgetExt::activate_action(&f, "win.farbtabelle", Some(&"grau".to_variant())).expect("Aktion");
     warte(500).await;
     p.pruefe("und wieder grau", !bunt(farbpunkt(&f, (m.0 - 400.0, m.1 + 60.0))), &farbpunkt(&f, (m.0 - 400.0, m.1 + 60.0)));
@@ -1503,6 +1514,30 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     // CT 100 HU: 166, 0 HU: 102, Luft: 0. PET SUV 10: weiß, SUV 1: 102/0/0, SUV 0: durchsichtig
     p.pruefe("Farben bei 50 %", etwa(punkte(), [[210, 210, 210], [102, 51, 51], [0, 0, 0]]), &punkte());
     foto(&f, bilder.as_ref(), "25-fusion.png");
+
+    // PET-Rauschen mindern: gilt für PET und Überlagerung, nicht fürs CT, und Messwerte bleiben
+    e.zeige_auf(o.0, o.1).await;
+    let (vorher, ansicht) = (werte(), "PET nur zur Ansicht");
+    p.pruefe("Zeiger auf der Läsion", vorher[2].contains("SUV 10,00"), &vorher);
+    p.pruefe("PET ab Werk wie aufgenommen", !(0..3).any(|k| hat(k, "zur Ansicht")), &z());
+    for (taste, wort) in [(gdk::Key::j, "Ansicht rauschgemindert"), (gdk::Key::J, "Ansicht stark rauschgemindert")] {
+        e.taste(taste).await;
+        if taste == gdk::Key::j {
+            // Mitten in der Rechnung: Die CT-Taste darf das PET nicht aufhalten
+            e.taste(gdk::Key::c).await;
+            e.taste(gdk::Key::c).await;
+        }
+        p.pruefe(&format!("PET {wort}, auch in der Fusion"), bis(40.0, || r.fertig() && hat(1, wort) && hat(2, wort)).await && !hat(0, "zur Ansicht"), &z());
+        p.pruefe("Werte unter dem Zeiger vom Original", werte() == vorher, &(&vorher, werte()));
+    }
+    warte(300).await;
+    foto(&f, bilder.as_ref(), "26-pet-beruhigt.png");
+    e.taste(gdk::Key::c).await;
+    p.pruefe("CT-Kanten lassen das PET, wie es ist", bis(20.0, || r.fertig() && hat(0, "CT nur zur Ansicht Kanten") && hat(2, "CT nur zur Ansicht Kanten")).await && hat(1, ansicht) && hat(2, ansicht), &z());
+    e.taste(gdk::Key::c).await;
+    e.taste(gdk::Key::J).await;
+    p.pruefe("Dieselbe Taste noch einmal: wieder alles Original", bis(5.0, || r.fertig() && !(0..3).any(|k| hat(k, "zur Ansicht"))).await && werte() == vorher, &z());
+    e.zeige_auf(100.0, 700.0).await;
     aktion("win.deckkraft", Some("100"));
     warte(200).await;
     p.pruefe("Farben bei 100 %", etwa(punkte(), [[255, 255, 255], [102, 0, 0], [0, 0, 0]]), &punkte());

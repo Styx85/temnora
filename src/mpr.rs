@@ -246,6 +246,11 @@ pub fn einzelwert(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt, x: f64, y:
     innen.then(|| schneide(v, faktoren, &eins, &AtomicBool::new(false))).flatten()?.first().copied().filter(|w| w.is_finite())
 }
 
+/// Messwert zu einem Punkt des gezeigten Bildes `werte`; ist es verändert, wird er aus dem Original `v` neu gerechnet
+pub fn messwert(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt, werte: &[f32], x: usize, y: usize) -> Option<f32> {
+    if s.fassung == 0 { werte.get(y * s.masse[0] + x).copied() } else { einzelwert(v, faktoren, s, x as f64, y as f64) }
+}
+
 /// Abstände von der Ebene in mm, an denen eine dicke Schicht abgetastet wird
 fn tiefen(v: &Volumen, s: &Schnitt) -> Vec<f64> {
     let d = s.dicke.max(0.0);
@@ -342,14 +347,22 @@ mod tests {
     fn einzelwert_ist_der_bildpunkt_des_ganzen_schnitts() {
         let v = volumen([14, 12, 9], axial(), |p| (p[0] * 1.3).sin() * 300.0 + p[1] * p[2]);
         let mitte = v.gitter.ort(v.masse.map(|n| (n / 2) as f64));
-        for (e, dicke) in [(Ebene::Axial, 0.0), (Ebene::Koronar, 5.0), (Ebene::Sagittal, 3.0)] {
+        // Wie beim PET: eigener Faktor je Schicht
+        let je: Vec<f64> = (0..9).map(|z| 0.5 + 0.1 * z as f64).collect();
+        for (e, dicke, faktoren) in [(Ebene::Axial, 0.0, None), (Ebene::Koronar, 5.0, None), (Ebene::Sagittal, 3.0, None), (Ebene::Koronar, 0.0, Some(&je[..])), (Ebene::Sagittal, 3.0, Some(&je[..]))] {
             let s = Schnitt { dicke, fassung: 4, ..Schnitt::durch(&v, e.achsen(), mitte, raster(&v, e.achsen())) };
-            let alle = schneide(&v, None, &s, &AtomicBool::new(false)).unwrap();
+            let alle = schneide(&v, faktoren, &s, &AtomicBool::new(false)).unwrap();
             for (n, w) in alle.iter().enumerate().step_by(7) {
-                let eins = einzelwert(&v, None, &s, (n % s.masse[0]) as f64, (n / s.masse[0]) as f64);
+                let eins = einzelwert(&v, faktoren, &s, (n % s.masse[0]) as f64, (n / s.masse[0]) as f64);
                 assert!(eins.map_or(!w.is_finite(), |x| (x - w).abs() < 0.01), "{e:?} {n}: {eins:?} {w}");
             }
             assert_eq!(einzelwert(&v, None, &s, -1.0, 0.0), None);
+            // Das veränderte Bild zeigt überall 999: Der Messwert darf davon nichts wissen
+            let falsch = vec![999f32; alle.len()];
+            let n = (0..alle.len()).find(|n| alle[*n].is_finite()).unwrap();
+            let w = messwert(&v, faktoren, &s, &falsch, n % s.masse[0], n / s.masse[0]).unwrap();
+            assert!((w - alle[n]).abs() < 0.01, "{w} statt {}", alle[n]);
+            assert_eq!(messwert(&v, faktoren, &Schnitt { fassung: 0, ..s }, &falsch, n % s.masse[0], n / s.masse[0]), Some(999.0));
         }
     }
     use crate::volumen::Gitter;

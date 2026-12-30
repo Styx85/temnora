@@ -295,11 +295,15 @@ Grenze fürs Überschwingen: nach oben bis 200 HU, nach unten neben Weichteil bi
 Weichteilfenster eine schwarze Linie um den Knochen (Wunsch vom 30.12.2026: kräftiger). Das Lungenfenster gewinnt dadurch
 nichts. Bei feinen Voxeln vergleicht die Rauschminderung mit Lücken, damit dünne Schichten nicht viel länger dauern. Im Bild steht
 immer, was verändert ist; Messwerte kommen aus dem Original. Gerechnet wird einmal je Volumen im Hintergrund.
-**PET-Rauschen mindern** (Prototyp, `src/petrauschen.rs`, noch nicht in der Oberfläche): nicht-lokale Mittel in 3D, leicht und
-stark, nur mit SUV. Kleine Anreicherungen bleiben unverändert, wenn sie die Rauschspitzen ihrer Umgebung überragen; ein
+**PET-Rauschen mindern** (`src/petrauschen.rs`, Entscheidung vom 30.12.2026: als Schalter, ab Werk aus): nicht-lokale Mittel
+in 3D, leicht (J) und stark (Umschalt+J), nur mit SUV, unabhängig von den CT-Schaltern. Gilt in den drei Ebenen, den Feldern
+und der Überlagerung und steht dort im Bild; MIP, Einzelbild und alle Messwerte bleiben Original. Gerechnet wird in SUV, damit
+eine Bettgrenze nicht verschmiert. Zuerst erscheint eine einfach geglättete Vorschau mit demselben Schutz der Herde. Kleine Anreicherungen bleiben unverändert, wenn sie die Rauschspitzen ihrer Umgebung überragen; ein
 Schutz allein nach der Streuung ließ am echten Fall Rauschspitzen wie Herde stehen. Zahlen am Phantom: Test `tabelle`.
 Schwache Herde unter etwa 10 mm verlieren an Höhe, bei starkem Rauschen auch größere. Vergleichsprogramm:
-`examples/verbesserung.rs`. Vor dem Einbau: ärztliche Beurteilung, weitere Tracer und Geräte, Kennzeichnung, Umgang der MIP.
+`examples/verbesserung.rs`. Offen: ärztliche Beurteilung, weitere Tracer und Geräte.
+Kleine Aussparungen (kalte Herde) sind nicht geschützt und nicht vermessen; der Hinweis im Bild nennt sie. Höchstens 512 MB je
+Volumen und 1 bis 10 mm Punktabstand, sonst abgelehnt: Die Rechnung braucht zeitweise das Fünffache zusätzlich.
 Die drei Ebenen zeigen CT mit 3 mm Dicke und bis 1,5 mm Schritt in ganzen Schichten (Mittelwert), einstellbar; PET bleibt dünn. Offen: Stärke je
 Fenster, eigene Dicke in den Feldern.
 

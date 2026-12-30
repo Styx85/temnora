@@ -3,7 +3,7 @@ use crate::anordnung::{self, Anordnung};
 use crate::ansicht::{Ansicht, Werkzeug};
 use crate::belegung::{self, Belegung, mit_taste};
 use crate::bild::Fenster;
-use crate::ctbild::Fassung;
+use crate::ctbild::Wunsch;
 use crate::farbe::Farbe;
 use crate::verbesserung::Staerke;
 use crate::grenzen::Grenzen;
@@ -415,6 +415,11 @@ impl Hauptfenster {
         verb.append_section(None, &stufen);
         verb.append_section(None, &kanten);
         menue.append_submenu(Some("CT-Bild verbessern"), &verb);
+        let pet = gio::Menu::new();
+        for (id, name) in [("aus", "Wie aufgenommen"), ("leicht", "Leicht mindern"), ("stark", "Stark mindern")] {
+            pet.append(Some(name), Some(&format!("win.pet-glatt::{id}")));
+        }
+        menue.append_submenu(Some("PET-Rauschen mindern"), &pet);
         menue.append(Some("Ebenen gerade stellen (MPR)"), Some("win.mpr-gerade"));
         let hilfe = gio::Menu::new();
         hilfe.append(Some("Einstellungen …"), Some("win.einstellungen"));
@@ -833,14 +838,14 @@ impl Hauptfenster {
         });
         self.0.fenster.add_action(&farbe);
         // Ruft, wer auf die genaue Fassung gewartet hat; mehrere Felder ergeben eine Meldung
-        let fertig = gio::SimpleAction::new("ct-fertig", Some(glib::VariantTy::STRING));
+        let fertig = gio::SimpleAction::new("fassung-fertig", Some(glib::VariantTy::STRING));
         let (h, letzte) = (self.0.hinweise.downgrade(), RefCell::new(glib::WeakRef::<adw::Toast>::new()));
         fertig.connect_activate(move |_, p| {
-            let (Some(h), Some(name)) = (h.upgrade(), p.and_then(|p| p.str())) else { return };
+            let (Some(h), Some(text)) = (h.upgrade(), p.and_then(|p| p.str())) else { return };
             if let Some(t) = letzte.borrow().upgrade() {
                 t.dismiss();
             }
-            let t = adw::Toast::builder().title(format!("CT fertig gerechnet: {name}")).timeout(3).build();
+            let t = adw::Toast::builder().title(text).timeout(3).build();
             letzte.borrow().set(Some(&t));
             h.add_toast(t);
         });
@@ -931,33 +936,39 @@ impl Hauptfenster {
         let glatt = gio::SimpleAction::new_stateful("ct-glatt", Some(glib::VariantTy::STRING), &"aus".to_variant());
         let scharf = gio::SimpleAction::new_stateful("ct-scharf", None, &false.to_variant());
         let t = Rc::downgrade(&self.0);
-        let setze = move |aendern: &dyn Fn(&mut Fassung)| {
-            let Some(t) = t.upgrade() else { return Fassung::default() };
+        let setze = move |aendern: &dyn Fn(&mut Wunsch)| {
+            let Some(t) = t.upgrade() else { return Wunsch::default() };
             let mut f = t.ansicht.fassung();
             aendern(&mut f);
             t.ansicht.setze_fassung(f);
             t.mpr.fassung_geaendert();
             t.felder.fassung_geaendert();
-            if t.anordnung.borrow().is_none() && t.stapel.visible_child_name().as_deref() == Some("bild") && !f.original() {
+            if t.anordnung.borrow().is_none() && t.stapel.visible_child_name().as_deref() == Some("bild") && f != Wunsch::default() {
                 t.hinweise.add_toast(adw::Toast::new("Verbessert werden die drei Ebenen und mehrere Felder; das Einzelbild bleibt wie aufgenommen"));
             }
             f
         };
-        let s = setze.clone();
-        glatt.connect_activate(move |a, p| {
-            let Some(p) = p else { return };
-            // Dieselbe Taste noch einmal zeigt wieder das Original
-            let neu = match p.str().filter(|_| a.state().as_ref() != Some(p)) {
-                Some("leicht") => Some(Staerke::Leicht),
-                Some("stark") => Some(Staerke::Stark),
-                _ => None,
-            };
-            s(&|f| f.glatt = neu);
-            a.set_state(&match neu { None => "aus", Some(Staerke::Leicht) => "leicht", Some(Staerke::Stark) => "stark" }.to_variant());
-        });
+        type Setzer = fn(&mut Wunsch, Option<Staerke>);
+        let pet = gio::SimpleAction::new_stateful("pet-glatt", Some(glib::VariantTy::STRING), &"aus".to_variant());
+        let stufen: [(&gio::SimpleAction, Setzer); 2] = [(&glatt, |w, s| w.ct.glatt = s), (&pet, |w, s| w.pet = s)];
+        for (aktion, stelle) in stufen {
+            let s = setze.clone();
+            aktion.connect_activate(move |a, p| {
+                let Some(p) = p else { return };
+                // Dieselbe Taste noch einmal zeigt wieder das Original
+                let neu = match p.str().filter(|_| a.state().as_ref() != Some(p)) {
+                    Some("leicht") => Some(Staerke::Leicht),
+                    Some("stark") => Some(Staerke::Stark),
+                    _ => None,
+                };
+                s(&|w| stelle(w, neu));
+                a.set_state(&match neu { None => "aus", Some(Staerke::Leicht) => "leicht", Some(Staerke::Stark) => "stark" }.to_variant());
+            });
+        }
+        self.0.fenster.add_action(&pet);
         scharf.connect_activate(move |a, _| {
-            let f = setze(&|f| f.scharf = !f.scharf);
-            a.set_state(&f.scharf.to_variant());
+            let f = setze(&|w| w.ct.scharf = !w.ct.scharf);
+            a.set_state(&f.ct.scharf.to_variant());
         });
         self.0.fenster.add_action(&glatt);
         self.0.fenster.add_action(&scharf);

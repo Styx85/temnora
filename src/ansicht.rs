@@ -1,6 +1,6 @@
 //! Die Bildfläche: zeigt ein Schnittbild, blättert, fenstert, zoomt und misst.
 use crate::belegung::{self, Rad, Zug};
-use crate::ctbild::Fassung;
+use crate::ctbild::Wunsch;
 use crate::farbe::Farbe;
 use crate::bild::{Bild, Fenster, Kennlinie, helligkeit};
 use crate::eigene::Eigene;
@@ -96,7 +96,7 @@ pub struct Innen {
     berechnet: Cell<Option<Fenster>>,
     umkehren: Cell<bool>,
     farbe: Cell<Farbe>,
-    fassung: Cell<Fassung>,
+    fassung: Cell<Wunsch>,
     /// Umgekehrte Farbtabelle; `umkehren` gilt nur für Grau
     farbe_umgekehrt: Cell<bool>,
     zoom: Cell<f64>,
@@ -1219,13 +1219,13 @@ impl Ansicht {
         self.imp().melde();
     }
 
-    /// CT-Fassung für MPR und Felder; das Einzelbild zeigt immer das Original
-    pub fn setze_fassung(&self, f: Fassung) {
+    /// Fassung von CT und PET für MPR und Felder; das Einzelbild zeigt immer das Original
+    pub fn setze_fassung(&self, f: Wunsch) {
         self.imp().fassung.set(f);
         self.imp().melde();
     }
 
-    pub fn fassung(&self) -> Fassung {
+    pub fn fassung(&self) -> Wunsch {
         self.imp().fassung.get()
     }
 

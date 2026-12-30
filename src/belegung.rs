@@ -290,6 +290,10 @@ impl Belegung {
         neu(b, "ct-glatt::stark", "Rauschen stark mindern, noch einmal: Original", &["<Shift>e"]);
         neu(b, "ct-glatt::aus", "Rauschen wie aufgenommen", &[]);
         neu(b, "ct-scharf", "Kanten anheben", &["c"]);
+        let b = "PET-Rauschen mindern";
+        neu(b, "pet-glatt::leicht", "Leicht mindern, noch einmal: Original", &["j"]);
+        neu(b, "pet-glatt::stark", "Stark mindern, noch einmal: Original", &["<Shift>j"]);
+        neu(b, "pet-glatt::aus", "Wie aufgenommen", &[]);
         let b = "Fenster";
         neu(b, "fenster-datei", "Vorgabe der Datei", &["0"]);
         neu(b, "fenster-grenzen", "Fenster von Hand", &["h"]);

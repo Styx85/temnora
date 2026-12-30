@@ -31,7 +31,7 @@ English. Match the style around you: short names, comments only for the reason w
 | Reading files and series | `modell.rs`, `lader.rs`, `bild.rs`, `datenstrom.rs`, `tags.rs` |
 | Geometry, volume, slices | `geometrie.rs`, `volumen.rs`, `vorrat.rs`, `mpr.rs`, `mip.rs` |
 | SUV and measuring | `suv.rs`, `eigene.rs`, `voi.rs`, `messen.rs`, `strecken.rs` |
-| CT display filters | `verbesserung.rs`, `ctbild.rs` |
+| Display filters for CT and PET | `verbesserung.rs`, `petrauschen.rs`, `ctbild.rs` |
 | Colours | `farbe.rs`, `farbtabellen.rs` |
 | Single image, fields, three planes | `ansicht.rs`, `felder.rs`, `mpransicht.rs` |
 | Window, settings, keys | `hauptfenster.rs`, `einstellungen.rs`, `belegung.rs`, `anordnung.rs` |

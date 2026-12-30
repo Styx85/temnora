@@ -1,5 +1,5 @@
-//! Prototyp: Rauschen im PET für die Anzeige mindern. Das Original bleibt, wie es ist: SUV, Messkugeln und Volumen kommen
-//! nie aus diesem Ergebnis. Noch nicht in der Oberfläche.
+//! Rauschen im PET für die Anzeige mindern. Das Original bleibt, wie es ist: SUV, Messkugeln und Volumen kommen nie aus
+//! diesem Ergebnis.
 //!
 //! Nicht-lokale Mittel in 3D (Buades, Coll, Morel, <https://www.ipol.im/pub/art/2011/bcm_nlm/>), eigene Umsetzung. Anders
 //! als beim CT ist PET-Rauschen über mehrere Punkte verklumpt und wächst etwa mit der Anreicherung. Deshalb wird die relative
@@ -8,7 +8,7 @@
 //! Der Vergleich mit der mittleren Streuung genügt nicht: Von Tausenden Spitzen lägen viele zufällig darüber, und im
 //! beruhigten Bild sähen sie aus wie Herde.
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Darunter ist Luft neben dem Körper (SUV)
 const KOERPER: f32 = 0.2;
@@ -18,6 +18,30 @@ const FERN: f64 = 12.0;
 const KACHEL: f64 = 40.0;
 /// Halbwertsbreite in mm, wo sich nichts Ähnliches findet
 const GROB: f64 = 6.0;
+/// Bei feinen Punkten mit Lücken suchen, etwa so weit auseinander (mm): Das Rauschen benachbarter Punkte hängt ohnehin
+/// zusammen, und die Zeit wüchse sonst mit der sechsten Potenz
+const LUECKE: f64 = 4.0;
+
+/// Die Rechnung braucht zeitweise das Fünffache zusätzlich
+const HOECHSTENS: usize = 512 << 20;
+
+/// Ob sich die Aufnahme eignet: SUV in jeder Schicht, genug und nicht zu viele Punkte, üblicher Abstand
+pub fn geeignet(suv: &Result<Vec<f64>, String>, masse: [usize; 3], schritt: [f64; 3]) -> Result<(), &'static str> {
+    let Ok(f) = suv else { return Err("PET-Rauschen mindern geht nur mit SUV") };
+    if f.len() != masse[2] || f.iter().any(|f| !f.is_normal() || *f < 0.0) {
+        return Err("PET-Rauschen mindern geht nur mit SUV in jeder Schicht");
+    }
+    if masse[2] < 3 || masse[0] < 16 || masse[1] < 16 {
+        return Err("Zu wenige Schichten oder Bildpunkte, um das Rauschen im PET zu messen");
+    }
+    if !schritt.iter().all(|s| (1.0..=10.0).contains(s)) {
+        return Err("PET-Rauschen mindern geht nur bei 1 bis 10 mm Punktabstand");
+    }
+    if masse.iter().product::<usize>() > HOECHSTENS / size_of::<f32>() {
+        return Err("PET zu groß, um das Rauschen zu mindern");
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Art {
@@ -85,6 +109,10 @@ fn falte(masse: [usize; 3], werte: &[f32], kerne: [&[f32]; 3], abbruch: &AtomicB
 
 /// Gauß-Filter mit dieser Halbwertsbreite in mm
 pub fn gauss(masse: [usize; 3], schritt: [f64; 3], werte: &[f32], fwhm: f64) -> Vec<f32> {
+    gauss_bis(masse, schritt, werte, fwhm, &AtomicBool::new(false))
+}
+
+fn gauss_bis(masse: [usize; 3], schritt: [f64; 3], werte: &[f32], fwhm: f64, abbruch: &AtomicBool) -> Vec<f32> {
     let kerne: [Vec<f32>; 3] = schritt.map(|mm| {
         let s = fwhm / (8.0 * 2f64.ln()).sqrt() / mm;
         let r = (3.0 * s).ceil() as i64;
@@ -92,7 +120,7 @@ pub fn gauss(masse: [usize; 3], schritt: [f64; 3], werte: &[f32], fwhm: f64) -> 
         let summe: f64 = k.iter().sum();
         k.iter().map(|k| (k / summe) as f32).collect()
     });
-    falte(masse, werte, [&kerne[0], &kerne[1], &kerne[2]], &AtomicBool::new(false))
+    falte(masse, werte, [&kerne[0], &kerne[1], &kerne[2]], abbruch)
 }
 
 /// Relative Streuung (Standardabweichung durch Mittel) auf einem groben Raster
@@ -104,14 +132,14 @@ struct Streuung {
 
 impl Streuung {
     /// `werte` gegen das örtliche Mittel `mittel`
-    fn miss(masse: [usize; 3], schritt: [f64; 3], werte: &[f32], mittel: &[f32]) -> Self {
+    fn miss(masse: [usize; 3], schritt: [f64; 3], werte: &[f32], mittel: &[f32], abbruch: &AtomicBool) -> Self {
         let [b, h, tiefe] = masse;
         let je: [usize; 3] = std::array::from_fn(|k| ((KACHEL / schritt[k]).round() as usize).clamp(4, masse[k].max(4)));
         let n: [usize; 3] = std::array::from_fn(|k| masse[k].div_ceil(je[k]));
         let fern: [usize; 3] = std::array::from_fn(|k| ((FERN / schritt[k]).ceil() as usize).max(1));
         let weiter = [1, b, b * h];
         let mut s = vec![f32::NAN; n.iter().product()];
-        je_schicht(&mut s, n[0] * n[1], &AtomicBool::new(false), |kz, s| {
+        je_schicht(&mut s, n[0] * n[1], abbruch, |kz, s| {
             let mut d: [Vec<f32>; 3] = Default::default();
             for (k, s) in s.iter_mut().enumerate() {
                 let kachel = [k % n[0], k / n[0], kz];
@@ -176,7 +204,7 @@ const DRITTEL: [f32; 3] = [1.0 / 3.0; 3];
 
 /// Wo Herde unverändert bleiben sollen: 0 gar nicht, 1 ganz. Ein Herd ist eine örtliche Spitze des Mittels aus 3 × 3 × 3
 /// Punkten. Ihre Höhe über dem Median der Schale 12 bis 20 mm ringsum muss aus den Höhen der Spitzen im Umkreis herausfallen.
-fn schutz(masse: [usize; 3], schritt: [f64; 3], nah: &[f32], [ab, ganz]: [f32; 2]) -> Vec<f32> {
+fn schutz(masse: [usize; 3], schritt: [f64; 3], nah: &[f32], [ab, ganz]: [f32; 2], abbruch: &AtomicBool) -> Vec<f32> {
     let [b, h, n] = masse;
     let mut p = vec![0f32; nah.len()];
     let kugel = |innen: f64, aussen: f64| -> Vec<([isize; 3], f64)> {
@@ -205,7 +233,14 @@ fn schutz(masse: [usize; 3], schritt: [f64; 3], nah: &[f32], [ab, ganz]: [f32; 2
     let mut ring = Vec::new();
     for i in 0..nah.len() {
         let (m, ort) = (nah[i], [i % b, i / b % h, i / b / h]);
+        if i % b == 0 && abbruch.load(Ordering::Relaxed) {
+            return p;
+        }
         if m.is_nan() || m <= KOERPER || nachbarn.iter().any(|(d, _)| ziel(ort, *d).is_some_and(|j| nah[j] > m)) {
+            continue;
+        }
+        // Ringsum alles gleich ist keine Spitze
+        if nachbarn.iter().filter_map(|(d, _)| ziel(ort, *d)).all(|j| nah[j] == m) {
             continue;
         }
         ring.clear();
@@ -259,25 +294,38 @@ fn schutz(masse: [usize; 3], schritt: [f64; 3], nah: &[f32], [ab, ganz]: [f32; 2
     p
 }
 
+/// Fehlende Werte bekommen für die Rechnung das Mittel ihrer Nachbarn, sonst würden diese dunkler. Im Ergebnis fehlen sie wieder
+fn ohne_luecken([b, h, n]: [usize; 3], suv: &[f32]) -> Vec<f32> {
+    let mut aus = suv.to_vec();
+    for i in (0..suv.len()).filter(|i| !suv[*i].is_finite()) {
+        let (x, y, z) = (i % b, i / b % h, i / b / h);
+        let nah = |k: usize, um: usize, n: usize| (k + um).checked_sub(1).filter(|k| *k < n);
+        let da: Vec<f32> = (0..27).filter_map(|k| Some(suv[(nah(z, k / 9, n)? * h + nah(y, k / 3 % 3, h)?) * b + nah(x, k % 3, b)?])).filter(|w| w.is_finite()).collect();
+        aus[i] = if da.is_empty() { 0.0 } else { da.iter().sum::<f32>() / da.len() as f32 };
+    }
+    aus
+}
+
 /// Rauschgeminderte Fassung nur für die Anzeige. `suv` sind SUV-Werte, `schritt` ist der Abstand der Punkte in mm.
-/// None nach Abbruch.
-pub fn verbessere(masse: [usize; 3], schritt: [f64; 3], suv: &[f32], art: Art, abbruch: &AtomicBool) -> Option<Vec<f32>> {
+/// None nach Abbruch. `fortschritt` bekommt die Zahl fertiger Schichten und läuft in Arbeitsfäden.
+pub fn verbessere(masse: [usize; 3], schritt: [f64; 3], suv: &[f32], art: Art, abbruch: &AtomicBool, fortschritt: impl Fn(usize) + Sync) -> Option<Vec<f32>> {
     let [b, h, n] = masse;
     let mittel3 = |v: &[f32]| falte(masse, v, [&DRITTEL; 3], abbruch);
-    // Fehlende Werte zählen als Luft und bleiben am Ende, wie sie sind
-    let sauber: Vec<f32> = suv.iter().map(|w| if w.is_finite() { *w } else { 0.0 }).collect();
+    let sauber = ohne_luecken(masse, suv);
     let nah = mittel3(&sauber);
-    let streuung = Streuung::miss(masse, schritt, &sauber, &nah);
+    let streuung = Streuung::miss(masse, schritt, &sauber, &nah, abbruch);
     let mut varianz = vec![0f32; suv.len()];
     je_schicht(&mut varianz, b * h, abbruch, |z, v| {
         v.iter_mut().enumerate().for_each(|(i, v)| *v = (streuung.an([i % b, i / b, z]) * nah[z * b * h + i].max(0.0)).powi(2));
     });
 
-    let r: [isize; 3] = schritt.map(|s| (art.weit / s) as isize);
+    let luecke = schritt.map(|s| ((LUECKE / s).round() as isize).max(1));
+    let r: [isize; 3] = std::array::from_fn(|k| (art.weit / schritt[k]) as isize / luecke[k]);
     let mut wege = Vec::new();
     for dz in -r[2]..=r[2] {
         for dy in -r[1]..=r[1] {
             for dx in -r[0]..=r[0] {
+                let [dx, dy, dz] = [dx * luecke[0], dy * luecke[1], dz * luecke[2]];
                 let d2: f64 = [dx, dy, dz].iter().zip(schritt).map(|(i, s)| (*i as f64 * s).powi(2)).sum();
                 if d2 <= art.weit * art.weit {
                     wege.push([dx, dy, dz]);
@@ -286,16 +334,28 @@ pub fn verbessere(masse: [usize; 3], schritt: [f64; 3], suv: &[f32], art: Art, a
         }
     }
     // Eine Rauschspitze findet kaum Ähnliches und bliebe stehen: Je weniger, desto mehr zählt das einfache Mittel
-    let grob = gauss(masse, schritt, &sauber, GROB);
+    let grob = gauss_bis(masse, schritt, &sauber, GROB, abbruch);
     let ersatz = wege.len() as f32 * 0.1;
     let mut aus = sauber.clone();
+    let fertig = AtomicUsize::new(0);
     je_schicht(&mut aus, b * h, abbruch, |z, aus| {
         let (mut summe, mut gewicht) = (vec![0f32; b * h], vec![0f32; b * h]);
         let (mut roh, mut zeilen) = (vec![0f32; b * h], vec![0f32; b * h]);
+        // Nur der Körper, mit einem Punkt Rand für die Vergleiche; Luft bleibt ohnehin Original
+        let mut kasten = [[usize::MAX, 0]; 2];
+        for i in (0..b * h).filter(|i| nah[z * b * h + i] > KOERPER) {
+            for (k, p) in kasten.iter_mut().zip([i % b, i / b]) {
+                *k = [k[0].min(p), k[1].max(p)];
+            }
+        }
         for [dx, dy, dz] in &wege {
+            if kasten[0][0] == usize::MAX || abbruch.load(Ordering::Relaxed) {
+                break;
+            }
             let Some(zq) = z.checked_add_signed(*dz).filter(|z| *z < n) else { continue };
             let bereich = |d: isize, n: usize| (-d).max(0) as usize..(n as isize - d.max(0)).max(0) as usize;
-            let (xs, ys) = (bereich(*dx, b), bereich(*dy, h));
+            let im_kasten = |r: std::ops::Range<usize>, [von, bis]: [usize; 2]| r.start.max(von.saturating_sub(1))..r.end.min(bis + 2);
+            let (xs, ys) = (im_kasten(bereich(*dx, b), kasten[0]), im_kasten(bereich(*dy, h), kasten[1]));
             if xs.is_empty() || ys.is_empty() {
                 continue;
             }
@@ -335,13 +395,37 @@ pub fn verbessere(masse: [usize; 3], schritt: [f64; 3], suv: &[f32], art: Art, a
                 *a += art.anteil * ((summe[i] + fehlt * grob[z * b * h + i]) / (gewicht[i] + fehlt) - *a);
             }
         }
+        fortschritt(fertig.fetch_add(1, Ordering::Relaxed) + 1);
     });
+    drop((varianz, grob));
+    if abbruch.load(Ordering::Relaxed) {
+        return None;
+    }
+    stelle_her(masse, schritt, suv, &sauber, &nah, art, &mut aus, abbruch);
+    (!abbruch.load(Ordering::Relaxed)).then_some(aus)
+}
+
+/// Schnelle Vorschau: einfach geglättet, mit demselben Schutz für Herde
+pub fn vorschau(masse: [usize; 3], schritt: [f64; 3], suv: &[f32], art: Art, abbruch: &AtomicBool) -> Option<Vec<f32>> {
+    let sauber = ohne_luecken(masse, suv);
+    let nah = falte(masse, &sauber, [&DRITTEL; 3], abbruch);
+    let mut aus = gauss_bis(masse, schritt, &sauber, GROB, abbruch);
+    if abbruch.load(Ordering::Relaxed) {
+        return None;
+    }
+    aus.iter_mut().zip(&sauber).zip(&nah).for_each(|((a, o), nah)| *a = if *nah > KOERPER { o + art.anteil * (*a - o) } else { *o });
+    stelle_her(masse, schritt, suv, &sauber, &nah, art, &mut aus, abbruch);
+    (!abbruch.load(Ordering::Relaxed)).then_some(aus)
+}
+
+/// Geschützte Herde und fehlende Werte wieder wie im Original
+#[allow(clippy::too_many_arguments)]
+fn stelle_her(masse: [usize; 3], schritt: [f64; 3], suv: &[f32], sauber: &[f32], nah: &[f32], art: Art, aus: &mut [f32], abbruch: &AtomicBool) {
     if let Some(grenzen) = art.schutz {
-        let p = schutz(masse, schritt, &nah, grenzen);
-        aus.iter_mut().zip(&sauber).zip(&p).for_each(|((a, o), p)| *a += p * (o - *a));
+        let p = schutz(masse, schritt, nah, grenzen, abbruch);
+        aus.iter_mut().zip(sauber).zip(&p).for_each(|((a, o), p)| *a += p * (o - *a));
     }
     aus.iter_mut().zip(suv).filter(|(_, o)| !o.is_finite()).for_each(|(a, o)| *a = *o);
-    (!abbruch.load(Ordering::Relaxed)).then_some(aus)
 }
 
 #[cfg(test)]
@@ -452,7 +536,7 @@ mod tests {
     }
 
     fn nlm(v: &[f32], art: Art) -> Vec<f32> {
-        verbessere(MASSE, MM, v, art, &AtomicBool::new(false)).unwrap()
+        verbessere(MASSE, MM, v, art, &AtomicBool::new(false), |_| ()).unwrap()
     }
 
     #[test]
@@ -475,9 +559,64 @@ mod tests {
         v[luecke] = f32::NAN;
         let g = nlm(&v, Art::STARK);
         assert!(g.iter().enumerate().all(|(i, w)| w.is_nan() == (i == luecke)));
-        assert!(verbessere(MASSE, MM, &v, Art::STARK, &AtomicBool::new(true)).is_none());
+        // Eine Lücke in gleichmäßiger Fläche macht ihre Nachbarn nicht dunkler
+        let mut eben = vec![2f32; v.len()];
+        eben[luecke] = f32::NAN;
+        for g in [nlm(&eben, Art::STARK), vorschau(MASSE, MM, &eben, Art::STARK, &AtomicBool::new(false)).unwrap()] {
+            assert!(g.iter().enumerate().all(|(i, w)| i == luecke || (w - 2.0).abs() < 1e-4));
+        }
+        assert!(verbessere(MASSE, MM, &v, Art::STARK, &AtomicBool::new(true), |_| ()).is_none());
         let luft = vec![0f32; v.len()];
         assert_eq!(nlm(&luft, Art::STARK), luft);
+    }
+
+    #[test]
+    fn vorschau_beruhigt_und_laesst_herde() {
+        let v = phantom(4.0, 0.1, 7);
+        let g = vorschau(MASSE, MM, &v, Art::STARK, &AtomicBool::new(false)).unwrap();
+        assert!(unruhe(&g) < 0.8 * unruhe(&v));
+        for (g, (neu, alt)) in GROSS.iter().zip(spitzen(&g).iter().zip(spitzen(&v))) {
+            assert!(*g < 10.0 || *neu > 0.97 * alt, "{g} mm: {neu} statt {alt}");
+        }
+        assert!(vorschau(MASSE, MM, &v, Art::STARK, &AtomicBool::new(true)).is_none());
+    }
+
+    #[test]
+    fn feine_punkte_mit_luecken() {
+        // SUV 2 mit einer Kugel (10 mm, SUV 10) in 2-mm-Punkten, Rauschen mit 6 mm Korn
+        let (masse, mm) = ([64, 64, 40], [2.036, 2.036, 2.027]);
+        // 4 / 2,036 ist knapp unter 2: Auch dann gilt jede zweite Stelle
+        let mitte = (20 * 64 + 32) * 64 + 32;
+        let rein: Vec<f32> = (0..64 * 64 * 40).map(|i| if [i % 64, i / 64 % 64, i / 4096].iter().zip([32.0, 32.0, 20.0]).map(|(x, m)| ((*x as f64 - m) * 2.0).powi(2)).sum::<f64>() <= 25.0 { 10.0 } else { 2.0 }).collect();
+        let mut z = zufall(3);
+        let r = gauss(masse, mm, &(0..rein.len()).map(|_| z() as f32).collect::<Vec<_>>(), 6.0);
+        let s = (r.iter().map(|x| x * x).sum::<f32>() / r.len() as f32).sqrt();
+        let v: Vec<f32> = gauss(masse, mm, &rein, 6.0).iter().zip(&r).map(|(v, r)| v * (1.0 + 0.1 / s * r)).collect();
+        let g = verbessere(masse, mm, &v, Art::STARK, &AtomicBool::new(false), |_| ()).unwrap();
+        // Ein Quader fern der Kugel
+        let streuung = |v: &[f32]| {
+            let w: Vec<f32> = (0..16 * 40 * 24).map(|i| v[((8 + i / 640) * 64 + 12 + i / 16 % 40) * 64 + 4 + i % 16]).collect();
+            let m = w.iter().sum::<f32>() / w.len() as f32;
+            (m, (w.iter().map(|x| (x - m).powi(2)).sum::<f32>() / w.len() as f32).sqrt())
+        };
+        let ((ma, sa), (mn, sn)) = (streuung(&v), streuung(&g));
+        assert!(sn < 0.7 * sa, "{sn} statt {sa}");
+        assert!((mn - ma).abs() < 0.03, "{mn} statt {ma}");
+        assert!(g[mitte] > 0.97 * v[mitte], "{} statt {}", g[mitte], v[mitte]);
+    }
+
+    #[test]
+    fn nur_mit_suv_in_jeder_schicht() {
+        let (m, mm) = ([100, 100, 3], [4.0, 4.0, 3.0]);
+        assert!(geeignet(&Ok(vec![0.1; 3]), m, mm).is_ok());
+        for f in [Err("fehlt".into()), Ok(vec![0.1; 2]), Ok(vec![0.1, 0.0, 0.1]), Ok(vec![0.1, f64::NAN, 0.1]), Ok(vec![0.1, -0.1, 0.1])] {
+            assert!(geeignet(&f, m, mm).is_err());
+        }
+        assert!(geeignet(&Ok(vec![0.1; 2]), [100, 100, 2], mm).is_err() && geeignet(&Ok(vec![0.1; 3]), [15, 100, 3], mm).is_err());
+        for mm in [[1e-6; 3], [4.0, 4.0, 50.0], [f64::NAN; 3]] {
+            assert!(geeignet(&Ok(vec![0.1; 3]), m, mm).is_err());
+        }
+        assert!(geeignet(&Ok(vec![0.1; 1000]), [400, 400, 1000], mm).is_err());
     }
 
     #[test]

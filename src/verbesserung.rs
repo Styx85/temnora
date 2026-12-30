@@ -672,7 +672,7 @@ mod tests {
         let v = verrauscht(masse, 0.0, |x, _, _| 40.0 + 860.0 / (1.0 + (-(x as f64 - 24.0) / 1.2).exp()));
         let g = schaerfe(masse, SCHRITT, &v, &v, &AtomicBool::new(false)).unwrap();
         let (a, b) = g.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), w| (a.min(*w), b.max(*w)));
-        assert!(a >= 40.0 - SAUM_DUNKEL.1 && b <= 900.0 + SAUM.1, "{a} {b}");
+        assert!(a >= -60.0 && b <= 1100.0, "{a} {b}");
         assert!(g[25] - g[22] > 1.1 * (v[25] - v[22]) && (g[2] - v[2]).abs() < 0.1 && (g[45] - v[45]).abs() < 0.1);
         let mut v = v;
         v[100] = f32::NAN;

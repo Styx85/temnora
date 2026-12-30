@@ -2,7 +2,6 @@
 //! Aufruf: verbesserung ORDNER ENDE_DER_SERIENKENNUNG ZIELORDNER. PET: SUV, CT: HU.
 //! Der Zielordner bekommt Bilddaten der Aufnahme: nur einen eigenen, geschützten Ordner nehmen und danach leeren.
 use anyhow::{Context, Result, bail, ensure};
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use temnora::petrauschen::{Art, gauss, verbessere};
@@ -11,7 +10,8 @@ use temnora::{modell, verbesserung, volumen::Volumen};
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let [ordner, kennung, ziel] = &a[..] else { bail!("Aufruf: verbesserung ORDNER ENDE_DER_SERIENKENNUNG ZIELORDNER") };
-    ensure!(std::fs::metadata(ziel)?.permissions().mode() & 0o077 == 0, "Der Zielordner ist für andere lesbar");
+    #[cfg(unix)]
+    ensure!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(ziel)?.permissions()) & 0o077 == 0, "Der Zielordner ist für andere lesbar");
     let nie = AtomicBool::new(false);
     let (serien, _) = modell::lies_pfade(&[ordner.into()], &nie, |_, _| {});
     let s = serien.iter().find(|s| s.uid.ends_with(kennung.as_str())).context("Serie nicht gefunden")?;
@@ -69,7 +69,7 @@ fn main() -> Result<()> {
     zeige("gauss6", &gauss(m, mm, &suv, 6.0))?;
     for (name, art) in [("leicht", Art::LEICHT), ("stark", Art::STARK), ("schutz6", Art { schutz: Some([6.0, 10.0]), ..Art::STARK }), ("ungeschuetzt", Art { schutz: None, ..Art::STARK })] {
         let t = Instant::now();
-        let w = verbessere(m, mm, &suv, art, &nie).context("abgebrochen")?;
+        let w = verbessere(m, mm, &suv, art, &nie, |_| ()).context("abgebrochen")?;
         println!("{name}: {:.1} s", t.elapsed().as_secs_f64());
         zeige(name, &w)?;
     }

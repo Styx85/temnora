@@ -16,7 +16,8 @@
 
 **Better to look at, never measured from**
 - Noise reduction, light (E) or strong (Shift+E). A quick preview appears first; the precise result replaces it
-- Edge enhancement for the bone window (C), only next to bone and calcium, so skin and pleura get no bright rim
+- Edge enhancement for the bone window (C), only where values exceed about 150 HU: bone and calcium, but also contrast
+  medium and metal. Skin and pleura get no bright rim. Edges may overshoot by up to 200 HU, for display only
 - Results stay in memory, so switching off and on again is immediate
 - The image always says what was changed. All values come from the original data
 

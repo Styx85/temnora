@@ -14,7 +14,7 @@ use crate::farbe::{Farbe, faerbe, feinheit, verfeinere};
 use crate::geometrie::{Lage, V3, kreuz, skalar};
 use crate::mip;
 use crate::modell::Serie;
-use crate::mpr::{Ebene, einzelwert, Schnitt, achse, echt, gerade, raster, schneide, spanne};
+use crate::mpr::{Ebene, messwert, Schnitt, achse, echt, gerade, raster, schneide, spanne};
 use crate::mpransicht::name;
 use crate::volumen::Volumen;
 use adw::subclass::prelude::*;
@@ -72,10 +72,12 @@ struct Inhalt {
     /// Hatte das zuletzt geladene Volumen dieser Serie einen SUV?
     hat_suv: Cell<Option<bool>>,
     bild: RefCell<Option<(Schnitt, Vec<f32>)>>,
-    /// Verbesserte Fassung des CT
+    /// Verbesserte Fassung des CT oder PET
     besser: RefCell<Option<(Fassung, Arc<Volumen>)>>,
     rechnet_fassung: RefCell<Option<glib::JoinHandle<()>>>,
     fassung_fehlt: Cell<bool>,
+    /// Fassung, die zuletzt verlangt wurde
+    gewuenscht: Cell<Fassung>,
     /// Nur bei der MIP: woher jeder Bildpunkt stammt
     stellen: RefCell<Vec<u32>>,
     textur: RefCell<Option<gdk::Texture>>,
@@ -114,6 +116,7 @@ impl Inhalt {
             besser: RefCell::default(),
             rechnet_fassung: RefCell::default(),
             fassung_fehlt: Cell::default(),
+            gewuenscht: Cell::default(),
             stellen: RefCell::default(),
             textur: RefCell::default(),
             feinheit: Cell::new(1),
@@ -124,6 +127,14 @@ impl Inhalt {
         match &*self.laden.borrow() {
             Laden::Da(v) => Some(v.clone()),
             _ => None,
+        }
+    }
+
+    /// Volumen und Schnitt in der gewünschten Fassung, sobald sie da ist
+    fn in_fassung(&self, v: Arc<Volumen>, s: Schnitt) -> (Arc<Volumen>, Schnitt) {
+        match &*self.besser.borrow() {
+            Some((fassung, besser)) => (besser.clone(), Schnitt { fassung: fassung.nummer(), ..s }),
+            None => (v, s),
         }
     }
 
@@ -163,7 +174,7 @@ impl Inhalt {
             p = s.punkt_von(v.gitter.ort(v.gitter.index(s.ort_von(p[0], p[1])).map(f64::round))).0;
         }
         let n = self.bildpunkt(s.ort_von(p[0], p[1]))?;
-        let w = if s.fassung == 0 { werte[n] } else { einzelwert(&v, suv(&v), s, (n % s.masse[0]) as f64, (n / s.masse[0]) as f64)? };
+        let w = messwert(&v, suv(&v), s, werte, n % s.masse[0], n / s.masse[0])?;
         let t = self.beschrifte(&v, w);
         Some(if echt { t } else { t + "\n(interpoliert)" })
     }
@@ -610,16 +621,13 @@ impl Innen {
             return vec![f.volumen().and_then(|v| Some((mip::bild(&v, f.soll_winkel())?, v))).map(|(s, v)| (v, s))];
         }
         let achsen = f.achsen();
-        let grund = f.volumen().and_then(|v| Some((schnitt_bei(&v, achsen, f.blick.get().punkt)?, v))).map(|(s, v)| match &*f.grund.besser.borrow() {
-            Some((fassung, besser)) => (besser.clone(), Schnitt { fassung: fassung.nummer(), ..s }),
-            None => (v, s),
-        });
+        let grund = f.volumen().and_then(|v| Some((schnitt_bei(&v, achsen, f.blick.get().punkt)?, v))).map(|(s, v)| f.grund.in_fassung(v, s));
         let mut z = vec![grund];
         if let Some(a) = &f.auflage {
             // Genau in der Ebene des Grundbilds: Die nächste PET-Schicht läge bis zu einem halben Abstand daneben
             let darf = gleicher_bezug(&self.serien.borrow(), f.serie.get(), a.serie.get());
             let ebene = z[0].as_ref().map(|(_, s)| s.ort).filter(|_| darf);
-            z.push(a.volumen().zip(ebene).and_then(|(v, ort)| Some((schnitt_durch(&v, achsen, ort)?, v))).map(|(s, v)| (v, s)));
+            z.push(a.volumen().zip(ebene).and_then(|(v, ort)| Some((schnitt_durch(&v, achsen, ort)?, v))).map(|(s, v)| a.in_fassung(v, s)));
         }
         z
     }
@@ -756,10 +764,7 @@ impl Innen {
                     Err(e) => Laden::Fehler(e),
                 });
             }
-            // Ein geladenes PET ändert am CT nichts; dessen Rechnung finge sonst von vorn an
-            if !auflage {
-                ich.hole_fassung(i);
-            }
+            ich.hole_fassung(i, auflage);
             ich.rechne();
             o.queue_draw();
         });
@@ -809,17 +814,22 @@ impl Innen {
         Some((i, self.treffer(i, m)?))
     }
 
-    /// Verbesserte Fassung des CT holen oder wieder das Original zeigen
-    fn hole_fassung(&self, i: usize) {
+    /// Verbesserte Fassung von CT oder PET holen oder wieder das Original zeigen
+    fn hole_fassung(&self, i: usize, auflage: bool) {
         let felder = self.felder.borrow();
         // Die MIP zeigt immer das Original
-        let Some(x) = felder.get(i).filter(|f| !f.ist_mip()).map(|f| &f.grund) else { return };
+        let Some(x) = felder.get(i).filter(|f| !f.ist_mip()).and_then(|f| f.inhalte().nth(auflage as usize)) else { return };
+        let v = x.volumen();
+        let f = self.quelle.upgrade().zip(v.as_ref()).map(|(q, v)| q.fassung().fuer(v)).unwrap_or_default();
+        // Der Schalter des anderen Verfahrens ändert hier nichts; die laufende Rechnung finge sonst von vorn an
+        if x.gewuenscht.replace(f) == f && x.rechnet_fassung.borrow().is_some() {
+            return;
+        }
         x.fassung_fehlt.set(false);
         if let Some(w) = x.rechnet_fassung.take() {
             w.abort();
         }
-        let f = self.quelle.upgrade().map(|q| q.fassung()).unwrap_or_default();
-        let Some(v) = x.volumen().filter(|v| !f.original() && crate::ctbild::geht(v).is_ok()) else {
+        let Some(v) = v.filter(|v| !f.original() && crate::ctbild::geht(v).is_ok()) else {
             x.besser.replace(None);
             return;
         };
@@ -831,9 +841,9 @@ impl Innen {
                 let Some(o) = schwach.upgrade() else { return };
                 let ich = o.imp();
                 // Ein Serienwechsel in einem anderen Feld ändert hier nichts
-                let gilt = ich.quelle.upgrade().is_some_and(|q| q.fassung() == soll);
+                let gilt = ich.quelle.upgrade().is_some_and(|q| q.fassung().fuer(&v) == soll);
                 let mut fertig = false;
-                if let Some(x) = ich.felder.borrow().get(i).map(|f| &f.grund).filter(|x| gilt && x.volumen().is_some_and(|x| Arc::ptr_eq(&x, &v))) {
+                if let Some(x) = ich.felder.borrow().get(i).and_then(|f| f.inhalte().nth(auflage as usize)).filter(|x| gilt && x.volumen().is_some_and(|x| Arc::ptr_eq(&x, &v))) {
                     if !f.vorschau {
                         x.rechnet_fassung.take();
                         fertig = grob.is_some() && neu.is_some();
@@ -842,14 +852,22 @@ impl Innen {
                     x.besser.replace(neu.map(|n| (f, n)));
                 }
                 // Erst melden, wenn auch die anderen Felder so weit sind
-                if fertig && ich.felder.borrow().iter().all(|f| f.grund.rechnet_fassung.borrow().is_none()) {
-                    let _ = o.activate_action("win.ct-fertig", Some(&soll.name().to_variant()));
+                let pet = crate::ctbild::ist_pet(&v);
+                let offen = |x: &Inhalt| x.rechnet_fassung.borrow().is_some() && x.volumen().is_some_and(|v| crate::ctbild::ist_pet(&v) == pet);
+                if fertig && !ich.felder.borrow().iter().flat_map(Feld::inhalte).any(offen) {
+                    let _ = o.activate_action("win.fassung-fertig", Some(&crate::ctbild::fertigtext(&v, soll).to_variant()));
                 }
                 ich.rechne();
                 o.queue_draw();
             }
         });
         x.rechnet_fassung.replace(Some(w));
+    }
+
+    fn fassungstext(&self, x: &Inhalt, v: &Arc<Volumen>) -> Option<String> {
+        let soll = self.quelle.upgrade().map(|q| q.fassung().fuer(v)).unwrap_or_default();
+        let ist = Fassung::aus_nummer(x.bild.borrow().as_ref().map_or(0, |b| b.0.fassung));
+        crate::mpransicht::fassungstext(v, soll, ist, x.fassung_fehlt.get(), &*self.obj())
     }
 
     /// Einschränkungen, die immer im Feld stehen
@@ -870,10 +888,8 @@ impl Innen {
                     z.push("Diese Serie hat hier keine Schicht".into());
                 }
                 z.extend(v.hinweise.iter().map(|h| h.to_string()));
-                let soll = self.quelle.upgrade().map(|q| q.fassung()).unwrap_or_default();
                 if !f.ist_mip() {
-                    let ist = Fassung::aus_nummer(f.bild.borrow().as_ref().map_or(0, |b| b.0.fassung));
-                    z.extend(crate::mpransicht::fassungstext(v, soll, ist, f.grund.fassung_fehlt.get(), &*self.obj()));
+                    z.extend(self.fassungstext(&f.grund, v));
                 }
                 if let Some(Err(e)) = &v.suv {
                     z.push(format!("Kein SUV: {e}"));
@@ -896,6 +912,9 @@ impl Innen {
                         z.push("Das PET hat hier keine Schicht".into());
                     }
                     z.extend(v.hinweise.iter().map(|h| format!("PET: {h}")));
+                    if gleich {
+                        z.extend(self.fassungstext(a, v));
+                    }
                     if let Some(Err(e)) = &v.suv {
                         z.push(format!("Kein SUV: {e}"));
                     }
@@ -1715,7 +1734,7 @@ impl Felder {
 
     pub fn fassung_geaendert(&self) {
         let i = self.imp();
-        (0..i.felder.borrow().len()).for_each(|k| i.hole_fassung(k));
+        (0..i.felder.borrow().len()).flat_map(|k| [(k, false), (k, true)]).for_each(|(k, auflage)| i.hole_fassung(k, auflage));
         i.rechne();
         self.queue_draw();
     }
