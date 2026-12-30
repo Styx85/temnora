@@ -1,6 +1,6 @@
 # Contributing
 
-Tomela should get better for everyone. If you improve something, please offer it to the main project, even where the
+Temnora should get better for everyone. If you improve something, please offer it to the main project, even where the
 license does not require it. This applies to companies and hospitals too.
 
 - Contributions are under the license of the project (AGPL-3.0-or-later). You keep your copyright.

@@ -315,7 +315,7 @@ impl Belegung {
         neu(b, "dicom-felder", "Alle DICOM-Felder des Bildes", &["<Control>i"]);
         neu(b, "pet-aufnahme", "Aufnahme der PET-Serie", &["<Control><Shift>e"]);
         neu(b, "einstellungen", "Einstellungen", &["<Control>comma"]);
-        neu(b, "info", "Info zu Tomela", &[]);
+        neu(b, "info", "Info zu Temnora", &[]);
         neu(b, "schliessen", "Fenster schließen", &["<Control>w"]);
         v
     }
@@ -417,7 +417,7 @@ impl Belegung {
 
     pub fn text(&self) -> String {
         let d = glib::KeyFile::new();
-        d.set_string("tomela", "art", "belegung");
+        d.set_string("temnora", "art", "belegung");
         for (k, v) in &self.tasten {
             setze_liste(&d, "tasten", k, v);
         }
@@ -475,11 +475,11 @@ impl Belegung {
         d.to_data().to_string()
     }
 
-    /// Unbekanntes wird übergangen; eine Taste behält, wer sie in der Datei hat. None: keine Belegung von Tomela
+    /// Unbekanntes wird übergangen; eine Taste behält, wer sie in der Datei hat. None: keine Belegung von Temnora
     pub fn aus_text(text: &str) -> Option<Self> {
         let d = glib::KeyFile::new();
         d.load_from_data(text, glib::KeyFileFlags::NONE).ok()?;
-        (d.string("tomela", "art").ok()? == "belegung").then_some(())?;
+        (d.string("temnora", "art").ok()? == "belegung").then_some(())?;
         let namen = |g: &str| d.keys(g).map(|k| k.iter().map(|k| k.to_string()).collect::<Vec<_>>()).unwrap_or_default();
         let liste = |g: &str, k: &str| d.string_list(g, k).map(|l| l.iter().map(|x| x.to_string()).collect::<Vec<_>>()).unwrap_or_default();
         let bereich = |s: &str| {
@@ -642,7 +642,7 @@ thread_local! {
 }
 
 fn datei() -> PathBuf {
-    glib::user_config_dir().join("tomela").join("belegung.ini")
+    glib::user_config_dir().join("temnora").join("belegung.ini")
 }
 
 /// Eine unlesbare Datei bleibt daneben liegen, sonst überschriebe sie die nächste Änderung
@@ -687,7 +687,7 @@ pub fn aendere(f: impl FnOnce(&mut Belegung)) -> Result<(), String> {
 /// Nach jeder Farbwahl: Bei einer Herzaufnahme beginnt die nächste damit
 pub fn merke_farbe(s: &crate::modell::Serie, f: Farbe) {
     if s.herz && mit(|b| b.start.farbe_herz) != Some(f) && let Err(e) = aendere(|b| b.start.farbe_herz = Some(f)) {
-        glib::g_warning!("Tomela", "{e}");
+        glib::g_warning!("Temnora", "{e}");
     }
 }
 
@@ -846,7 +846,7 @@ mod tests {
     fn fremde_oder_kaputte_dateien_schaden_nicht() {
         assert_eq!(Belegung::aus_text(""), None);
         assert_eq!(Belegung::aus_text("[server]\nadresse=x\n"), None);
-        let t = "[tomela]\nart=belegung\n[tasten]\ngibtesnicht=f;\nmpr=f;quatsch;Escape;\numkehren=f;Down;\n[ziehen]\nlinks=fliegen\nmitte=zoomen\n[klick]\nvor=boese\n[ct]\n000=x;X;40;0;\n001=y;Y;nan;5;\n[plaetze]\nvorgabe-1=weg;5 5;\nneu=a;b;\n";
+        let t = "[temnora]\nart=belegung\n[tasten]\ngibtesnicht=f;\nmpr=f;quatsch;Escape;\numkehren=f;Down;\n[ziehen]\nlinks=fliegen\nmitte=zoomen\n[klick]\nvor=boese\n[ct]\n000=x;X;40;0;\n001=y;Y;nan;5;\n[plaetze]\nvorgabe-1=weg;5 5;\nneu=a;b;\n";
         let b = Belegung::aus_text(t).unwrap();
         let von = |id: &str| b.tasten(&b.befehle().into_iter().find(|x| x.id == id).unwrap());
         // Die Taste hat, wer zuerst kommt; nie zwei. Wer sie als Vorgabe hatte, verliert sie
@@ -854,7 +854,7 @@ mod tests {
         assert_eq!((b.ziehen(0, 0), b.ziehen(1, 0), b.klick("vor")), (Zug::Werkzeug, Zug::Zoomen, String::new()));
         assert_eq!(b.ct, Belegung::default().ct);
         // Fehlen mitgelieferte Fenster, kommen sie dazu: Sonst blieben CT-Felder schwarz
-        let b2 = Belegung::aus_text("[tomela]\nart=belegung\n[ct]\n000=eigen-1;X;40;80;\n").unwrap();
+        let b2 = Belegung::aus_text("[temnora]\nart=belegung\n[ct]\n000=eigen-1;X;40;80;\n").unwrap();
         assert_eq!((b2.ct.len(), b2.ct[0].id.as_str()), (Belegung::default().ct.len() + 1, "eigen-1"));
         assert_eq!(b.plaetze["vorgabe-1"], Platz::default());
     }

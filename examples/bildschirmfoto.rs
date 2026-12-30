@@ -1,12 +1,12 @@
 //! `bildschirmfoto ORDNER ZIEL.png [Serie] [Breite]` – Fenster ohne Bedienung als Bild sichern.
 use adw::prelude::*;
 use gtk::{gio, glib};
-use tomela::hauptfenster::Hauptfenster;
+use temnora::hauptfenster::Hauptfenster;
 use std::time::Duration;
 
 fn main() -> glib::ExitCode {
     let a: Vec<String> = std::env::args().collect();
-    let app = adw::Application::builder().application_id("io.github.Styx85.TomelaTest").flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    let app = adw::Application::builder().application_id("io.github.Styx85.TemnoraTest").flags(gio::ApplicationFlags::NON_UNIQUE).build();
     app.connect_activate(move |app| {
         let h = Hauptfenster::neu(app);
         let f = h.fenster().clone();
@@ -23,7 +23,7 @@ fn main() -> glib::ExitCode {
                 h.ansicht().zeige_serie(n);
                 glib::timeout_future(Duration::from_secs(1)).await;
             }
-            h.ansicht().fuege_messung_hinzu(tomela::messen::Messung { form: tomela::messen::Form::Strecke, punkte: vec![(320.0, 215.0), (356.0, 245.0)] });
+            h.ansicht().fuege_messung_hinzu(temnora::messen::Messung { form: temnora::messen::Form::Strecke, punkte: vec![(320.0, 215.0), (356.0, 245.0)] });
             glib::timeout_future(Duration::from_millis(500)).await;
             let p = gtk::WidgetPaintable::new(Some(&f));
             let (w, ho) = (f.width() as f64, f.height() as f64);

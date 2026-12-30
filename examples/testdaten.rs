@@ -1,7 +1,7 @@
 //! `cargo run --example testdaten -- ORDNER` legt ein künstliches CT, eine MR-Serie und zwei Röntgenbilder an,
 //! daneben in `ORDNER-pet` ein PET und in `ORDNER-petct` dasselbe PET mit drei CT-Serien,
 //! in `ORDNER-ohne` ebenso, aber ohne Körpergewicht.
-use tomela::testdaten::{Vorlage, ct_zum_pet, pet, roentgen, rumpf, schreibe};
+use temnora::testdaten::{Vorlage, ct_zum_pet, pet, roentgen, rumpf, schreibe};
 fn main() -> anyhow::Result<()> {
     let p = std::path::PathBuf::from(std::env::args().nth(1).expect("Zielordner angeben"));
     std::fs::create_dir_all(&p)?;

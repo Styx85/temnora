@@ -1,12 +1,12 @@
 //! Name, Version und Urheber für Startseite und Info. Bekannt seit dem Bau: keine Systemuhr, keine Pfade.
 use crate::modell;
 
-pub const NAME: &str = "Tomela DICOM Viewer";
+pub const NAME: &str = "Temnora DICOM Viewer";
 pub const URHEBER: &str = "Styx85";
 pub const ZWECK: &str = "Kein Medizinprodukt, nicht zur Befundung";
 /// Beide leer, wenn ohne Git gebaut
-const COMMIT: &str = env!("TOMELA_COMMIT");
-const DATUM: &str = env!("TOMELA_DATUM");
+const COMMIT: &str = env!("TEMNORA_COMMIT");
+const DATUM: &str = env!("TEMNORA_DATUM");
 
 fn version_aus(version: &str, commit: &str, datum: &str) -> String {
     if commit.is_empty() {

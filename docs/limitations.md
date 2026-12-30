@@ -10,7 +10,7 @@
 - Measurements are not saved
 - No import from CD, no export, no anonymising, no printing yet
 
-If something cannot be displayed reliably, Tomela should refuse with a message. If you find a case where it shows
+If something cannot be displayed reliably, Temnora should refuse with a message. If you find a case where it shows
 something wrong instead, please report it, **without patient data**.
 
 The full list and the roadmap are in [PLAN.md](PLAN.md) (German).

@@ -4,14 +4,14 @@
 
 **Views**
 - CT, PET, fusion and rotating MIP (A); CT, PET and fusion (U); CT and PET (B); your own layouts
-- All fields follow the same position in the patient. Fusion needs a common frame of reference; otherwise Tomela warns
+- All fields follow the same position in the patient. Fusion needs a common frame of reference; otherwise Temnora warns
 - The MIP is calculated from the PET data, so its window and colours can be changed
 - Hot Iron for fusion by default, adjustable opacity, 13 colour tables
 
 **SUV (body weight)**
 - From activity, injection time, decay correction and weight; per slice, also for uncorrected data with several bed
   positions
-- If something needed is missing or contradictory, there is no SUV, and Tomela gives the reason
+- If something needed is missing or contradictory, there is no SUV, and Temnora gives the reason
 - Injection time, nuclide, activity, height and weight can be corrected for display; the file stays untouched, and the
   image says so
 - Ranges such as SUV 0 to 5 on keys; the lower limit stays at 0 unless you change it

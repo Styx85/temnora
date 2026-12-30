@@ -4,9 +4,9 @@ use dicom_dictionary_std::tags as t;
 use dicom_object::InMemDicomObject;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use tomela::modell::lies_pfade;
-use tomela::testdaten::Raster;
-use tomela::volumen::Volumen;
+use temnora::modell::lies_pfade;
+use temnora::testdaten::Raster;
+use temnora::volumen::Volumen;
 
 fn ordner(name: &str) -> PathBuf {
     let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("vol-{name}"));

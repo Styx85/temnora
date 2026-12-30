@@ -1,8 +1,8 @@
 //! Ganzer Weg von der Datei bis zum Bildpunkt, mit künstlichen Daten.
-use tomela::bild::{Bild, Fenster};
-use tomela::lader::Lader;
-use tomela::modell::{Serie, lies_pfade};
-use tomela::testdaten::{Vorlage, rumpf, schreibe};
+use temnora::bild::{Bild, Fenster};
+use temnora::lader::Lader;
+use temnora::modell::{Serie, lies_pfade};
+use temnora::testdaten::{Vorlage, rumpf, schreibe};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -245,7 +245,7 @@ fn farbpalette() {
             o.put(DataElement::new(d, VR::OW, PrimitiveValue::U16(w.to_vec().into())));
         }
     });
-    let tomela::bild::Pixel::Rgb(v) = &b.pixel else { panic!("kein Farbbild") };
+    let temnora::bild::Pixel::Rgb(v) = &b.pixel else { panic!("kein Farbbild") };
     assert_eq!(v[..12], [0, 0, 1, 255, 0, 0, 0, 128, 0, 0, 128, 0]);
     assert_eq!(b.messwert(0.0, 0.0), None);
 }
@@ -266,7 +266,7 @@ fn unkomprimiertes_ybr422() {
         let d: Vec<u8> = [76u8, 40, 85, 255].repeat(512);
         o.put(DataElement::new(t::PIXEL_DATA, VR::OB, PrimitiveValue::U8(d.into())));
     });
-    let tomela::bild::Pixel::Rgb(v) = &b.pixel else { panic!("kein Farbbild") };
+    let temnora::bild::Pixel::Rgb(v) = &b.pixel else { panic!("kein Farbbild") };
     assert_eq!(v[..6], [254, 0, 0, 218, 0, 0]);
     assert_eq!(v.len(), 32 * 32 * 3);
 }
@@ -275,7 +275,7 @@ fn unkomprimiertes_ybr422() {
 fn roentgen_thorax() {
     let p = ordner("roentgen");
     for (s, tabelle) in [(1, true), (2, false)] {
-        tomela::testdaten::roentgen(&p, s, "Thorax", 256, tabelle).unwrap();
+        temnora::testdaten::roentgen(&p, s, "Thorax", 256, tabelle).unwrap();
     }
     let (serien, kaputt) = lies_pfade(&[p], &AtomicBool::new(false), |_, _| {});
     assert_eq!((serien.len(), kaputt), (2, 0));
@@ -446,7 +446,7 @@ fn jpeg_farben_aus_echtem_datenstrom() {
         n
     };
     let nah = |b: &Bild, soll: [u8; 3]| {
-        let tomela::bild::Pixel::Rgb(v) = &b.pixel else { panic!("kein Farbbild") };
+        let temnora::bild::Pixel::Rgb(v) = &b.pixel else { panic!("kein Farbbild") };
         assert!(v[..3].iter().zip(soll).all(|(a, b)| a.abs_diff(b) <= 3), "{:?} statt {soll:?}", &v[..3]);
     };
     let rot = [200, 30, 40];

@@ -1,6 +1,6 @@
 # Plan
 
-**Ziel:** Tomela DICOM Viewer ist ein performanter, offener, betriebssystemunabhängiger DICOM-Betrachter
+**Ziel:** Temnora DICOM Viewer ist ein performanter, offener, betriebssystemunabhängiger DICOM-Betrachter
 (Rust, GTK4, libadwaita). Bedienideen wie bei schnellen Windows-Betrachtern, aber eigener Name, eigene Symbole,
 eigenes Aussehen. Im Zweifel geht richtige Darstellung vor Geschwindigkeit.
 
@@ -42,15 +42,15 @@ dann MPR, Fusion, MIP. Erreicht, wenn alles davon geht:
 Keine echten Patientendaten ins Repo, auch nicht als Ergebnis oder Bildschirmfoto.
 
 ## Bildquellen
-Tomela ist in erster Linie ein Betrachter für PACS und hat **keine eigene Datenbank** (auch kein PostgreSQL).
+Temnora ist in erster Linie ein Betrachter für PACS und hat **keine eigene Datenbank** (auch kein PostgreSQL).
 Wer lokal ein Archiv will, nimmt Orthanc; das kann selbst PostgreSQL nutzen.
 
 - **DICOMweb** (QIDO-RS suchen, WADO-RS laden): zuerst, Gegenstelle zum Testen ist ein lokales Orthanc
 - **Klassisches DICOM** (C-FIND, C-GET, C-MOVE): danach, für PACS ohne DICOMweb. C-MOVE braucht einen eigenen
-  Empfänger, und das PACS muss Tomela kennen (AE-Titel, Port)
+  Empfänger, und das PACS muss Temnora kennen (AE-Titel, Port)
 - **Ordner und Dateien**: bleiben, etwa für CDs und Exporte
 - **Zwischenspeicher auf der Platte**: begrenzt, löschbar, abschaltbar, denn dort liegen Patientendaten
-- Ins PACS kommt nur etwas durch ausdrückliches Senden (siehe unten); Tomela ändert und löscht dort nichts Vorhandenes
+- Ins PACS kommt nur etwas durch ausdrückliches Senden (siehe unten); Temnora ändert und löscht dort nichts Vorhandenes
 - Zugangsdaten gehören in den Schlüsselbund des Betriebssystems, nie in Klartextdateien; TLS-Zertifikate werden geprüft
 - Getestet wird nur mit künstlichen oder öffentlichen, anonymisierten Bildern, nie gegen ein Klinik-PACS
 - Eine Liste „zuletzt geöffnet“ käme später höchstens als kleine SQLite-Datei
@@ -150,7 +150,7 @@ Kopplung, ein Klick in die Serienliste belegt das aktive Feld. Beschreibung in `
 `src/felder.rs`. Messkugeln gibt es auch in den Feldern
 (`src/felder/kugeln.rs`), dieselben wie in der Einzelansicht. Strecken auch
 (`src/strecken.rs`). Offen: Filter je Feld, Flächen und Winkel in den Feldern.
-Entschieden: Von mehreren PET geht das mit berechenbarem SUV vor. Nennt sich keine Serie nach der Lunge, bietet Tomela
+Entschieden: Von mehreren PET geht das mit berechenbarem SUV vor. Nennt sich keine Serie nach der Lunge, bietet Temnora
 eine mit anderem Faltungskern an und nennt nur das Kürzel, denn es ist je Hersteller verschieden.
 Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
 - 1, 2, 3 oder 4 Felder. Jedes hat Serie, Ebene, Fenster, Farbtabelle und Filter für sich. Dieselbe Serie darf mehrfach
@@ -207,7 +207,7 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
 - [x] Jede Belegung änderbar: neue Taste drücken; Ziehen und Rad je Maustaste auch mit Strg, Umschalt, Alt; Klicks und
       Doppelklick rufen jeden Befehl
 - [x] Belegte Tasten werden genannt, nie still überschrieben; einzeln und insgesamt auf Vorgabe zurücksetzen
-- [x] Gilt sofort überall, bleibt nach Neustart (`~/.config/tomela/belegung.ini`), gespeichert werden nur Abweichungen
+- [x] Gilt sofort überall, bleibt nach Neustart (`~/.config/temnora/belegung.ini`), gespeichert werden nur Abweichungen
 - [x] Hinweise und Menü „Fenster“ nennen die geltende Taste. Alle Vorgaben stehen in `src/belegung.rs`
 - [x] Als Datei sichern und laden
 - [x] Eine unlesbare Einstellungsdatei wird beiseitegelegt und gemeldet, nicht überschrieben
@@ -257,7 +257,7 @@ und fehlende Angaben werden genannt. Gezeigt wird die Aufnahmedauer je Bild, den
 Radiologische Arbeitsplätze haben mehrere Monitore oder eine große Fläche. Kommt vor den Alltagswerkzeugen; nur die
 Kantenanhebung darf vorher.
 1. **Mehrere Fenster**, je Monitor eines, z. B. PET links, CT Mitte, Fusion rechts
-   - Regelfall: ein Vollbildfenster je Monitor, die Aufteilung darin macht Tomela mit Feldern. Kleinere Fenster schiebt
+   - Regelfall: ein Vollbildfenster je Monitor, die Aufteilung darin macht Temnora mit Feldern. Kleinere Fenster schiebt
      der Nutzer selbst, unter Wayland nichts erzwingen. Kein XWayland, keine GNOME-Erweiterung als Voraussetzung
    - Ausprobiert (mutter 51.2 ohne Bildschirm, drei virtuelle Monitore, GTK 4.24): `gtk_window_fullscreen_on_monitor`
      vor `present()` trifft jeden Monitor. Auf ein Fenster, das schon Vollbild ist, wirkt es still nicht: erst
@@ -490,7 +490,7 @@ Nicht vorgesehen, weil Aufgabe von PACS oder Gerät: Arbeitslisten bereitstellen
 seit dem Wunsch nach dem Umfang von OsiriX wieder offen (siehe unten).
 
 ### Funktionsumfang von OsiriX und Horos
-Wunsch: Auf lange Sicht kann Tomela, was diese beiden können. Die Reihenfolge der Schritte bleibt, Volumen, SUV und VOI
+Wunsch: Auf lange Sicht kann Temnora, was diese beiden können. Die Reihenfolge der Schritte bleibt, Volumen, SUV und VOI
 zuerst. Belegt am 29.12.2026 mit:
 - **O:** Produktseiten von OsiriX MD (<https://www.osirix-viewer.com/osirix/osirix-md/>, <https://www.osirix-viewer.com/osirix/overview/>)
 - **H:** Quellcode von Horos (<https://github.com/horosproject/horos>, Stand `29fb927`): Datei- und Bezeichnernamen, die Funktionen
@@ -498,7 +498,7 @@ zuerst. Belegt am 29.12.2026 mit:
 
 Stufe **A** braucht die Nuklearmedizin täglich, **B** regelmäßig, **C** selten. Stufen und Schritte sind ein Vorschlag.
 
-| Stufe | Funktion | Quelle | In Tomela |
+| Stufe | Funktion | Quelle | In Temnora |
 |---|---|---|---|
 | A | 2D-Ansicht, Fenster, Zoom, Strecken | O, H | vorhanden |
 | A | PACS suchen und laden, nur lesend | O, H | vorhanden über DICOMweb; klassisches DICOM geplant (2) |
@@ -611,7 +611,7 @@ Weitere (Nummern 10 bis 13 stehen unter „Allgemein“):
 eine vorher festgelegte Toleranz. Ausgaben und Berichte nennen später Version und Build.
 
 ## Fremde Bausteine
-Tomela bleibt eigenständig. Aus SekhmetX (<https://github.com/CosmicTaco22/SekhmetX>, Rust, LGPL-3.0-or-later,
+Temnora bleibt eigenständig. Aus SekhmetX (<https://github.com/CosmicTaco22/SekhmetX>, Rust, LGPL-3.0-or-later,
 geprüft wurde 0.9.50) kommen nur einzelne Teile in Frage, denn die Messkette dort ist nicht verlässlich:
 - `src/geometry/orientation.rs`: Seitenangaben beim Drehen und Spiegeln (Schritt 6)
 - `SliceRegularity` aus `src/volume.rs`: fehlende oder ungleiche Schichten erkennen (Schritt 3)
@@ -640,7 +640,7 @@ Immer selbst schreiben: SUV, SUVpeak, MTV/TLG, Fusion.
 ## Stand PACS
 - Fertig: Studie nach Name, Patienten-ID oder Datum suchen, ganze Studie laden und anzeigen, nur lesend
 - **Offen: Test mit einem echten Orthanc.** Bisher lief alles nur gegen die eigene nachgebaute Gegenstelle auf
-  localhost. Die prüft das Verhalten von Tomela, nicht das eines echten PACS, und ersetzt diesen Test nicht.
+  localhost. Die prüft das Verhalten von Temnora, nicht das eines echten PACS, und ersetzt diesen Test nicht.
 - Offen: Kennwort im Schlüsselbund (bisher jedes Mal eingeben), mehrere Server, Proxy (wird bisher bewusst ignoriert), einzelne Serien laden,
   Bilder schon während des Ladens zeigen, C-FIND/C-MOVE für PACS ohne DICOMweb
 
@@ -656,7 +656,9 @@ Vorbereitet (nur unter Linux geprüft): kein Konsolenfenster (`main.rs`), alle S
 - Pfade mit Umlauten, Netzlaufwerke und lange Pfade prüfen
 
 ## Vor der Veröffentlichung
-- Name „Tomela“ bei DPMA und EUIPO direkt prüfen, auch ähnlich klingende Marken
+- Name „Temnora“ (bis 30.12.2026 „Tomela“; geändert wegen der EU-Marke NOMELA für Software und Medizin und weil „tómela“
+  auf Spanisch „nehmen Sie sie“ heißt): In TMview unter den ersten 30 von 67 ähnlichen Einträgen in den Klassen 9, 10, 42
+  und 44 kein gleicher Name, ähnlich sind Tenora, Tempora und Temora. Vor einem Verkauf anwaltlich prüfen lassen
 - Vorschlag: Lizenzen aller verwendeten Pakete automatisch auf Verträglichkeit mit der AGPL prüfen
 
 ### Reproduzierbare Builds

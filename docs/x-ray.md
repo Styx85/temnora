@@ -8,6 +8,6 @@
 - Distance, ellipse, rectangle and angle
 
 Distances are measured **at the detector**, unless the file is calibrated for the patient. They are then larger than the
-real structure, and Tomela marks them.
+real structure, and Temnora marks them.
 
 **Not there yet:** calibration by hand, collimator masks and overlays (a note appears in the image), mammography tools.

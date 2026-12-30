@@ -181,7 +181,7 @@ impl Default for Innen {
 
 #[glib::object_subclass]
 impl ObjectSubclass for Innen {
-    const NAME: &'static str = "TomelaAnsicht";
+    const NAME: &'static str = "TemnoraAnsicht";
     type Type = Ansicht;
     type ParentType = gtk::Widget;
 }

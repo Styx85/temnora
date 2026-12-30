@@ -8,10 +8,10 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
-use tomela::ansicht::Zustand;
-use tomela::belegung;
-use tomela::gegenstelle::{Verhalten, starte};
-use tomela::hauptfenster::Hauptfenster;
+use temnora::ansicht::Zustand;
+use temnora::belegung;
+use temnora::gegenstelle::{Verhalten, starte};
+use temnora::hauptfenster::Hauptfenster;
 
 const LINKS: i32 = 0x110;
 const RECHTS: i32 = 0x111;
@@ -209,7 +209,7 @@ async fn bis(sek: f64, f: impl Fn() -> bool) -> bool {
 }
 
 fn cache_ordner() -> usize {
-    std::fs::read_dir(glib::user_cache_dir().join("tomela/pacs")).map_or(0, |d| d.count())
+    std::fs::read_dir(glib::user_cache_dir().join("temnora/pacs")).map_or(0, |d| d.count())
 }
 
 async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<Pruefer>) {
@@ -337,7 +337,7 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     let (s, t) = (auf((192.0, 256.0)), auf((320.0, 256.0)));
     e.ziehe(LINKS, s, (t.0 - s.0, t.1 - s.1)).await;
     let l = z().messungen;
-    use tomela::messen::Ergebnis as E;
+    use temnora::messen::Ergebnis as E;
     p.pruefe("Gemessene Strecke 100 mm", matches!(l[..], [E::Strecke(l, "mm")] if (l - 100.0).abs() < 1.5), &l);
     foto(&f, bilder.as_ref(), "1-messen.png");
     e.taste(gdk::Key::Delete).await;
@@ -449,7 +449,7 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     p.pruefe("Suche findet eine Studie", bis(5.0, || d.meldung.text() == "1 Studie").await, &d.meldung.text());
     warte(400).await;
     foto(&f, bilder.as_ref(), "3-pacs.png");
-    let ini = std::fs::read_to_string(glib::user_config_dir().join("tomela/pacs.ini")).unwrap_or_default();
+    let ini = std::fs::read_to_string(glib::user_config_dir().join("temnora/pacs.ini")).unwrap_or_default();
     p.pruefe("Adresse gespeichert, Kennwort nicht", ini.contains(&g.adresse) && !ini.contains(kennwort), &"pacs.ini");
     let vorher = h.serien();
     let r = d.ergebnis.row_at_index(0).expect("Treffer");
@@ -545,9 +545,9 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     foto(&f, bilder.as_ref(), "7-angaben.png");
     f.visible_dialog().inspect(|d| { d.close(); });
     warte(500).await;
-    let d = tomela::angaben::zeige(&h).expect("PET-Serie");
+    let d = temnora::angaben::zeige(&h).expect("PET-Serie");
     warte(600).await;
-    let zeichen = tomela::zahlen::Zeichen::system();
+    let zeichen = temnora::zahlen::Zeichen::system();
     let prozent = |s: &str| s.replace('.', &zeichen.dezimal.to_string());
     if zeichen.dezimal == ',' && zeichen.gruppe == Some('.') {
         d.dosis.set_text("3.700");
@@ -577,7 +577,7 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     e.taste(gdk::Key::Delete).await;
     p.pruefe("Entf löscht die Kugel", z().kugeln.is_empty(), &z().kugeln);
     // Während der Dialog offen ist, kommen andere Bilder an
-    let d = tomela::angaben::zeige(&h).expect("PET-Serie");
+    let d = temnora::angaben::zeige(&h).expect("PET-Serie");
     d.gewicht.set_text("140");
     warte(400).await;
     let vorher = (h.serien(), a.serie());
@@ -740,9 +740,9 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     }
     e.zeige_auf(o.0, o.1).await;
     bis(10.0, || y().fertig).await;
-    a.setze_eigene(tomela::eigene::Eigene { gewicht: Some(140.0), ..Default::default() });
+    a.setze_eigene(temnora::eigene::Eigene { gewicht: Some(140.0), ..Default::default() });
     let vor = y().punkt;
-    p.pruefe("Eigene Angaben gelten auch in der MPR", bis(10.0, || y().fertig && zeigt("SUV 12,00")).await && a.hinweise().iter().any(|h| h == tomela::ansicht::GEAENDERT), &y());
+    p.pruefe("Eigene Angaben gelten auch in der MPR", bis(10.0, || y().fertig && zeigt("SUV 12,00")).await && a.hinweise().iter().any(|h| h == temnora::ansicht::GEAENDERT), &y());
     p.pruefe("Punkt bleibt dabei stehen", y().punkt == vor, &y().punkt);
     a.setze_eigene(Default::default());
     bis(10.0, || y().fertig).await;
@@ -752,7 +752,7 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     // Weiterblättern und wieder öffnen: MPR beginnt auf der neuen Schicht. Entf löscht nichts Verdecktes
     a.blaettere(-20);
     bis(3.0, geladen).await;
-    a.fuege_messung_hinzu(tomela::messen::Messung { form: tomela::messen::Form::Strecke, punkte: vec![(10.0, 10.0), (20.0, 10.0)] });
+    a.fuege_messung_hinzu(temnora::messen::Messung { form: temnora::messen::Form::Strecke, punkte: vec![(10.0, 10.0), (20.0, 10.0)] });
     e.taste(gdk::Key::r).await;
     let soll = (schicht - 20) as f64 * 3.0 - 90.0;
     p.pruefe("Wieder geöffnet: gezeigte Schicht", bis(10.0, || y().fertig).await && y().punkt[2] == soll, &(y().punkt, soll));
@@ -806,7 +806,7 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
         let t = titel.to_string();
         dialog().and_then(|d| suche::<adw::ActionRow>(&d, &|r| r.title() == t.as_str())).unwrap_or_else(|| panic!("Zeile {titel}"))
     };
-    let datei = glib::user_config_dir().join("tomela/belegung.ini");
+    let datei = glib::user_config_dir().join("temnora/belegung.ini");
 
     e.mit_strg(gdk::Key::comma).await;
     warte(600).await;
@@ -901,7 +901,7 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     p.pruefe("Zurückgesetzt: F passt wieder ein", z().umkehren == vor && z().versatz == (0.0, 0.0), &z());
 
     // Farbe im Einzelbild und in der MPR, mit eigener Startfarbe
-    use tomela::farbe::Farbe;
+    use temnora::farbe::Farbe;
     let pet = h.serien().iter().position(|s| s.modalitaet == "PT").expect("PET da");
     belegung::aendere(|b| b.start.farbe_pet = Farbe::RegenbogenRot).expect("gespeichert");
     liste.select_row(liste.row_at_index(pet as i32).as_ref());
@@ -976,8 +976,8 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     e.taste(gdk::Key::r).await;
 
     // Eigene Anordnung mit eigener Taste, auch als Start
-    use tomela::anordnung::{Eigene, Rolle};
-    use tomela::mpr::Ebene;
+    use temnora::anordnung::{Eigene, Rolle};
+    use temnora::mpr::Ebene;
     belegung::aendere(|b| {
         b.eigene.push(Eigene { id: "eigen-1".into(), name: "PET quer und längs".into(), raster: 1, felder: vec![(Rolle::Pet, Ebene::Axial), (Rolle::Pet, Ebene::Koronar)] });
         let x = b.befehle().into_iter().find(|x| x.id == "anordnung::eigen-1").expect("Befehl da");
@@ -995,7 +995,7 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     foto(&f, bilder.as_ref(), "50-eigene-anordnung.png");
     // Eine spätere Vorgabe ändert offene Felder nicht: Skala und Bild gehören zusammen
     let vor = fe.zustand()[0].fenster;
-    belegung::aendere(|b| b.start.pet = tomela::bild::Fenster::bis(12.0)).expect("gespeichert");
+    belegung::aendere(|b| b.start.pet = temnora::bild::Fenster::bis(12.0)).expect("gespeichert");
     warte(300).await;
     p.pruefe("Offene Felder behalten ihr Fenster", vor.is_some() && fe.zustand()[0].fenster == vor, &(vor, fe.zustand()));
     e.taste(gdk::Key::z).await;
@@ -1030,7 +1030,7 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     }
 
     // Zwei CT mit gleichem Raster am selben Ort, wie zwei Kerne einer Aufnahme, eines 0 HU und eines 150 HU
-    let zwilling = tomela::testdaten::Raster {
+    let zwilling = temnora::testdaten::Raster {
         serie: 21,
         modalitaet: "CT",
         masse: [64, 64, 16],
@@ -1043,7 +1043,7 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     let ziel = PathBuf::from(ziel);
     std::fs::create_dir_all(&ziel).expect("Ordner");
     for (serie, hu) in [(21, 0.0), (22, 150.0)] {
-        tomela::testdaten::Raster { serie, ..zwilling.clone() }.schreibe(&ziel, |_| 1.0, |_| hu, |_, _| {}).expect("geschrieben");
+        temnora::testdaten::Raster { serie, ..zwilling.clone() }.schreibe(&ziel, |_| 1.0, |_| hu, |_, _| {}).expect("geschrieben");
     }
     belegung::aendere(|b| {
         b.eigene.push(Eigene { id: "eigen-2".into(), name: "CT quer und längs".into(), raster: 1, felder: vec![(Rolle::Weichteil, Ebene::Axial), (Rolle::Weichteil, Ebene::Sagittal)] });
@@ -1088,7 +1088,7 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     let ordner = glib::home_dir().join("herz");
     std::fs::create_dir(&ordner).expect("eigener Ordner");
     for (nr, koerperteil) in [(71, "HEART"), (72, "HEART"), (73, "CHEST")] {
-        for d in tomela::testdaten::pet(&ordner, nr).expect("Testdaten") {
+        for d in temnora::testdaten::pet(&ordner, nr).expect("Testdaten") {
             let mut o = dicom_object::open_file(&d).expect("eben geschrieben");
             o.put(DataElement::new(t::BODY_PART_EXAMINED, VR::CS, koerperteil));
             o.put(DataElement::new(t::SERIES_DESCRIPTION, VR::LO, format!("PET {koerperteil} {nr}")));
@@ -1136,7 +1136,7 @@ async fn ablauf_kugeln(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
         (o.x() as f64, o.y() as f64)
     };
     let nah = |a: f64, b: f64| (a - b).abs() < 0.02 * b.abs().max(1.0);
-    let fertig = |n: usize| move |k: &Vec<(usize, tomela::voi::Kugel, Option<Result<tomela::voi::Messung, String>>)>| k.len() == n && k.iter().all(|k| matches!(k.2, Some(Ok(_))));
+    let fertig = |n: usize| move |k: &Vec<(usize, temnora::voi::Kugel, Option<Result<temnora::voi::Messung, String>>)>| k.len() == n && k.iter().all(|k| matches!(k.2, Some(Ok(_))));
     let blau = |q: (f64, f64)| {
         // Der Rand ist eineinhalb Punkte breit; auf ganze Punkte genau ist er nicht zu treffen
         (-3..=3).any(|d| {
@@ -1195,7 +1195,7 @@ async fn ablauf_kugeln(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     e.ziehe(LINKS, (t.0 + 8.0, t.1), (o.0 - t.0, o.1 - t.1)).await;
     p.pruefe("und zurück: SUVmax 10", bis(10.0, || da(40.0, 40.0, 10.0)).await, &r.kugeln());
     aktion("win.abgrenzung", "41");
-    p.pruefe("Andere Abgrenzung wird neu gemessen", bis(10.0, || fertig(3)(&r.kugeln()) && a.abgrenzung(pet) != tomela::voi::Abgrenzung::Alles).await, &r.kugeln());
+    p.pruefe("Andere Abgrenzung wird neu gemessen", bis(10.0, || fertig(3)(&r.kugeln()) && a.abgrenzung(pet) != temnora::voi::Abgrenzung::Alles).await, &r.kugeln());
     // Strecke im CT: 80 mm quer, auch in PET und Fusion zu sehen, nicht in der MIP
     e.taste(gdk::Key::m).await;
     let (o, t) = (stelle(0, [-20.0, 40.0, z(0)]), stelle(0, [60.0, 40.0, z(0)]));
@@ -1231,14 +1231,14 @@ async fn ablauf_kugeln(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     warte(500).await;
     p.pruefe("Die Bildansicht kennt dieselbe Kugel", a.kugeln_von(pet) == [n[0].1], &a.kugeln_von(pet));
     let ct = h.serien().iter().position(|s| s.modalitaet == "CT").expect("CT da");
-    a.aendere_kugeln(ct, |k| k.push(tomela::voi::Kugel { mitte: [-50.0, 0.0, 5.0], radius: 6.0 }));
+    a.aendere_kugeln(ct, |k| k.push(temnora::voi::Kugel { mitte: [-50.0, 0.0, 5.0], radius: 6.0 }));
     let liste = suche::<gtk::ListBox>(f.upcast_ref(), &|_| true).expect("Serienliste");
     liste.select_row(liste.row_at_index(ct as i32).as_ref());
     let hu = || a.zustand().kugeln.iter().any(|k| matches!(&k.1, Some(Ok(m)) if nah(m.mittel, 300.0)));
     p.pruefe("Schwelle für das PET stört Kugeln im CT nicht", bis(10.0, hu).await, &a.zustand().kugeln);
     // Drei Ebenen im PET: Die Kugel um (40; 0; 40) ist schon da
     aktion("win.abgrenzung", "alles");
-    a.aendere_kugeln(pet, |k| *k = vec![tomela::voi::Kugel { mitte: [-50.0, 0.0, 0.0], radius: 20.0 }]);
+    a.aendere_kugeln(pet, |k| *k = vec![temnora::voi::Kugel { mitte: [-50.0, 0.0, 0.0], radius: 20.0 }]);
     liste.select_row(liste.row_at_index(pet as i32).as_ref());
     warte(500).await;
     e.taste(gdk::Key::r).await;
@@ -1359,7 +1359,7 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     let vor = z();
     e.ziehe(LINKS, o, (60.0, 0.0)).await;
     let n = z();
-    let breite = |f: &tomela::felder::Feldzustand| f.fenster.map_or(f64::NAN, |x| x.breite);
+    let breite = |f: &temnora::felder::Feldzustand| f.fenster.map_or(f64::NAN, |x| x.breite);
     p.pruefe("Fenstern nur im CT", breite(&n[0]) > breite(&vor[0]) * 1.1 && n[1].fenster == vor[1].fenster && n[0].blick == vor[0].blick, &n);
     e.taste(gdk::Key::_0).await;
     p.pruefe("Taste 0: Vorgabe der Rolle", breite(&z()[0]) == 400.0, &z()[0].fenster);
@@ -1440,8 +1440,8 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     p.pruefe("Drei Felder zeigen die Läsion", werte() == ["100 HU", "100 HU", "SUV 10,00"], &werte());
     foto(&f, bilder.as_ref(), "24-drei.png");
     a.zeige_serie(0);
-    a.setze_eigene(tomela::eigene::Eigene { gewicht: Some(140.0), ..Default::default() });
-    p.pruefe("Eigene Angaben gelten im PET-Feld", bis(10.0, || r.fertig() && werte()[2] == "SUV 20,00").await && hat(2, tomela::ansicht::GEAENDERT) && !hat(0, tomela::ansicht::GEAENDERT), &z());
+    a.setze_eigene(temnora::eigene::Eigene { gewicht: Some(140.0), ..Default::default() });
+    p.pruefe("Eigene Angaben gelten im PET-Feld", bis(10.0, || r.fertig() && werte()[2] == "SUV 20,00").await && hat(2, temnora::ansicht::GEAENDERT) && !hat(0, temnora::ansicht::GEAENDERT), &z());
     a.setze_eigene(Default::default());
     fertig().await;
     aktion("win.anordnung", Some("ct-ct-pet"));
@@ -1485,7 +1485,7 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     let o = stelle(2, [-100.0, 20.0, 40.0]);
     e.ziehe(LINKS, o, (60.0, 0.0)).await;
     let n = z();
-    let pet = |z: &tomela::felder::Feldzustand| z.auflage.and_then(|a| a.1).map_or(f64::NAN, |f| f.breite);
+    let pet = |z: &temnora::felder::Feldzustand| z.auflage.and_then(|a| a.1).map_or(f64::NAN, |f| f.breite);
     p.pruefe("Fenstern in der Fusion gilt dem PET", pet(&n[2]) > pet(&vor[2]) * 1.1 && n[2].fenster == vor[2].fenster && n[1].fenster == vor[1].fenster, &n[2]);
     e.taste_roh(gdk::Key::Shift_L, true);
     e.ziehe(LINKS, o, (60.0, 0.0)).await;
@@ -1592,7 +1592,7 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     p.pruefe("Klick auf die SUV-Skala: 0 bis 10, auch in der Fusion", da && breite(&z()[1]) == 10.0 && pet(&z()[2]) == 10.0, &z());
     for (t, bis) in [(gdk::Key::F5, 3.0), (gdk::Key::F6, 5.0), (gdk::Key::F7, 10.0), (gdk::Key::F8, 15.0)] {
         e.taste(t).await;
-        p.pruefe("F5 bis F8 im PET", z()[1].fenster == Some(tomela::bild::Fenster::bis(bis)) && pet(&z()[2]) == bis, &(t.name(), z()));
+        p.pruefe("F5 bis F8 im PET", z()[1].fenster == Some(temnora::bild::Fenster::bis(bis)) && pet(&z()[2]) == bis, &(t.name(), z()));
     }
     // Untere Grenze von Hand; beim Ziehen bleibt sie dann stehen
     e.taste(gdk::Key::h).await;
@@ -1615,7 +1615,7 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     menuefoto(r.upcast_ref(), bilder.as_ref(), "32-farben.png");
     let da = waehle("Hot Metal Blue");
     warte(300).await;
-    p.pruefe("Klick auf die Skala der Fusion: Farbtabelle", da && z()[2].farbe == tomela::farbe::Farbe::Stahl && z()[1].farbe == tomela::farbe::Farbe::Grau, &z());
+    p.pruefe("Klick auf die Skala der Fusion: Farbtabelle", da && z()[2].farbe == temnora::farbe::Farbe::Stahl && z()[1].farbe == temnora::farbe::Farbe::Grau, &z());
     p.pruefe("Die Auswahl versetzt das Kreuz nicht", z()[0].blick == punkt, &z()[0].blick);
     e.zeige_auf(100.0, 700.0).await;
     foto(&f, bilder.as_ref(), "33-hot-metal-blue.png");
@@ -1690,7 +1690,7 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     e.ziehe(LINKS, o, (0.0, -60.0)).await;
     fertig().await;
     e.taste(gdk::Key::s).await;
-    p.pruefe("S noch einmal: zurück zum Fenstern", a.werkzeug() == tomela::ansicht::Werkzeug::Fenstern, &a.werkzeug());
+    p.pruefe("S noch einmal: zurück zum Fenstern", a.werkzeug() == temnora::ansicht::Werkzeug::Fenstern, &a.werkzeug());
     p.pruefe("und zurück", (tief()[0].unwrap() - vor).abs() <= 5.0, &(vor, tief()));
     e.taste(gdk::Key::w).await;
     let ct_fenster = z()[0].fenster;
@@ -1858,7 +1858,7 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     let o = stelle(1, [0.0; 3]);
     e.ziehe(LINKS, o, (100.0, 0.0)).await;
     let ohne_suv = z()[1].fenster;
-    a.setze_eigene(tomela::eigene::Eigene { gewicht: Some(70.0), ..Default::default() });
+    a.setze_eigene(temnora::eigene::Eigene { gewicht: Some(70.0), ..Default::default() });
     p.pruefe("Mit Gewicht: SUV und sein Fenster, nicht das alte in Bq/ml", bis(10.0, || r.fertig() && werte()[1] == "SUV 1,00").await && fe()[1] == Some((2.5, 5.0)), &(ohne_suv, z()));
     aktion("win.fenster-pet", Some("0 7"));
     let mit = fe()[1];
@@ -1891,9 +1891,9 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
 fn main() -> glib::ExitCode {
     let a: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     // Schutz: nie in der echten Sitzung den Mauszeiger übernehmen
-    assert!(std::env::var("TOMELA_ISOLIERT").is_ok_and(|v| v == "ja"), "Nur in einer isolierten Sitzung starten (TOMELA_ISOLIERT=ja)");
+    assert!(std::env::var("TEMNORA_ISOLIERT").is_ok_and(|v| v == "ja"), "Nur in einer isolierten Sitzung starten (TEMNORA_ISOLIERT=ja)");
     assert!(a.first().is_some_and(|p| Path::new(p).is_dir()), "Ordner mit Testbildern angeben");
-    let app = adw::Application::builder().application_id("io.github.Styx85.TomelaTest").flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    let app = adw::Application::builder().application_id("io.github.Styx85.TemnoraTest").flags(gio::ApplicationFlags::NON_UNIQUE).build();
     let p = Rc::new(Pruefer { gut: Cell::new(0), schlecht: Cell::new(0) });
     let q = p.clone();
     app.connect_activate(move |app| {
@@ -1902,7 +1902,7 @@ fn main() -> glib::ExitCode {
         h.fenster().present();
         let (app, a, q) = (app.clone(), a.clone(), q.clone());
         glib::spawn_future_local(async move {
-            match std::env::var("TOMELA_ABLAUF").as_deref() {
+            match std::env::var("TEMNORA_ABLAUF").as_deref() {
                 Ok("felder") => ablauf_felder(h, a[0].clone(), a.get(1).cloned(), q).await,
                 Ok("kugeln") => ablauf_kugeln(h, a[0].clone(), a.get(1).cloned(), q).await,
                 Ok("einstellungen") => ablauf_einstellungen(h, a[0].clone(), a.get(1).cloned(), q).await,

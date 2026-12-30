@@ -1,10 +1,10 @@
 //! Suchen und Laden gegen die nachgebaute Gegenstelle auf diesem Rechner (kein echtes PACS).
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use tomela::dicomweb::{Klient, Suche};
-use tomela::gegenstelle::{Gegenstelle, Stoerung, Verhalten, starte};
-use tomela::modell::lies_pfade;
-use tomela::testdaten::{Vorlage, roentgen, rumpf, schreibe};
+use temnora::dicomweb::{Klient, Suche};
+use temnora::gegenstelle::{Gegenstelle, Stoerung, Verhalten, starte};
+use temnora::modell::lies_pfade;
+use temnora::testdaten::{Vorlage, roentgen, rumpf, schreibe};
 
 const STUDIE: &str = "1.2.826.0.1.3680043.10.9999";
 
@@ -43,7 +43,7 @@ fn klient(g: &Gegenstelle) -> Klient {
     Klient::neu(&g.adresse, None, false).unwrap()
 }
 
-fn lade(k: &Klient, studie: &str, ziel: &Path) -> anyhow::Result<tomela::dicomweb::Geladen> {
+fn lade(k: &Klient, studie: &str, ziel: &Path) -> anyhow::Result<temnora::dicomweb::Geladen> {
     k.lade(studie, None, ziel, &AtomicBool::new(false), |_, _| {})
 }
 

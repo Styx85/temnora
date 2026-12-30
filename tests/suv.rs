@@ -6,8 +6,8 @@ use dicom_dictionary_std::tags as t;
 use dicom_object::InMemDicomObject;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use tomela::modell::{Serie, lies_pfade};
-use tomela::testdaten::Raster;
+use temnora::modell::{Serie, lies_pfade};
+use temnora::testdaten::Raster;
 
 const INJEKTION: f64 = 5285.714285714286;
 const NACH_60: f64 = 3618.774003452011;
@@ -381,7 +381,7 @@ mod eigene {
     //! Eigene Angaben. Prüfwerte aus einer Nachbildung in Python: gezählte Positronen als Summe kleiner Zeitschritte,
     //! dann die Korrektur, die das Gerät mit dem falschen Nuklid gemacht hätte.
     use super::*;
-    use tomela::eigene::{Eigene, NUKLIDE, Nuklid};
+    use temnora::eigene::{Eigene, NUKLIDE, Nuklid};
 
     const TAG_0: f64 = 1_798_502_400.0;
 
@@ -501,7 +501,7 @@ mod eigene {
         let f18 = Eigene { nuklid: nuklid("F-18"), ..Eigene::default() };
         let soll = [3966.2446217444854, 4288.19207194894];
         nah(mit("f18_ga68", f18, ga(true, true)).unwrap(), soll, 1e-7);
-        // Ohne eigene Angabe rechnet Tomela mit Ga-68 weiter, beide Betten gleich
+        // Ohne eigene Angabe rechnet Temnora mit Ga-68 weiter, beide Betten gleich
         let falsch = mit("nur_ga68", Eigene::default(), ga(true, true)).unwrap();
         assert!((falsch[0] / falsch[1] - 1.0).abs() < 1e-9 && (falsch[0] / soll[0] - 1.0).abs() > 0.2);
         assert!(mit("ga_ohne_anteil", f18, ga(true, false)).unwrap_err().contains("Positronenanteil"));
@@ -603,5 +603,5 @@ fn pet_mit_suv_geht_vor() {
         o.remove_element(t::PATIENT_WEIGHT);
     });
     let s = vec![ohne, serie("wahl-mit", &|_, _| {})];
-    assert_eq!(tomela::anordnung::passende(&s, 0, tomela::anordnung::Rolle::Pet), [1, 0]);
+    assert_eq!(temnora::anordnung::passende(&s, 0, temnora::anordnung::Rolle::Pet), [1, 0]);
 }

@@ -317,7 +317,7 @@ pub struct Innen {
 
 #[glib::object_subclass]
 impl ObjectSubclass for Innen {
-    const NAME: &'static str = "TomelaFelder";
+    const NAME: &'static str = "TemnoraFelder";
     type Type = Felder;
     type ParentType = gtk::Widget;
 }

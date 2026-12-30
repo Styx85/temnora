@@ -26,4 +26,4 @@ Edge enhancement does not replace a reconstruction with a bone or lung kernel.
 **Measuring:** distances and a sphere (mean, minimum, maximum, volume) in every view; ellipse, rectangle and angle in the
 single image.
 
-A stack with missing, tilted or unevenly spaced slices is not turned into a volume. Tomela says why instead.
+A stack with missing, tilted or unevenly spaced slices is not turned into a volume. Temnora says why instead.

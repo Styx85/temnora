@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const SPERRE: &str = "tomela.sperre";
+const SPERRE: &str = "temnora.sperre";
 static ZAEHLER: AtomicU32 = AtomicU32::new(0);
 /// Ordner dieses Programmlaufs; None nach dem Beenden
 static OFFEN: Mutex<Option<Vec<PathBuf>>> = Mutex::new(Some(Vec::new()));
@@ -31,7 +31,7 @@ impl Ordner {
         b.recursive(false);
         {
             let mut offen = OFFEN.lock().unwrap_or_else(|e| e.into_inner());
-            let offen = offen.as_mut().context("Tomela wird beendet")?;
+            let offen = offen.as_mut().context("Temnora wird beendet")?;
             b.create(&pfad).context("Zwischenspeicher nicht anlegbar")?;
             offen.push(pfad.clone());
         }
@@ -87,14 +87,14 @@ pub fn beende() {
     }
 }
 
-/// Entfernt liegen gebliebene Ordner. Angefasst wird nur, was eine freie Sperrdatei von Tomela enthält.
+/// Entfernt liegen gebliebene Ordner. Angefasst wird nur, was eine freie Sperrdatei von Temnora enthält.
 pub fn raeume_auf(wurzel: &Path) {
     for e in std::fs::read_dir(wurzel).into_iter().flatten().flatten() {
         if !e.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
         let Ok(f) = File::open(e.path().join(SPERRE)) else { continue };
-        // Ein zweites Tomela könnte den Ordner gerade erst anlegen und noch nicht gesperrt haben
+        // Ein zweites Temnora könnte den Ordner gerade erst anlegen und noch nicht gesperrt haben
         let jung = f.metadata().and_then(|m| m.modified()).is_ok_and(|z| z.elapsed().is_ok_and(|d| d < Duration::from_secs(60)));
         if !jung && f.try_lock().is_ok() {
             loesche(&e.path());
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn raeumt_nur_eigene_verlassene_ordner() {
-        let w = std::env::temp_dir().join(format!("tomela-test-{}", std::process::id()));
+        let w = std::env::temp_dir().join(format!("temnora-test-{}", std::process::id()));
         let a = Ordner::neu(&w).unwrap();
         std::fs::write(a.pfad().join("x.dcm"), "x").unwrap();
         // Verlassen: Sperrdatei vorhanden, aber nicht gesperrt. Fremd: ohne Sperrdatei.
