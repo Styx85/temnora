@@ -1,7 +1,8 @@
 # Known limitations
 
 - **Not a medical device, not for diagnosis**
-- Built and tested only on Linux with GNOME; Windows and macOS have never been built
+- Used and tested by hand only on Linux with GNOME. On Windows and macOS only the automated tests have run, without the
+  user interface.
 - German user interface only
 - Rarely tested with real files: JPEG, JPEG-LS, JPEG 2000 and RLE were checked mainly with self-made data or not at all
 - Rejected with a message: some colour formats, 12-bit JPEG, segmented palettes, volumes with irregular slices

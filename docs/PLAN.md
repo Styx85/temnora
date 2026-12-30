@@ -667,9 +667,9 @@ Immer selbst schreiben: SUV, SUVpeak, MTV/TLG, Fusion.
 abgeschotteten GNOME-Sitzung (braucht `mutter` und `dbus-run-session`). Nur Linux.
 
 ## Windows
-Noch nie unter Windows gebaut oder gestartet. GTK4 und libadwaita gibt es dort über MSYS2 oder gvsbuild.
+Wird bei jedem Hochladen auf GitHub gebaut und getestet. Die Oberfläche hat dort noch niemand geprüft. GTK4 und libadwaita gibt es dort über MSYS2 oder gvsbuild.
 Vorbereitet (nur unter Linux geprüft): kein Konsolenfenster (`main.rs`), alle Symbole eingebettet (`tests/symbole.rs`). Offen:
-- Echter Bau und Start unter Windows
+- Start und Bedienung unter Windows
 - Paket mit allen GTK-Bibliotheken, App-Symbol und Dateizuordnung für `.dcm`
 - Pfade mit Umlauten, Netzlaufwerke und lange Pfade prüfen
 
