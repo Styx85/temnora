@@ -29,6 +29,7 @@ pub mod pacs;
 pub mod programm;
 pub mod startseite;
 pub mod strecken;
+pub mod petrauschen;
 pub mod suv;
 pub mod tabelle;
 pub mod tags;
