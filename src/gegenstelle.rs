@@ -1,5 +1,5 @@
 //! Kleine nachgebaute DICOMweb-Gegenstelle für Tests, nur auf diesem Rechner erreichbar. Kein PACS:
-//! Sie beantwortet genau die Anfragen, die Tomela stellt, und ersetzt keinen Test gegen einen echten Server.
+//! Sie beantwortet genau die Anfragen, die Temnora stellt, und ersetzt keinen Test gegen einen echten Server.
 use crate::tags;
 use anyhow::Result;
 use dicom_dictionary_std::tags as t;

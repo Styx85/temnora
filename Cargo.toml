@@ -1,16 +1,16 @@
 [package]
-name = "tomela"
+name = "temnora"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
-description = "Tomela DICOM Viewer: schlanker DICOM-Betrachter (nicht zur Befundung)"
+description = "Temnora DICOM Viewer: schlanker DICOM-Betrachter (nicht zur Befundung)"
 
 [lib]
-name = "tomela"
+name = "temnora"
 path = "src/lib.rs"
 
 [[bin]]
-name = "tomela"
+name = "temnora"
 path = "src/main.rs"
 
 [dependencies]

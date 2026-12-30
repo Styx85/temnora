@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources><gresource prefix="/io/github/Styx85/Temnora">
+<file>icons/scalable/actions/temnora-verschieben-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-messen-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-blaettern-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-kugel-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-ellipse-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-rechteck-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-winkel-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-mpr-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-oeffnen-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-leiste-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-menue-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-fenstern-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-pacs-symbolic.svg</file>
+<file>icons/scalable/actions/temnora-weiter-symbolic.svg</file>
+<file alias="icons/scalable/apps/io.github.Styx85.Temnora.svg">io.github.Styx85.Temnora.svg</file>
+<file alias="icons/symbolic/apps/io.github.Styx85.Temnora-symbolic.svg">io.github.Styx85.Temnora-symbolic.svg</file>
+</gresource></gresources>

@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Tomela
+Name=Temnora
 GenericName=DICOM Viewer
 Comment=DICOM-Bilder ansehen (nicht zur Befundung)
-Exec=tomela %F
-Icon=io.github.Styx85.Tomela
+Exec=temnora %F
+Icon=io.github.Styx85.Temnora
 Terminal=false
 Categories=Graphics;Viewer;Science;MedicalSoftware;
 MimeType=application/dicom;

@@ -28,10 +28,10 @@ fn stand() -> Option<(String, String)> {
 }
 
 fn main() {
-    glib_build_tools::compile_resources(&["data"], "data/tomela.gresource.xml", "tomela.gresource");
+    glib_build_tools::compile_resources(&["data"], "data/temnora.gresource.xml", "temnora.gresource");
     let (commit, datum) = stand().unwrap_or_default();
-    println!("cargo::rustc-env=TOMELA_COMMIT={commit}");
-    println!("cargo::rustc-env=TOMELA_DATUM={datum}");
+    println!("cargo::rustc-env=TEMNORA_COMMIT={commit}");
+    println!("cargo::rustc-env=TEMNORA_DATUM={datum}");
     // Nur nennen, was es gibt: Ein fehlender Pfad ließe jedes Mal neu bauen
     let mut pfade: Vec<String> = ["build.rs", "src", "data", "Cargo.toml", "Cargo.lock"].map(String::from).into();
     // Git fragen, wo es seinen Stand ablegt: In einem weiteren Arbeitsbaum liegt er woanders

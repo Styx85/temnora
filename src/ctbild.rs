@@ -53,6 +53,23 @@ pub type Verwahrt = Mutex<Vec<(Fassung, Arc<Volumen>)>>;
 /// So viel verwahrt ein Volumen höchstens, reicht für vier Fassungen eines Ganzkörper-CT mit 380 Schichten zu 512 × 512.
 /// Die letzte bleibt immer.
 const HOECHSTENS: usize = 1600 << 20;
+/// Alle Volumen zusammen
+const INSGESAMT: usize = 2400 << 20;
+
+/// Verwirft Fassungen der am längsten nicht gerechneten Volumen, bis alles zusammen passt; die des letzten bleiben
+fn begrenze(l: &mut Vec<Weak<Volumen>>, v: &Arc<Volumen>, hoechstens: usize) {
+    l.retain(|x| x.strong_count() > 0 && !std::ptr::eq(x.as_ptr(), Arc::as_ptr(v)));
+    l.push(Arc::downgrade(v));
+    let alle: Vec<_> = l.iter().filter_map(Weak::upgrade).collect();
+    let belegt = |v: &Arc<Volumen>| v.fassungen.lock().unwrap_or_else(|e| e.into_inner()).len() * size_of_val(&v.werte[..]);
+    let mut summe: usize = alle.iter().map(belegt).sum();
+    for x in &alle[..alle.len() - 1] {
+        while summe > hoechstens && belegt(x) > 0 {
+            x.fassungen.lock().unwrap_or_else(|e| e.into_inner()).remove(0);
+            summe -= size_of_val(&x.werte[..]);
+        }
+    }
+}
 
 fn verwahrt(v: &Volumen, f: Fassung) -> Option<Arc<Volumen>> {
     let mut l = v.fassungen.lock().unwrap_or_else(|e| e.into_inner());
@@ -89,6 +106,8 @@ struct Eintrag {
 
 thread_local! {
     static LAEUFE: RefCell<Vec<Eintrag>> = const { RefCell::new(Vec::new()) };
+    /// Volumen mit verwahrten Fassungen, das zuletzt gerechnete am Ende
+    static VERWAHRER: RefCell<Vec<Weak<Volumen>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Bricht die Rechnung ab, wenn niemand mehr wartet
@@ -152,7 +171,10 @@ pub async fn hole(v: Arc<Volumen>, f: Fassung) -> Option<Arc<Volumen>> {
 
 async fn rechne(lauf: Rc<Lauf>, v: Arc<Volumen>, f: Fassung) {
     let (ab, fertig) = (lauf.abbruch.clone(), lauf.fertig.clone());
-    let r = gio::spawn_blocking(move || rechne_fassung(&v, f, &ab, |n| fertig.store(n, Ordering::Relaxed))).await.ok().flatten();
+    let w = v.clone();
+    let r = gio::spawn_blocking(move || rechne_fassung(&w, f, &ab, |n| fertig.store(n, Ordering::Relaxed))).await.ok().flatten();
+    VERWAHRER.with_borrow_mut(|l| begrenze(l, &v, INSGESAMT));
+    drop(v);
     LAEUFE.with_borrow_mut(|l| l.retain(|e| !Rc::ptr_eq(&e.lauf, &lauf)));
     for h in lauf.hoerer.take() {
         let _ = h.try_send(r.clone());
@@ -243,7 +265,19 @@ mod tests {
         verwahre(&v, Fassung { glatt: Some(Staerke::Stark), scharf: false, vorschau: false }, g.clone(), 2 * je);
         let da = |glatt, scharf| verwahrt(&v, Fassung { glatt, scharf, vorschau: false }).is_some();
         assert!(da(None, true) && da(Some(Staerke::Stark), false) && !da(leicht, true) && !da(leicht, false));
-        verwahre(&v, Fassung { glatt: leicht, scharf: false, vorschau: false }, g, 0);
+        verwahre(&v, Fassung { glatt: leicht, scharf: false, vorschau: false }, g.clone(), 0);
         assert!(da(leicht, false) && !da(None, true));
+        // Mehrere Volumen: Zuerst geht, was zum älteren gehört, nie die Fassung des letzten
+        let (a, b) = (Arc::new(v.mit_werten(v.werte.clone())), Arc::new(v.mit_werten(v.werte.clone())));
+        let f = |glatt| Fassung { glatt, scharf: true, vorschau: false };
+        verwahre(&a, f(None), g.clone(), HOECHSTENS);
+        verwahre(&a, f(leicht), g.clone(), HOECHSTENS);
+        verwahre(&b, f(None), g, HOECHSTENS);
+        let mut l = Vec::new();
+        begrenze(&mut l, &a, 2 * je);
+        begrenze(&mut l, &b, 2 * je);
+        assert!(verwahrt(&a, f(None)).is_none() && verwahrt(&a, f(leicht)).is_some() && verwahrt(&b, f(None)).is_some());
+        begrenze(&mut l, &b, 0);
+        assert!(verwahrt(&a, f(leicht)).is_none() && verwahrt(&b, f(None)).is_some());
     }
 }

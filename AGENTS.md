@@ -1,6 +1,6 @@
 # Notes for coding agents
 
-Tomela is a DICOM viewer in Rust (GTK 4, libadwaita). Wrong values, lengths or sides are worse than a missing feature.
+Temnora is a DICOM viewer in Rust (GTK 4, libadwaita). Wrong values, lengths or sides are worse than a missing feature.
 
 ## Rules
 - **No real patient data** in code, tests, commits, screenshots or messages. Use `src/testdaten.rs`.
@@ -23,7 +23,7 @@ English. Match the style around you: short names, comments only for the reason w
     cargo build --examples && tests/bedienung.sh     # real mouse and keyboard events, Linux only
 
 `tests/bedienung.sh` runs in its own hidden session (`mutter`, `dbus-run-session`) with its own HOME.
-`TOMELA_ABLAUF=alles|felder|einstellungen|kugeln` runs one part. Never test against someone's real session, keyring or PACS.
+`TEMNORA_ABLAUF=alles|felder|einstellungen|kugeln` runs one part. Never test against someone's real session, keyring or PACS.
 
 ## Where things are
 | Part | Files |

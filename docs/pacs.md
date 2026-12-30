@@ -1,6 +1,6 @@
 # PACS
 
-Tomela searches and loads studies over DICOMweb (QIDO-RS and WADO-RS). It only reads; it cannot change or delete anything.
+Temnora searches and loads studies over DICOMweb (QIDO-RS and WADO-RS). It only reads; it cannot change or delete anything.
 
 - Search by name, patient ID or date, then load the whole study
 - Certificates are checked by the operating system

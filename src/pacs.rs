@@ -19,7 +19,7 @@ pub struct Teile {
     server: adw::ExpanderRow,
     pub adresse: adw::EntryRow,
     pub benutzer: adw::EntryRow,
-    /// Bleibt nur im Arbeitsspeicher, solange Tomela läuft
+    /// Bleibt nur im Arbeitsspeicher, solange Temnora läuft
     pub kennwort: adw::PasswordEntryRow,
     pub unverschluesselt: adw::SwitchRow,
     pub name: adw::EntryRow,
@@ -35,11 +35,11 @@ pub struct Teile {
 }
 
 fn einstellungen() -> PathBuf {
-    glib::user_config_dir().join("tomela").join("pacs.ini")
+    glib::user_config_dir().join("temnora").join("pacs.ini")
 }
 
 pub fn wurzel() -> PathBuf {
-    glib::user_cache_dir().join("tomela").join("pacs")
+    glib::user_cache_dir().join("temnora").join("pacs")
 }
 
 enum Stand {
@@ -223,7 +223,7 @@ impl Pacs {
         let p = einstellungen();
         let _ = p.parent().map(std::fs::create_dir_all);
         if let Err(e) = d.save_to_file(&p) {
-            glib::g_warning!("tomela", "Servereinstellungen nicht gespeichert: {e}");
+            glib::g_warning!("temnora", "Servereinstellungen nicht gespeichert: {e}");
         }
     }
 
@@ -297,7 +297,7 @@ impl Pacs {
                     let _ = sender.send_blocking(Stand::Bild(i, n));
                 })?;
                 let (serien, kaputt) = lies_pfade(&[o.pfad().to_path_buf()], &abbruch, |_, _| {});
-                anyhow::ensure!(!serien.is_empty(), "Die Studie enthält keine Bilder, die Tomela zeigen kann");
+                anyhow::ensure!(!serien.is_empty(), "Die Studie enthält keine Bilder, die Temnora zeigen kann");
                 let w = warnung(&s, &g, &serien, kaputt);
                 Ok((o, serien, w))
             });
@@ -340,7 +340,7 @@ fn zeile(s: &Studie) -> adw::ActionRow {
         .subtitle(verbinde(&[&s.datum, &s.modalitaeten, &s.beschreibung, &bilder]))
         .activatable(true)
         .build();
-    z.add_suffix(&gtk::Image::from_icon_name("tomela-weiter-symbolic"));
+    z.add_suffix(&gtk::Image::from_icon_name("temnora-weiter-symbolic"));
     z
 }
 

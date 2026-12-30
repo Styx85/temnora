@@ -1,5 +1,5 @@
 //! Eigene Datei, weil `beende` für das ganze Programm gilt.
-use tomela::zwischenspeicher::{Ordner, beende};
+use temnora::zwischenspeicher::{Ordner, beende};
 
 #[test]
 fn beim_beenden_bleibt_nichts_liegen() {

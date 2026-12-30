@@ -1,4 +1,4 @@
-//! Tomela DICOM Viewer – schlanker, betriebssystemoffener DICOM-Betrachter. Nicht zur Befundung.
+//! Temnora DICOM Viewer – schlanker, betriebssystemoffener DICOM-Betrachter. Nicht zur Befundung.
 pub mod angaben;
 pub mod anordnung;
 pub mod ansicht;

@@ -24,7 +24,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const APP_ID: &str = "io.github.Styx85.Tomela";
+pub const APP_ID: &str = "io.github.Styx85.Temnora";
 
 /// Was in der Messkugel zählt
 pub(crate) const ABGRENZUNGEN: [(&str, &str, Abgrenzung); 7] = [
@@ -296,16 +296,16 @@ impl Teile {
 
 impl Hauptfenster {
     pub fn neu(app: &adw::Application) -> Self {
-        gio::resources_register_include!("tomela.gresource").expect("eingebaute Symbole");
+        gio::resources_register_include!("temnora.gresource").expect("eingebaute Symbole");
         if let Some(d) = gdk::Display::default() {
-            gtk::IconTheme::for_display(&d).add_resource_path("/io/github/Styx85/Tomela/icons");
+            gtk::IconTheme::for_display(&d).add_resource_path("/io/github/Styx85/Temnora/icons");
         }
         gtk::Window::set_default_icon_name(APP_ID);
         let ansicht = Ansicht::default();
         let mpr = MprAnsicht::neu(&ansicht);
         let felder = Felder::neu(&ansicht);
         let liste = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
-        let titel = adw::WindowTitle::new("Tomela", "DICOM Viewer");
+        let titel = adw::WindowTitle::new("Temnora", "DICOM Viewer");
         let balken = gtk::ProgressBar::builder().css_classes(["osd"]).visible(false).valign(gtk::Align::Start).build();
 
         let start = Startseite::neu(APP_ID);
@@ -317,21 +317,21 @@ impl Hauptfenster {
 
         let kopf = adw::HeaderBar::builder().title_widget(&titel).build();
         let leiste = gtk::ToggleButton::builder()
-            .icon_name("tomela-leiste-symbolic")
+            .icon_name("temnora-leiste-symbolic")
             .active(true)
             .build();
         let mut tipps: Vec<(gtk::Widget, &str, String)> = vec![(leiste.clone().upcast(), "Serienliste", "leiste".into())];
         kopf.pack_start(&leiste);
         let gruppe = gtk::Box::builder().css_classes(["linked"]).build();
         for (name, tipp, bild) in [
-            ("fenstern", "Fenster einstellen", "tomela-fenstern-symbolic"),
-            ("blaettern", "Blättern: Taste halten und senkrecht ziehen", "tomela-blaettern-symbolic"),
-            ("verschieben", "Verschieben", "tomela-verschieben-symbolic"),
-            ("messen", "Strecke messen", "tomela-messen-symbolic"),
-            ("ellipse", "Ellipse: Mittelwert, Streuung, Fläche", "tomela-ellipse-symbolic"),
-            ("rechteck", "Rechteck: Mittelwert, Streuung, Fläche", "tomela-rechteck-symbolic"),
-            ("winkel", "Winkel: ersten Schenkel ziehen, dann das Ende des zweiten anklicken", "tomela-winkel-symbolic"),
-            ("kugel", "Messkugel: von der Mitte nach außen ziehen", "tomela-kugel-symbolic"),
+            ("fenstern", "Fenster einstellen", "temnora-fenstern-symbolic"),
+            ("blaettern", "Blättern: Taste halten und senkrecht ziehen", "temnora-blaettern-symbolic"),
+            ("verschieben", "Verschieben", "temnora-verschieben-symbolic"),
+            ("messen", "Strecke messen", "temnora-messen-symbolic"),
+            ("ellipse", "Ellipse: Mittelwert, Streuung, Fläche", "temnora-ellipse-symbolic"),
+            ("rechteck", "Rechteck: Mittelwert, Streuung, Fläche", "temnora-rechteck-symbolic"),
+            ("winkel", "Winkel: ersten Schenkel ziehen, dann das Ende des zweiten anklicken", "temnora-winkel-symbolic"),
+            ("kugel", "Messkugel: von der Mitte nach außen ziehen", "temnora-kugel-symbolic"),
         ] {
             let k = gtk::ToggleButton::builder().icon_name(bild).build();
             tipps.push((k.clone().upcast(), tipp, format!("werkzeug::{name}")));
@@ -339,7 +339,7 @@ impl Hauptfenster {
             gruppe.append(&k);
         }
         kopf.pack_start(&gruppe);
-        let drei = gtk::ToggleButton::builder().icon_name("tomela-mpr-symbolic").action_name("win.mpr").build();
+        let drei = gtk::ToggleButton::builder().icon_name("temnora-mpr-symbolic").action_name("win.mpr").build();
         kopf.pack_start(&drei);
         tipps.push((drei.upcast(), "Drei Ebenen, MPR", "mpr".into()));
 
@@ -418,11 +418,11 @@ impl Hauptfenster {
         menue.append(Some("Ebenen gerade stellen (MPR)"), Some("win.mpr-gerade"));
         let hilfe = gio::Menu::new();
         hilfe.append(Some("Einstellungen …"), Some("win.einstellungen"));
-        hilfe.append(Some("Info zu Tomela"), Some("win.info"));
+        hilfe.append(Some("Info zu Temnora"), Some("win.info"));
         menue.append_section(None, &hilfe);
         kopf.pack_end(
             &gtk::MenuButton::builder()
-                .icon_name("tomela-menue-symbolic")
+                .icon_name("temnora-menue-symbolic")
                 .tooltip_text("Menü")
                 .menu_model(&menue)
                 .primary(true)
@@ -443,7 +443,7 @@ impl Hauptfenster {
             .content(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&liste).build())
             .build();
         let seitenkopf = adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Serien", "")).build();
-        for (bild, tipp, id) in [("tomela-oeffnen-symbolic", "Ordner öffnen", "oeffnen"), ("tomela-pacs-symbolic", "Aus PACS öffnen", "pacs")] {
+        for (bild, tipp, id) in [("temnora-oeffnen-symbolic", "Ordner öffnen", "oeffnen"), ("temnora-pacs-symbolic", "Aus PACS öffnen", "pacs")] {
             let k = gtk::Button::builder().icon_name(bild).action_name(format!("win.{id}")).build();
             seitenkopf.pack_start(&k);
             tipps.push((k.upcast(), tipp, id.into()));
@@ -461,7 +461,7 @@ impl Hauptfenster {
         hinweise.set_child(Some(&teilung));
         let fenster = adw::ApplicationWindow::builder()
             .application(app)
-            .title("Tomela")
+            .title("Temnora")
             .default_width(1200)
             .default_height(800)
             .maximized(true)
@@ -689,7 +689,10 @@ impl Hauptfenster {
             true => h.0.ansicht.umkehren(),
             false => h.0.felder.umkehren(),
         });
-        self.aktion("messungen-loeschen", |h| {
+        // Nur die jüngste Meldung darf stehen: Ihr Knopf holt zurück, was sie nennt
+        let letzte = Rc::new(RefCell::new(glib::WeakRef::<adw::Toast>::new()));
+        let alt = letzte.clone();
+        self.aktion("messungen-loeschen", move |h| {
             let t = &h.0;
             // Nichts löschen, was gerade nicht zu sehen ist
             let n = t.ansicht.loesche_mit_rueckweg(|| {
@@ -705,12 +708,22 @@ impl Hauptfenster {
                 return t.hinweis("Hier ist keine Messung zu löschen; in der MIP geht es nicht, dort liegt alles übereinander");
             }
             let text = if n == 1 { "1 Messung gelöscht".to_string() } else { format!("{n} Messungen gelöscht") };
-            t.hinweise.add_toast(adw::Toast::builder().title(text).button_label("Rückgängig").action_name("win.messungen-zurueck").build());
-        });
-        self.aktion("messungen-zurueck", |h| {
-            if !h.0.ansicht.hole_geloeschte() {
-                h.0.hinweis("Es gibt keine gelöschte Messung");
+            if let Some(x) = alt.borrow().upgrade() {
+                x.dismiss();
             }
+            let x = adw::Toast::builder().title(text).button_label("Rückgängig").action_name("win.messungen-zurueck").build();
+            alt.borrow().set(Some(&x));
+            t.hinweise.add_toast(x);
+        });
+        self.aktion("messungen-zurueck", move |h| {
+            if let Some(x) = letzte.borrow().upgrade() {
+                x.dismiss();
+            }
+            h.0.hinweis(&match h.0.ansicht.hole_geloeschte() {
+                0 => "Es gibt keine gelöschte Messung".to_string(),
+                1 => "1 Messung zurückgeholt".into(),
+                n => format!("{n} Messungen zurückgeholt"),
+            });
         });
         self.aktion("fenster-datei", |h| match h.0.felder.ist_leer() {
             true => h.0.ansicht.setze_fenster(None),
@@ -1256,7 +1269,7 @@ impl Hauptfenster {
             .license_type(gtk::License::Agpl30)
             .comments(format!("Betrachter für DICOM-Bilder.\n\n{}\n{}", programm::version(), programm::ZWECK))
             .debug_info(programm::angaben())
-            .debug_info_filename("tomela.txt")
+            .debug_info_filename("temnora.txt")
             .build()
             .present(Some(&self.0.fenster));
     }

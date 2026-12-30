@@ -1,12 +1,12 @@
-//! Messen in der Kugel. Prüfwerte stammen aus Kugelformel, direkter Aufzählung und Integral (Python), nicht aus Tomela.
+//! Messen in der Kugel. Prüfwerte stammen aus Kugelformel, direkter Aufzählung und Integral (Python), nicht aus Temnora.
 use dicom_core::{DataElement, PrimitiveValue, VR};
 use dicom_dictionary_std::tags as t;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use tomela::modell::lies_pfade;
-use tomela::testdaten::{Raster, pet_ohne_korrektur};
-use tomela::voi::{Abgrenzung::*, Kugel, Messung, messe};
-use tomela::volumen::{Gitter, Volumen};
+use temnora::modell::lies_pfade;
+use temnora::testdaten::{Raster, pet_ohne_korrektur};
+use temnora::voi::{Abgrenzung::*, Kugel, Messung, messe};
+use temnora::volumen::{Gitter, Volumen};
 
 type V3 = [f64; 3];
 

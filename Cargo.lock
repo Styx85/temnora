@@ -2354,6 +2354,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
+name = "temnora"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "charls",
+ "dicom-core",
+ "dicom-dictionary-std",
+ "dicom-object",
+ "dicom-pixeldata",
+ "glib-build-tools",
+ "gtk4",
+ "jpeg-decoder",
+ "jpeg-encoder",
+ "libadwaita",
+ "libc",
+ "serde_json",
+ "ureq",
+ "walkdir",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2415,28 +2437,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "pin-project-lite",
-]
-
-[[package]]
-name = "tomela"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "charls",
- "dicom-core",
- "dicom-dictionary-std",
- "dicom-object",
- "dicom-pixeldata",
- "glib-build-tools",
- "gtk4",
- "jpeg-decoder",
- "jpeg-encoder",
- "libadwaita",
- "libc",
- "serde_json",
- "ureq",
- "walkdir",
 ]
 
 [[package]]

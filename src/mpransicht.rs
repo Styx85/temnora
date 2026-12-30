@@ -159,7 +159,7 @@ impl Default for Innen {
 
 #[glib::object_subclass]
 impl ObjectSubclass for Innen {
-    const NAME: &'static str = "TomelaMprAnsicht";
+    const NAME: &'static str = "TemnoraMprAnsicht";
     type Type = MprAnsicht;
     type ParentType = gtk::Widget;
 }
@@ -1097,9 +1097,9 @@ impl MprAnsicht {
             let (a, st) = (self.downgrade(), stand);
             z.connect_drag_end(move |g, _, _| {
                 let Some(a) = a.upgrade() else { return };
-                let (_, was, _, weit) = st.get();
+                let (f, was, _, weit) = st.get();
                 a.imp().kugel_fertig();
-                a.imp().strecke_fertig();
+                a.imp().strecke_fertig(f);
                 // Neben der Aufnahme könnte eine gedrehte Ebene sie ganz verfehlen. Erst am Ende holen, sonst spränge
                 // das Kreuz unter der Hand weg
                 if matches!(was, Ziehen::Drehen) {

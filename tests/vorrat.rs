@@ -2,10 +2,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use tomela::eigene::Eigene;
-use tomela::modell::{Serie, lies_pfade};
-use tomela::testdaten::Raster;
-use tomela::vorrat::hole;
+use temnora::eigene::Eigene;
+use temnora::modell::{Serie, lies_pfade};
+use temnora::testdaten::Raster;
+use temnora::vorrat::hole;
 
 fn serien(name: &str) -> Arc<Vec<Serie>> {
     let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("vorrat-{name}"));

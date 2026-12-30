@@ -167,7 +167,7 @@ mod tests {
     /// Phantom: Injektion 12:00, erstes Bett 13:00, 180 s, 4 × 4 mm
     #[test]
     fn liest_die_angaben_der_serie() {
-        let ordner = std::env::temp_dir().join(format!("tomela-aufnahme-{}", std::process::id()));
+        let ordner = std::env::temp_dir().join(format!("temnora-aufnahme-{}", std::process::id()));
         std::fs::create_dir_all(&ordner).unwrap();
         let pfade = crate::testdaten::pet(&ordner, 1).unwrap();
         let (serien, _) = crate::modell::lies_pfade(&pfade, &Default::default(), |_, _| ());

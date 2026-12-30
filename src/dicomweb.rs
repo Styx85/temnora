@@ -118,7 +118,7 @@ impl Klient {
             // Einer Weiterleitung nicht blind folgen: Sie könnte zu einem anderen Server führen
             .max_redirects(0)
             .max_redirects_will_error(false)
-            .user_agent("tomela")
+            .user_agent("temnora")
             .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build())
             .build()
             .into();

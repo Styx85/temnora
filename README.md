@@ -1,17 +1,17 @@
-# Tomela
+# Temnora
 
 **Free and open-source DICOM viewer. Blazing fast.**
 
-Tomela opens CT, PET/CT, SPECT, MR and X-ray images from folders or a PACS. It is written in Rust with GTK 4 and
+Temnora opens CT, PET/CT, SPECT, MR and X-ray images from folders or a PACS. It is written in Rust with GTK 4 and
 inspired by RadiAnt: open, scroll, window, measure, without waiting.
 
 ![CT, PET, fusion and rotating MIP side by side, artificial phantom](docs/images/pet-ct.png)
 
 > [!WARNING]
-> **Not a medical device. Not for diagnosis.** Tomela is meant for teaching, research and looking at your own images.
+> **Not a medical device. Not for diagnosis.** Temnora is meant for teaching, research and looking at your own images.
 
 ## The name
-*Tomela* is a coined name derived from the Greek *τομή* (tomḗ), "cut" or "section", the same root as in *tomography*.
+*Temnora* is a coined name derived from the Greek *τέμνειν* (témnein), "to cut", the same root as in *tomography*.
 
 ## What it does
 | Images | Highlights | Details |
@@ -45,7 +45,7 @@ the roadmap (German) is in [docs/PLAN.md](docs/PLAN.md). **Never attach real pat
 ## License
 [AGPL-3.0-or-later](LICENSE). In short (only the license text is binding):
 
-- Anyone may use, change and sell Tomela or offer services for it, companies included.
+- Anyone may use, change and sell Temnora or offer services for it, companies included.
 - Research and teaching are explicitly welcome, also in hospitals, companies and paid studies. Your results, images and
   measurements are not covered by the license.
 - If you pass on a modified version or let others use it over a network, you must offer them its source code under the
@@ -54,4 +54,4 @@ the roadmap (German) is in [docs/PLAN.md](docs/PLAN.md). **Never attach real pat
 A manufacturer may certify and sell its own version as a medical device. That certification then covers only that
 version, and the manufacturer is responsible for it.
 
-Tomela is an independent project, not affiliated with RadiAnt or its maker.
+Temnora is an independent project, not affiliated with RadiAnt or its maker.

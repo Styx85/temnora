@@ -318,7 +318,7 @@ fn frage_taste(b: &Blatt, x: &Befehl, fenster: &adw::ApplicationWindow) {
 
 fn filter() -> gio::ListStore {
     let f = gtk::FileFilter::new();
-    f.set_name(Some("Einstellungen von Tomela"));
+    f.set_name(Some("Einstellungen von Temnora"));
     f.add_pattern("*.ini");
     let l = gio::ListStore::new::<gtk::FileFilter>();
     l.append(&f);
@@ -326,7 +326,7 @@ fn filter() -> gio::ListStore {
 }
 
 fn sichere(b: &Blatt, w: &adw::ApplicationWindow) {
-    let f = gtk::FileDialog::builder().title("Einstellungen sichern").initial_name("tomela-belegung.ini").filters(&filter()).build();
+    let f = gtk::FileDialog::builder().title("Einstellungen sichern").initial_name("temnora-belegung.ini").filters(&filter()).build();
     let (b, w) = (b.clone(), w.clone());
     glib::spawn_future_local(async move {
         let Ok(ziel) = f.save_future(Some(&w)).await else { return };
@@ -346,7 +346,7 @@ fn lade(b: &Blatt, w: &adw::ApplicationWindow) {
                 b.aendere(|x| *x = neu);
                 b.sage("Einstellungen geladen");
             }
-            None => b.sage("Diese Datei enthält keine Einstellungen von Tomela"),
+            None => b.sage("Diese Datei enthält keine Einstellungen von Temnora"),
         }
     });
 }
@@ -395,7 +395,7 @@ fn klickgruppe(b: &Blatt) -> adw::PreferencesGroup {
 // ---------------------------------------------------------------- Fenster
 
 fn fensterseite(b: &Blatt) -> adw::PreferencesPage {
-    let s = seite("Fenster", "fenster", "tomela-fenstern-symbolic");
+    let s = seite("Fenster", "fenster", "temnora-fenstern-symbolic");
     let g = adw::PreferencesGroup::builder().title("Standardfenster auf Tasten").description("Je Taste ein Fenster für das CT und eins für das PET. Es gilt, was gerade zu sehen ist, in der Fusion das PET.").build();
     g.set_header_suffix(Some(&zuruecksetzen(b, "Alle Fenster", Belegung::setze_fenster_zurueck)));
     for (i, (id, _)) in PLAETZE.iter().enumerate() {

@@ -5,8 +5,8 @@ use anyhow::{Context, Result, bail, ensure};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
-use tomela::petrauschen::{Art, gauss, verbessere};
-use tomela::{modell, verbesserung, volumen::Volumen};
+use temnora::petrauschen::{Art, gauss, verbessere};
+use temnora::{modell, verbesserung, volumen::Volumen};
 
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
