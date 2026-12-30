@@ -76,6 +76,14 @@ impl Rolle {
     }
 }
 
+/// Platz im Vergleich der verbesserten mit den aufgenommenen Bildern derselben Serie
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seite {
+    Verbessert,
+    /// Immer wie aufgenommen, egal was eingeschaltet ist
+    Original,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Feldplan {
     pub rolle: Rolle,
@@ -84,6 +92,8 @@ pub struct Feldplan {
     pub gruppe: u8,
     /// Links, oben, Breite, Höhe als Anteil des Fensters; auf hohen Fenstern sind die Richtungen vertauscht
     pub platz: [f64; 4],
+    /// Beide Seiten haben immer dasselbe Fenster und dieselbe Farbe
+    pub seite: Option<Seite>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -98,7 +108,7 @@ pub struct Anordnung {
 
 fn nebeneinander(rollen: &[Rolle]) -> Vec<Feldplan> {
     let b = 1.0 / rollen.len() as f64;
-    let feld = |(i, r): (usize, &Rolle)| Feldplan { rolle: *r, ebene: Ebene::Axial, gruppe: 0, platz: [i as f64 * b, 0.0, b, 1.0] };
+    let feld = |(i, r): (usize, &Rolle)| Feldplan { rolle: *r, ebene: Ebene::Axial, gruppe: 0, platz: [i as f64 * b, 0.0, b, 1.0], seite: None };
     rollen.iter().enumerate().map(feld).collect()
 }
 
@@ -115,7 +125,7 @@ pub fn vorgaben() -> Vec<Anordnung> {
     .map(|(id, name, taste, rollen)| Anordnung { id: id.into(), name: name.into(), taste: taste.into(), fenster: vec![nebeneinander(&rollen)] })
     .collect();
     // Fusion groß, daneben CT und PET übereinander
-    let feld = |rolle, platz| Feldplan { rolle, ebene: Ebene::Axial, gruppe: 0, platz };
+    let feld = |rolle, platz| Feldplan { rolle, ebene: Ebene::Axial, gruppe: 0, platz, seite: None };
     let (b, c) = (2.0 / 3.0, 1.0 / 3.0);
     let gross = vec![feld(Fusion, [0.0, 0.0, b, 1.0]), feld(Weichteil, [b, 0.0, c, 0.5]), feld(Pet, [b, 0.5, c, 0.5])];
     v.push(Anordnung { id: "fusion-gross".into(), name: "Fusion groß | CT, PET".into(), taste: "<Shift>u".into(), fenster: vec![gross] });
@@ -123,6 +133,36 @@ pub fn vorgaben() -> Vec<Anordnung> {
     let alles = vec![feld(Weichteil, [0.0, 0.0, 0.35, 0.5]), feld(Pet, [0.35, 0.0, 0.35, 0.5]), feld(Fusion, [0.0, 0.5, 0.7, 0.5]), feld(Mip, [0.7, 0.0, 0.3, 1.0])];
     v.push(Anordnung { id: "alles".into(), name: "CT | PET | Fusion | MIP".into(), taste: "a".into(), fenster: vec![alles] });
     v
+}
+
+/// Kennung des Vergleichs; er gehört zu einer Serie und steht deshalb nicht bei den Vorgaben
+pub const VERGLEICH: &str = "vergleich";
+
+/// Links verbessert, rechts das Original, in der Ebene der Aufnahme. Err: warum das mit dieser Serie nicht geht
+pub fn vergleich(s: &Serie) -> Result<Anordnung, String> {
+    let rolle = match s.modalitaet.as_str() {
+        "CT" => Rolle::Weichteil,
+        "PT" => Rolle::Pet,
+        _ => return Err("Verbessern geht nur bei CT und PET".into()),
+    };
+    if s.uebersicht || s.bilder.len() < 3 {
+        return Err("Verbessern braucht eine Serie mit mindestens drei Schichten".into());
+    }
+    let lagen: Option<Vec<_>> = s.bilder.iter().map(|b| b.lage).collect();
+    let l = lagen.ok_or("Verbessern geht hier nicht: Nicht alle Bilder haben eine Lage im Patienten")?[0];
+    if rolle == Rolle::Pet {
+        match s.suv() {
+            Some(Ok(_)) => {}
+            Some(Err(e)) => return Err(format!("PET-Rauschen mindern braucht einen SUV: {e}")),
+            None => return Err("PET-Rauschen mindern braucht einen SUV".into()),
+        }
+    }
+    let ebene = Ebene::naechste([l.rechts, l.unten]).0;
+    let mut felder = nebeneinander(&[rolle; 2]);
+    for (f, seite) in felder.iter_mut().zip([Seite::Verbessert, Seite::Original]) {
+        (f.ebene, f.seite) = (ebene, Some(seite));
+    }
+    Ok(Anordnung { id: VERGLEICH.into(), name: "Verbessert | Original".into(), taste: String::new(), fenster: vec![felder] })
 }
 
 /// Aufteilung der Fläche für eigene Anordnungen
@@ -161,7 +201,7 @@ pub struct Eigene {
 
 impl Eigene {
     pub fn anordnung(&self) -> Anordnung {
-        let felder = self.felder.iter().zip(RASTER[self.raster].plaetze).map(|((rolle, ebene), platz)| Feldplan { rolle: *rolle, ebene: *ebene, gruppe: 0, platz: *platz }).collect();
+        let felder = self.felder.iter().zip(RASTER[self.raster].plaetze).map(|((rolle, ebene), platz)| Feldplan { rolle: *rolle, ebene: *ebene, gruppe: 0, platz: *platz, seite: None }).collect();
         Anordnung { id: self.id.clone(), name: self.name.clone(), taste: String::new(), fenster: vec![felder] }
     }
 
@@ -318,6 +358,25 @@ mod tests {
             schwaechungskorrigiert: name.contains("AC"),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn vergleich_zeigt_dieselbe_serie_in_der_ebene_der_aufnahme() {
+        let mut s = serie("CT", "", "1", 0..3);
+        let f = vergleich(&s).unwrap().fenster.remove(0);
+        assert_eq!(f.iter().map(|f| (f.seite, f.ebene, f.platz)).collect::<Vec<_>>(), [
+            (Some(Seite::Verbessert), Ebene::Axial, [0.0, 0.0, 0.5, 1.0]),
+            (Some(Seite::Original), Ebene::Axial, [0.5, 0.0, 0.5, 1.0]),
+        ]);
+        for b in &mut s.bilder {
+            b.lage = Some(Lage { ort: [0.0; 3], rechts: [1.0, 0.0, 0.0], unten: [0.0, 0.0, -1.0] });
+        }
+        assert!(vergleich(&s).unwrap().fenster[0].iter().all(|f| f.ebene == Ebene::Koronar));
+        s.bilder[1].lage = None;
+        assert!(vergleich(&s).is_err());
+        assert!(vergleich(&serie("CT", "", "1", 0..2)).is_err());
+        assert!(vergleich(&serie("DX", "", "1", 0..3)).is_err());
+        assert!(vergleich(&serie("PT", "", "1", 0..3)).is_err_and(|e| e.contains("SUV")));
     }
 
     #[test]

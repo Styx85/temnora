@@ -2,7 +2,7 @@
 //! im Patienten in mm, nie nach der Bildnummer.
 mod kugeln;
 
-use crate::anordnung::{Feldplan, Rolle, auflage, lungenserie};
+use crate::anordnung::{Feldplan, Rolle, Seite, auflage, lungenserie};
 use crate::ansicht::{Ansicht, GEAENDERT, Werkzeug, komma, schrift, zahl, ziehweg};
 use crate::ansicht::RADWEG;
 use crate::belegung::{self, Rad, Zug};
@@ -382,6 +382,8 @@ pub struct Feldzustand {
     /// Mitte der gezeigten Schicht quer zum Bild in mm; None: hier gibt es keine Schicht
     pub tiefe: Option<f64>,
     pub wert: Option<String>,
+    /// Nummer der gezeigten Fassung des Grundbilds, 0 ist das Original
+    pub fassung: u8,
     pub fenster: Option<Fenster>,
     pub je_mm: f64,
     pub hinweise: Vec<String>,
@@ -778,6 +780,10 @@ impl Innen {
         if let Some(x) = inhalt.fenster.get() {
             return Some((x, ""));
         }
+        // The comparison starts with the window of the single image, which may only approximate a table in the file
+        if let Some(x) = inhalt.anfang.get().filter(|_| f.plan.seite.is_some()) {
+            return Some((x, self.quelle.upgrade().map_or("", |q| q.fenster_zusatz())));
+        }
         if self.serien.borrow().get(inhalt.serie.get())?.modalitaet == "CT" {
             inhalt.anfang.set(inhalt.anfang.get().or_else(|| f.plan.rolle.fenster()).or_else(|| Rolle::Weichteil.fenster()));
             return inhalt.anfang.get().map(|x| (x, ""));
@@ -817,8 +823,8 @@ impl Innen {
     /// Verbesserte Fassung von CT oder PET holen oder wieder das Original zeigen
     fn hole_fassung(&self, i: usize, auflage: bool) {
         let felder = self.felder.borrow();
-        // Die MIP zeigt immer das Original
-        let Some(x) = felder.get(i).filter(|f| !f.ist_mip()).and_then(|f| f.inhalte().nth(auflage as usize)) else { return };
+        // Die MIP und die Vergleichsseite zeigen immer das Original
+        let Some(x) = felder.get(i).filter(|f| !f.ist_mip() && f.plan.seite != Some(Seite::Original)).and_then(|f| f.inhalte().nth(auflage as usize)) else { return };
         let v = x.volumen();
         let f = self.quelle.upgrade().zip(v.as_ref()).map(|(q, v)| q.fassung().fuer(v)).unwrap_or_default();
         // Der Schalter des anderen Verfahrens ändert hier nichts; die laufende Rechnung finge sonst von vorn an
@@ -888,7 +894,7 @@ impl Innen {
                     z.push("Diese Serie hat hier keine Schicht".into());
                 }
                 z.extend(v.hinweise.iter().map(|h| h.to_string()));
-                if !f.ist_mip() {
+                if !f.ist_mip() && f.plan.seite != Some(Seite::Original) {
                     z.extend(self.fassungstext(&f.grund, v));
                 }
                 if let Some(Err(e)) = &v.suv {
@@ -1048,6 +1054,8 @@ impl Innen {
         // und ihr Fenster nicht verstellt ist
         let passt = serie.modalitaet == f.plan.rolle.modalitaet() && (serie.modalitaet != "CT" || f.auflage.is_some() || f.fenster.get().is_none());
         let mut kopf = match f.plan.rolle {
+            _ if f.plan.seite == Some(Seite::Original) => format!("{} Original", serie.modalitaet),
+            _ if f.plan.seite.is_some() => serie.modalitaet.clone(),
             _ if passt => f.plan.rolle.name().to_string(),
             Rolle::Mip => format!("{}-MIP", serie.modalitaet),
             _ => serie.modalitaet.clone(),
@@ -1231,7 +1239,7 @@ impl Innen {
         let x = if grund { &feld.grund } else { feld.oberster() };
         let Some((f, _)) = self.fenster(feld, x) else { return };
         // Eine von Hand gesetzte untere Grenze bleibt
-        let unten = nuklear(&modalitaet(&self.serien.borrow(), x)).then(|| if x.fenster.get().is_some() { f.unten() } else { 0.0 });
+        let unten = nuklear(&modalitaet(&self.serien.borrow(), x)).then(|| if x.fenster.get().is_some() || feld.plan.seite.is_some() { f.unten() } else { 0.0 });
         let neu = f.gezogen(dx, dy, x.dunkelt(), unten);
         let ueberlagert = x.ueberlagert;
         drop(felder);
@@ -1246,6 +1254,9 @@ impl Innen {
         x.fenster.set(neu);
         x.textur.replace(None);
         self.obj().queue_draw();
+        if f.plan.seite.is_some() {
+            return self.gleiche_seiten(i);
+        }
         if matches!(f.plan.rolle, Rolle::Fusion | Rolle::Mip) {
             return;
         }
@@ -1262,6 +1273,19 @@ impl Innen {
         }
     }
 
+    /// Im Vergleich sieht die andere Seite aus wie diese: Sonst täuschte ein anderes Fenster eine Wirkung vor
+    fn gleiche_seiten(&self, i: usize) {
+        let felder = self.felder.borrow();
+        let Some(f) = felder.get(i).filter(|f| f.plan.seite.is_some()) else { return };
+        for g in felder.iter().filter(|g| g.plan.seite.is_some()) {
+            g.fenster.set(f.fenster.get());
+            g.farbe.set(f.farbe.get());
+            g.umkehren.set(f.umkehren.get());
+            g.textur.replace(None);
+        }
+        self.obj().queue_draw();
+    }
+
     fn stelle_farbe(&self, i: usize, ueberlagert: bool, farbe: Farbe) {
         let mut serie = None;
         if let Some(x) = self.felder.borrow().get(i).and_then(|f| f.inhalte().find(|x| x.ueberlagert == ueberlagert)) {
@@ -1271,6 +1295,7 @@ impl Innen {
             self.obj().queue_draw();
             serie = self.serien.borrow().get(x.serie.get()).cloned();
         }
+        self.gleiche_seiten(i);
         // Die Überlagerung hat ihre eigene Farbe
         if let Some(s) = serie.filter(|_| !ueberlagert) {
             belegung::merke_farbe(&s, farbe);
@@ -1414,6 +1439,7 @@ impl Innen {
                     x.textur.replace(None);
                     i.obj().queue_draw();
                 }
+                i.gleiche_seiten(k.feld);
             })));
         }
         auswahl.set_child(Some(&spalten));
@@ -1730,6 +1756,7 @@ impl Felder {
             f.textur.replace(None);
             self.queue_draw();
         }
+        i.gleiche_seiten(i.ziel());
     }
 
     pub fn fassung_geaendert(&self) {
@@ -1745,6 +1772,20 @@ impl Felder {
         let k = i.ziel();
         let Some(ueberlagert) = i.felder.borrow().get(k).map(|f| f.auflage.is_some()) else { return };
         i.stelle_farbe(k, ueberlagert, farbe);
+    }
+
+    /// Fenster (auch hinter „Vorgabe“), Farbe und Richtung für alle Felder, gleich nach `zeige`
+    pub fn beginne_mit(&self, fenster: Option<Fenster>, farbe: Farbe, dunkelt: bool) {
+        for f in self.imp().felder.borrow().iter() {
+            f.anfang.set(fenster);
+            f.farbe.set(farbe);
+            f.umkehren.set(Some(dunkelt));
+        }
+    }
+
+    /// First field: window changed by the user, colour table, whether high values are dark, and whether these are SUV
+    pub fn darstellung(&self) -> Option<(Option<Fenster>, Farbe, bool, bool)> {
+        self.imp().felder.borrow().first().filter(|f| f.volumen().is_some()).map(|f| (f.fenster.get(), f.farbe.get(), f.dunkelt(), f.hat_suv.get() == Some(true)))
     }
 
     pub fn deckkraft(&self) -> f64 {
@@ -1782,6 +1823,7 @@ impl Felder {
                     tiefe: f.bild.borrow().as_ref().filter(|_| !f.ist_mip()).map(|b| lage(f.plan.ebene, b.0.ort)),
                     wert: zeiger.filter(|(j, _)| i.gruppe(*j).contains(&k)).and_then(|(j, ort)| i.wert(k, j, ort)),
                     fenster: i.fenster(f, f).map(|x| x.0),
+                    fassung: f.bild.borrow().as_ref().map_or(0, |b| b.0.fassung),
                     je_mm: i.ausschnitt(k).map_or(0.0, |a| a.1),
                     hinweise: i.hinweise(k),
                     gekoppelt: i.gruppe(k).len() > 1,

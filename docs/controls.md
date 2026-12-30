@@ -39,8 +39,8 @@ function keys.
 | F5 to F8 | CT: soft tissue, lung, bone, liver; PET: SUV 0 to 3, 5, 10, 15 |
 | 1 to 7, 0 | more windows, default of the file |
 | H | type the window: centre and width; for PET and scintigraphy lower and upper limit |
-| E, Shift+E, C | CT display only: reduce noise lightly or strongly, enhance edges |
-| J, Shift+J | PET display only: reduce noise lightly or strongly |
+| E, Shift+E, C | CT display only: reduce noise lightly or strongly, enhance edges; in the single image next to the original |
+| J, Shift+J | PET display only: reduce noise lightly or strongly; in the single image next to the original |
 | N, I, T, P | smooth or pixel-exact, invert, annotations, patient data |
 
 **Measuring and information**

@@ -1093,6 +1093,28 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     warte(500).await;
     p.pruefe("Original ohne Kennzeichnung", (0..2).all(|i| !text(i).contains("Ansicht")), &fe.zustand());
 
+    // CT without HU: no comparison, the single image stays and the switch is off again
+    {
+        use dicom_core::{DataElement, VR};
+        let ohne_hu = glib::home_dir().join("ohne-hu");
+        std::fs::create_dir(&ohne_hu).expect("eigener Ordner");
+        for d in (temnora::testdaten::Raster { serie: 23, ..zwilling.clone() }).schreibe(&ohne_hu, |_| 1.0, |_| 50.0, |_, _| {}).expect("geschrieben") {
+            let mut o = dicom_object::open_file(&d).expect("eben geschrieben");
+            o.put(DataElement::new(dicom_dictionary_std::tags::RESCALE_TYPE, VR::LO, "US"));
+            o.write_to_file(&d).expect("schreibbar");
+        }
+        belegung::aendere(|b| b.beginn_ct.clear()).expect("gespeichert");
+        h.lade(vec![ohne_hu]);
+        bis(20.0, || h.serien().len() == 1).await;
+        if h.flaeche().as_deref() == Some("felder") {
+            WidgetExt::activate_action(&f, "win.anordnung", Some(&"eigen-2".to_variant())).expect("Aktion");
+        }
+        bis(10.0, || a.zustand().gezeigt.is_some()).await;
+        e.taste(gdk::Key::e).await;
+        warte(2500).await;
+        p.pruefe("CT ohne HU wird nicht verglichen, der Schalter ist wieder aus", h.flaeche().as_deref() == Some("bild") && a.fassung() == Default::default() && f.action_state("ct-glatt").as_ref().and_then(|z| z.str()) == Some("aus"), &(h.flaeche(), a.fassung()));
+    }
+
     // Herzaufnahme: Die zuletzt gewählte Farbe gilt auch für die nächste, andere PET bleiben bei der oben eingestellten Startfarbe
     use dicom_core::{DataElement, VR};
     use dicom_dictionary_std::tags as t;
@@ -1487,6 +1509,75 @@ async fn ablauf_felder(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>,
     let e1 = || a.zustand();
     p.pruefe("Zurück: Einzelbild mit Serie und Ort des aktiven Feldes", bis(5.0, || e1().gezeigt == Some(e1().index)).await && h.flaeche().as_deref() == Some("bild") && e1().serie == Some(1) && a.ort_des_bildes().is_some_and(|o| (o[2] - 40.0).abs() < 1e-6), &(e1(), a.ort_des_bildes()));
     p.pruefe("Felder geben ihre Bilder frei", r.ist_leer() && r.volumen().is_empty(), &r.volumen().len());
+
+    // Verbessern im Einzelbild teilt es: links verbessert, rechts das Original
+    let fassung = || z().iter().map(|f| f.fassung).collect::<Vec<_>>();
+    a.setze_fenster(Some(temnora::bild::Fenster { mitte: 50.0, breite: 300.0 }));
+    let t0 = std::time::Instant::now();
+    e.taste(gdk::Key::e).await;
+    p.pruefe("E im Einzelbild: links geglättet, rechts Original, dieselbe Serie", bis(40.0, || r.fertig() && fassung() == [1, 0]).await && serie() == [1, 1] && h.flaeche().as_deref() == Some("felder"), &z());
+    println!("        compared after {:.1} s", t0.elapsed().as_secs_f64());
+    p.pruefe("Gleiche Schicht und gleiches Fenster wie im Einzelbild, gekoppelt", tief() == [Some(40.0); 2] && fe() == [Some((50.0, 300.0)); 2] && z()[0].gekoppelt, &z());
+    p.pruefe("Nur links steht, dass das Bild verändert ist", hat(0, "nur zur Ansicht") && !hat(1, "nur zur Ansicht"), &z());
+    let o = stelle(0, [40.0, 0.0, 40.0]);
+    e.zeige_auf(o.0, o.1).await;
+    p.pruefe("Messwert auf beiden Seiten vom Original", werte() == ["100 HU", "100 HU"], &werte());
+    foto(&f, bilder.as_ref(), "25-vergleich.png");
+    let o = stelle(1, [40.0, 0.0, 40.0]);
+    e.ziehe(LINKS, o, (60.0, 0.0)).await;
+    p.pruefe("Fenstern rechts gilt auch links", z()[0].fenster == z()[1].fenster && breite(&z()[0]) > 330.0, &fe());
+    let neu = z()[0].fenster;
+    e.rad(2).await;
+    p.pruefe("Beide blättern zusammen", fertig().await && tief() == [Some(30.0); 2], &tief());
+    e.taste(gdk::Key::c).await;
+    p.pruefe("C dazu: links auch Kanten, rechts weiter Original", bis(20.0, || r.fertig() && fassung() == [4, 0]).await, &fassung());
+    e.taste(gdk::Key::e).await;
+    p.pruefe("Ohne E bleibt der Vergleich mit Kanten", bis(20.0, || r.fertig() && fassung() == [3, 0]).await, &fassung());
+    e.taste(gdk::Key::c).await;
+    p.pruefe("Alles aus: Einzelbild mit derselben Schicht und dem neuen Fenster", bis(5.0, || e1().gezeigt == Some(e1().index)).await && h.flaeche().as_deref() == Some("bild") && r.ist_leer() && a.ort_des_bildes().is_some_and(|o| (o[2] - 30.0).abs() < 1e-6) && e1().fenster == neu, &(e1(), neu));
+    e.taste(gdk::Key::j).await;
+    p.pruefe("Die PET-Taste teilt das CT nicht", h.flaeche().as_deref() == Some("bild"), &h.flaeche());
+    e.taste(gdk::Key::j).await;
+    // Nach dem Umweg über die drei Ebenen ist E schon an und öffnet trotzdem den Vergleich
+    e.taste(gdk::Key::r).await;
+    e.taste(gdk::Key::e).await;
+    e.taste(gdk::Key::r).await;
+    p.pruefe("Einzelbild trotz E aus den drei Ebenen", h.flaeche().as_deref() == Some("bild"), &h.flaeche());
+    let t0 = std::time::Instant::now();
+    e.taste(gdk::Key::e).await;
+    p.pruefe("E öffnet den Vergleich", bis(60.0, || r.fertig() && fassung() == [1, 0]).await, &fassung());
+    println!("        compared after {:.1} s", t0.elapsed().as_secs_f64());
+    // Andere Serie aus der Liste: PET ohne eingeschalteten Filter steht allein
+    h.liste().select_row(h.liste().row_at_index(0).as_ref());
+    p.pruefe("Andere Serie beendet den Vergleich", bis(5.0, || h.flaeche().as_deref() == Some("bild") && e1().serie == Some(0) && e1().gezeigt == Some(e1().index)).await && r.ist_leer(), &e1());
+    let dunkel = a.dunkelt();
+    a.setze_fenster(Some(temnora::bild::Fenster { mitte: 5.0, breite: 6.0 }));
+    e.taste(gdk::Key::j).await;
+    p.pruefe("J teilt das PET", bis(40.0, || r.fertig() && fassung() == [1, 0]).await && serie() == [0, 0] && fe()[0] == fe()[1] && hat(0, "PET nur zur Ansicht"), &z());
+    warte(300).await;
+    foto(&f, bilder.as_ref(), "26-vergleich-pet.png");
+    let o = stelle(0, [0.0; 3]);
+    e.ziehe(LINKS, o, (60.0, 0.0)).await;
+    let w = z()[0].fenster.expect("window");
+    p.pruefe("Untere Grenze aus dem Einzelbild bleibt beim Ziehen", (w.unten() - 2.0).abs() < 1e-6 && w.oben() > 8.5, &w);
+    // E ist noch an: Ein CT aus der Liste wird gleich wieder verglichen
+    h.liste().select_row(h.liste().row_at_index(1).as_ref());
+    p.pruefe("CT aus der Liste: gleich wieder im Vergleich", bis(20.0, || r.fertig() && serie() == [1, 1] && fassung() == [1, 0]).await, &z());
+    // Seen from the file, not from a preset: the comparison waits until the single image knows its window
+    p.pruefe("Fenster wie im Einzelbild, obwohl gerade erst geladen", z()[0].fenster.is_some() && z()[0].fenster == e1().fenster_anzeige && z()[1].fenster == e1().fenster_anzeige, &(fe(), e1().fenster_anzeige));
+    h.liste().select_row(h.liste().row_at_index(0).as_ref());
+    bis(20.0, || r.fertig() && serie() == [0, 0]).await;
+    e.klick(stelle(0, [0.0; 3]).0, stelle(0, [0.0; 3]).1).await;
+    e.taste(gdk::Key::j).await;
+    p.pruefe("J aus: PET allein, Schwarz und Weiß wie vorher", h.flaeche().as_deref() == Some("bild") && a.dunkelt() == dunkel && e1().serie == Some(0), &(a.dunkelt(), dunkel, e1()));
+    h.liste().select_row(h.liste().row_at_index(1).as_ref());
+    warte(300).await;
+    WidgetExt::activate_action(&f, "win.ct-glatt", Some(&"aus".to_variant())).expect("Aktion");
+    p.pruefe("Danach alles wie aufgenommen", a.fassung() == Default::default() && h.flaeche().as_deref() == Some("bild"), &a.fassung());
+    a.zeige_serie_bei(1, [0.0, 0.0, 40.0]);
+    a.setze_fenster(None);
+    warte(300).await;
+    h.ansicht().grab_focus();
     e.taste(gdk::Key::b).await;
     fertig().await;
     e.taste(gdk::Key::r).await;

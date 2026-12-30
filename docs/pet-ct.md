@@ -8,7 +8,8 @@
 - The MIP is calculated from the PET data, so its window and colours can be changed
 - Optional noise reduction, light (J) or strong (Shift+J), off by default, for PET fields, fusion and the three planes. The
   image says so, the MIP and all measured values stay original. Small lesions, even intense ones, and small cold
-  defects may fade clearly, and single noise peaks can remain and look like small lesions
+  defects may fade clearly, and single noise peaks can remain and look like small lesions. In the single image, J shows
+  the filtered PET next to the original
 - Hot Iron for fusion by default, adjustable opacity, 13 colour tables
 
 **SUV (body weight)**

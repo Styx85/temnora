@@ -284,7 +284,10 @@ Kantenanhebung darf vorher.
 
 ### Schritt 6: Werkzeuge für den Alltag
 **CT-Bild verbessern** (fertig für die drei Ebenen und mehrere Felder, `src/verbesserung.rs`, `src/ctbild.rs`): Rauschen
-leicht (E) oder stark (Umschalt+E) mindern, Kanten anheben (C), ab Werk aus. Das Einzelbild bleibt wie aufgenommen.
+leicht (E) oder stark (Umschalt+E) mindern, Kanten anheben (C), ab Werk aus. Das Einzelbild bleibt wie aufgenommen:
+Dort teilt die Taste die Fläche, links verbessert, rechts das Original (Wunsch vom 30.12.2026, `anordnung::vergleich`).
+Beide Seiten zeigen dieselbe Schicht und immer dasselbe Fenster, sonst täuschte das Fenster eine Wirkung vor. Ist die letzte
+Verbesserung aus, kommt das Einzelbild mit Schicht und Fenster zurück. Gilt ebenso für das PET (J).
 Entschieden (30.12.2026, Wunsch: der Filter soll sofort wirken): Kanten anheben (C) glättet nicht mehr von selbst; das
 Rauschen neben Knochen wird dann mit angehoben, wer das nicht will, nimmt E dazu. Beim Entrauschen erscheint zuerst eine
 schnelle Vorschau, gekennzeichnet; die genaue Fassung ersetzt sie mit kurzer Meldung. Fertige Fassungen bleiben beim
