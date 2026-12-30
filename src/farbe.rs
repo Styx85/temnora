@@ -53,7 +53,7 @@ impl Farbe {
     /// Was man vor der Wahl wissen sollte
     pub fn hinweis(self) -> Option<&'static str> {
         match self {
-            Farbe::Stufen => Some("Feste Stufen, laut DGN für die Myokard-SPECT nicht geeignet"),
+            Farbe::Stufen => Some("Stufenskala, laut DGN für die Myokard-SPECT nicht geeignet"),
             Farbe::Regenbogen | Farbe::RegenbogenRot | Farbe::Spektrum => Some("Farbwechsel können Grenzen vortäuschen; bei Rot-Grün-Schwäche ungeeignet"),
             Farbe::Gleichmaessig => Some("Gleiche Schritte im Messwert sind gleiche Schritte in der Helligkeit"),
             _ => None,

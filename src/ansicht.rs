@@ -869,8 +869,7 @@ impl Ansicht {
         self.halte_film_an();
         i.berechnet.set(None);
         i.umkehren.set(pet);
-        let art = i.serien.borrow().get(serie).map(|s| s.modalitaet.clone()).unwrap_or_default();
-        i.setze_farbe(belegung::mit(|b| b.start.farbe(&art)));
+        i.setze_farbe(i.serien.borrow().get(serie).map_or(Farbe::Grau, |s| belegung::mit(|b| b.start.farbe(s))));
         i.laufend.replace(None);
         // Altes Bild nicht unter der neuen Beschriftung stehen lassen
         i.bild.replace(None);
@@ -1126,6 +1125,9 @@ impl Ansicht {
         let i = self.imp();
         if i.nuklear() {
             i.setze_farbe(f);
+            if let Some(s) = i.serie.get().and_then(|s| i.serien.borrow().get(s).cloned()) {
+                belegung::merke_farbe(&s, f);
+            }
             self.queue_draw();
             i.melde();
         }

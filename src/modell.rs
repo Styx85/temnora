@@ -39,6 +39,8 @@ pub struct Serie {
     pub kern: String,
     /// Übersichtsaufnahme (Topogramm, Scout), keine Schichten
     pub uebersicht: bool,
+    /// PET oder Szintigrafie, deren Datei als Körperteil ausdrücklich das Herz nennt
+    pub herz: bool,
     /// Nur bei PET von Bedeutung
     pub schwaechungskorrigiert: bool,
     /// Vom Benutzer ersetzte Angaben; die Datei bleibt, wie sie ist
@@ -119,9 +121,19 @@ fn serie_aus(p: &Path, o: &InMemDicomObject) -> Option<Serie> {
         bezug: feld(t::FRAME_OF_REFERENCE_UID),
         kern: feld(t::CONVOLUTION_KERNEL),
         uebersicht: feld(t::IMAGE_TYPE).split('\\').any(|x| x.trim() == "LOCALIZER"),
+        herz: nennt_herz(o),
         schwaechungskorrigiert: feld(t::CORRECTED_IMAGE).split('\\').any(|x| x.trim() == "ATTN"),
         eigene: Default::default(),
     })
+}
+
+/// Nur die festen Angaben aus DICOM PS3.16, Tabelle L-1 (SNOMED CT und der alte SRT-Code). Kein Raten aus Serienname oder
+/// Triggerung: Dass nur am Herzen getriggert wird, sagt der Standard nicht
+fn nennt_herz(o: &InMemDicomObject) -> bool {
+    let ort = |o| tags::erstes(o, t::ANATOMIC_REGION_SEQUENCE, 0).and_then(|r| tags::text(r, t::CODE_VALUE));
+    let code = ort(o).or_else(|| ort(tags::gruppe(o, 0, t::FRAME_ANATOMY_SEQUENCE)));
+    tags::text(o, t::MODALITY).is_some_and(|m| m == "PT" || m == "NM")
+        && (tags::text(o, t::BODY_PART_EXAMINED).is_some_and(|b| b == "HEART" || b == "ENDOCARDIAC") || code.is_some_and(|c| c == "80891009" || c == "T-32000"))
 }
 
 /// „Muster^Erika^^Dr.“ → „Muster, Erika“
@@ -267,6 +279,26 @@ mod tests {
     }
     fn nummern(b: &[BildRef]) -> Vec<i64> {
         b.iter().map(|x| x.nummer.unwrap()).collect()
+    }
+
+    #[test]
+    fn herz_nur_nach_festen_angaben() {
+        use dicom_core::{DataElement, VR, value::DataSetSequence};
+        let o = |art: &str, koerperteil: &str, code: &str| {
+            let mut o = InMemDicomObject::new_empty();
+            o.put(DataElement::new(t::MODALITY, VR::CS, art));
+            o.put(DataElement::new(t::BODY_PART_EXAMINED, VR::CS, koerperteil));
+            o.put(DataElement::new(t::SERIES_DESCRIPTION, VR::LO, "Herz SPECT"));
+            if !code.is_empty() {
+                let mut r = InMemDicomObject::new_empty();
+                r.put(DataElement::new(t::CODE_VALUE, VR::SH, code));
+                o.put(DataElement::new(t::ANATOMIC_REGION_SEQUENCE, VR::SQ, DataSetSequence::from(vec![r])));
+            }
+            nennt_herz(&o)
+        };
+        assert!(o("NM", "HEART", "") && o("PT", "", "80891009") && o("NM", "CHEST", "T-32000"));
+        // Der Name allein reicht nicht, ein CT hat keine Farbtabelle
+        assert!(!o("NM", "", "") && !o("NM", "CHEST", "") && !o("CT", "HEART", "80891009"));
     }
 
     #[test]

@@ -90,7 +90,7 @@ Offen:
 - Von Hand prüfen: Kugel setzen, am Rand vergrößern, im Inneren verschieben, Menü „Messkugel“, Lesbarkeit
 - Echte PET-Dateien von Siemens und GE, echte Daten ohne Zerfallskorrektur; Vergleich mit einem etablierten Programm
 
-Geprüft an einer echten, namenlosen PET/CT-Untersuchung (Philips Gemini GXL, Ga-68, Stand ffd8073), nicht im Repo, gegen
+Geprüft an einer echten, namenlosen PET/CT-Untersuchung (nicht im Repo), gegen
 eine eigene Rechnung in Python direkt aus den Dateien:
 - Alle 7 Serien ergeben ein Volumen, auch sagittale und koronale; PET und CT im selben Bezugssystem
 - SUV aus Aktivität, Zeit und Gewicht weicht 0,005 % vom Faktor des Herstellers ab; fehlende Angaben richtig abgelehnt
@@ -197,6 +197,9 @@ Tempo (Release, FX-8350): drei Felder zusammen im Median 18 ms je Schritt.
   Gehirn 40/80 nach https://radiopaedia.org/articles/windowing-ct; Weichteil 40/400 als üblicher Wert
 - Farbtabellen (`src/farbtabellen.rs`) unverändert aus DICOM PS3.6, Anhang B.1. Die drei „Regenbogen“ und „Gleichmäßig“
   (in CIELAB gerechnet) sind keine Norm, sondern eigene Festlegungen und heißen nach ihren Enden
+- Herzaufnahmen beginnen mit der zuletzt gewählten Farbtabelle (Wunsch vom 30.12.2026), bis dahin mit der Vorgabe. Erkannt
+  nur an festen Angaben (Körperteil „HEART“ oder Code des Herzens), nicht am Seriennamen oder an der Triggerung. Die
+  Stufenskala trägt den Hinweis der DGN zur Myokard-SPECT immer, bleibt aber wählbar
 - Farbtabelle auch im Einzelbild und in den drei Ebenen, für PET und SPECT; CT bleibt grau
 
 **Einstellungen: Tasten, Maus, Standardfenster**
@@ -281,7 +284,10 @@ Kantenanhebung darf vorher.
 ### Schritt 6: Werkzeuge für den Alltag
 **CT-Bild verbessern** (fertig für die drei Ebenen und mehrere Felder, `src/verbesserung.rs`, `src/ctbild.rs`): Rauschen
 leicht (E) oder stark (Umschalt+E) mindern, Kanten anheben (C), ab Werk aus. Das Einzelbild bleibt wie aufgenommen.
-Entschieden: Vor dem Anheben wird immer mindestens leicht geglättet, sonst würde das Rauschen mit angehoben.
+Entschieden (30.12.2026, Wunsch: der Filter soll sofort wirken): Kanten anheben (C) glättet nicht mehr von selbst; das
+Rauschen neben Knochen wird dann mit angehoben, wer das nicht will, nimmt E dazu. Beim Entrauschen erscheint zuerst eine
+schnelle Vorschau, gekennzeichnet; die genaue Fassung ersetzt sie mit kurzer Meldung. Fertige Fassungen bleiben beim
+Original im Speicher (höchstens 1,6 GB je Volumen).
 Angehoben wird nur an Knochen und Kalk (Übergang 150 bis 250 HU in der direkten Nachbarschaft, eigene Festlegung): Haut,
 Pleura und Luftwege bekämen sonst einen hellen Saum, der wie ein Befund aussieht. Das Lungenfenster gewinnt dadurch
 nichts. Bei feinen Voxeln vergleicht die Rauschminderung mit Lücken, damit dünne Schichten nicht viel länger dauern. Im Bild steht

@@ -282,19 +282,19 @@ async fn ablauf(h: Hauptfenster, daten: PathBuf, bilder: Option<PathBuf>, p: Rc<
     e.taste(gdk::Key::h).await;
     warte(400).await;
     let felder = eingaben(f.upcast_ref());
-    p.pruefe("H fragt nach den Grenzen", felder.len() == 2 && felder[0].text() == "-160" && felder[1].text() == "240", &felder.iter().map(|e| e.text()).collect::<Vec<_>>());
+    p.pruefe("H fragt beim CT nach Mitte und Breite", felder.len() == 2 && felder[0].text() == "40" && felder[1].text() == "400", &felder.iter().map(|e| e.text()).collect::<Vec<_>>());
     if let [von, bis] = &felder[..] {
-        von.set_text("-100");
+        von.set_text("100");
         bis.grab_focus();
         e.mit_strg(gdk::Key::a).await;
-        for t in [gdk::Key::_3, gdk::Key::_0, gdk::Key::_0] {
+        for t in [gdk::Key::_6, gdk::Key::_0, gdk::Key::_0] {
             e.taste(t).await;
         }
-        p.pruefe("Ziffern landen im Eingabefeld", bis.text() == "300" && w(z()) == (40.0, 400.0), &(bis.text(), w(z())));
+        p.pruefe("Ziffern landen im Eingabefeld", bis.text() == "600" && w(z()) == (40.0, 400.0), &(bis.text(), w(z())));
         e.taste(gdk::Key::Return).await;
         warte(400).await;
     }
-    p.pruefe("Grenzen von Hand: -100 bis 300", w(z()) == (100.0, 400.0) && eingaben(f.upcast_ref()).is_empty(), &w(z()));
+    p.pruefe("Fenster von Hand: 100 / 600", w(z()) == (100.0, 600.0) && eingaben(f.upcast_ref()).is_empty(), &w(z()));
     e.taste(gdk::Key::_0).await;
 
     // Zoom und Verschieben
@@ -940,12 +940,21 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     p.pruefe("Messwert im CT da", vorher.as_ref().is_some_and(|z| z.contains("HU")), &vorher);
     for (taste, nummer, was) in [(gdk::Key::e, 1, "Rauschen mindern"), (gdk::Key::c, 4, "und Kanten anheben"), (gdk::Key::e, 3, "nur Kanten"), (gdk::Key::c, 0, "wieder Original")] {
         e.taste(taste).await;
+        if nummer == 1 {
+            p.pruefe("Entrauschen: zuerst die Vorschau", bis(5.0, || y().fassung == 7).await, &y());
+        }
         p.pruefe(&format!("{was}: Bild in neuer Fassung, Messwert vom Original"), bis(30.0, || y().fertig && y().fassung == nummer).await && y().zeiger == vorher, &(vorher.clone(), y()));
         if nummer == 4 {
             warte(300).await;
             foto(&f, bilder.as_ref(), "48-ct-verbessert.png");
         }
     }
+    // Aus- und wieder Einschalten rechnet nichts neu
+    let t = std::time::Instant::now();
+    e.taste(gdk::Key::e).await;
+    p.pruefe("Schon Gerechnetes ist gleich wieder da, ohne Vorschau", bis(0.5, || y().fassung == 1).await, &(t.elapsed(), y()));
+    e.taste(gdk::Key::e).await;
+    bis(5.0, || y().fertig && y().fassung == 0).await;
     belegung::aendere(|b| b.start.mpr_dicke = 5.0).expect("gespeichert");
     p.pruefe("Andere Vorgabe für die Dicke gilt sofort", bis(5.0, || y().fertig && y().dicke == 5.0).await, &y());
     let ort = (m.0 - 400.0, m.1 + 60.0);
@@ -1072,6 +1081,38 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     e.taste(gdk::Key::e).await;
     warte(500).await;
     p.pruefe("Original ohne Kennzeichnung", (0..2).all(|i| !text(i).contains("Ansicht")), &fe.zustand());
+
+    // Herzaufnahme: Die zuletzt gewählte Farbe gilt auch für die nächste, andere PET bleiben bei der oben eingestellten Startfarbe
+    use dicom_core::{DataElement, VR};
+    use dicom_dictionary_std::tags as t;
+    let ordner = glib::home_dir().join("herz");
+    std::fs::create_dir(&ordner).expect("eigener Ordner");
+    for (nr, koerperteil) in [(71, "HEART"), (72, "HEART"), (73, "CHEST")] {
+        for d in tomela::testdaten::pet(&ordner, nr).expect("Testdaten") {
+            let mut o = dicom_object::open_file(&d).expect("eben geschrieben");
+            o.put(DataElement::new(t::BODY_PART_EXAMINED, VR::CS, koerperteil));
+            o.put(DataElement::new(t::SERIES_DESCRIPTION, VR::LO, format!("PET {koerperteil} {nr}")));
+            o.write_to_file(&d).expect("schreibbar");
+        }
+    }
+    h.lade(vec![ordner]);
+    bis(20.0, || h.serien().len() == 3).await;
+    warte(900).await;
+    let nr = |name: &str| h.serien().iter().position(|s| s.name == name).expect("geladen") as i32;
+    let waehle = |name: &str| liste.select_row(liste.row_at_index(nr(name)).as_ref());
+    let herz = || belegung::mit(|b| b.start.farbe_herz);
+    waehle("PET HEART 71");
+    warte(900).await;
+    p.pruefe("Herz ohne frühere Wahl: Vorgabe", h.serien().iter().filter(|s| s.herz).count() == 2 && z().farbe == Farbe::RegenbogenRot && herz().is_none(), &z().farbe);
+    WidgetExt::activate_action(&f, "win.farbtabelle", Some(&"regenbogen".to_variant())).expect("Aktion");
+    waehle("PET HEART 72");
+    warte(900).await;
+    p.pruefe("Nächste Herzaufnahme in der gewählten Farbe", z().farbe == Farbe::Regenbogen && herz() == Some(Farbe::Regenbogen), &z().farbe);
+    waehle("PET CHEST 73");
+    warte(900).await;
+    p.pruefe("Anderes PET bleibt bei der Vorgabe", z().farbe == Farbe::RegenbogenRot, &z().farbe);
+    WidgetExt::activate_action(&f, "win.farbtabelle", Some(&"spektrum".to_variant())).expect("Aktion");
+    p.pruefe("und ändert die Farbe am Herzen nicht", z().farbe == Farbe::Spektrum && herz() == Some(Farbe::Regenbogen), &herz());
 }
 
 /// Messkugeln in CT, PET, Fusion und MIP. Läsionen im PET: SUV 6 um (-50; 0; 0) mit 12 mm und SUV 10 um (40; 0; 40) mit 15 mm

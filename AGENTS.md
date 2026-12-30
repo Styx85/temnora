@@ -1,0 +1,41 @@
+# Notes for coding agents
+
+Tomela is a DICOM viewer in Rust (GTK 4, libadwaita). Wrong values, lengths or sides are worse than a missing feature.
+
+## Rules
+- **No real patient data** in code, tests, commits, screenshots or messages. Use `src/testdaten.rs`.
+- What cannot be displayed reliably is rejected with a message. Never guess.
+- Anything that affects values, lengths or left and right needs a test with a known result, calculated independently of
+  the code under test.
+- Measured values always come from the original data, never from smoothed, sharpened or interpolated images.
+- Modified images say so on screen. No "SUV" label without a valid SUV.
+- Take formulas, limits and nuclide data from sources and name them. No proprietary colour tables, icons or names.
+- Files and PACS answers are untrusted input: check sizes, never panic.
+- Keep it portable: use `Path`, no D-Bus, platform code only behind `cfg` in its own file.
+- Do not claim EARL compliance or suitability for diagnosis.
+
+## Language
+Code, comments, commit messages and the user interface are in **German**; README and the pages about features are in
+English. Match the style around you: short names, comments only for the reason why.
+
+## Commands
+    cargo test
+    cargo build --examples && tests/bedienung.sh     # real mouse and keyboard events, Linux only
+
+`tests/bedienung.sh` runs in its own hidden session (`mutter`, `dbus-run-session`) with its own HOME.
+`TOMELA_ABLAUF=alles|felder|einstellungen|kugeln` runs one part. Never test against someone's real session, keyring or PACS.
+
+## Where things are
+| Part | Files |
+|---|---|
+| Reading files and series | `modell.rs`, `lader.rs`, `bild.rs`, `datenstrom.rs`, `tags.rs` |
+| Geometry, volume, slices | `geometrie.rs`, `volumen.rs`, `vorrat.rs`, `mpr.rs`, `mip.rs` |
+| SUV and measuring | `suv.rs`, `eigene.rs`, `voi.rs`, `messen.rs`, `strecken.rs` |
+| CT display filters | `verbesserung.rs`, `ctbild.rs` |
+| Colours | `farbe.rs`, `farbtabellen.rs` |
+| Single image, fields, three planes | `ansicht.rs`, `felder.rs`, `mpransicht.rs` |
+| Window, settings, keys | `hauptfenster.rs`, `einstellungen.rs`, `belegung.rs`, `anordnung.rs` |
+| PACS | `dicomweb.rs`, `pacs.rs`, `zwischenspeicher.rs` |
+
+Coordinates are DICOM LPS in millimetres. Views are linked by position in the patient, never by slice number.
+Decisions, required tests and open points are in `docs/PLAN.md`. Update it together with the code.

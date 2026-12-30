@@ -33,7 +33,8 @@ fn volumen(schritt: V3, halb: f64, suv: bool, f: impl Fn(V3) -> f64) -> Volumen 
         bilder: (0..masse[2]).collect(),
         suv: suv.then(|| Ok((0..masse[2]).map(faktor).collect())),
         hinweise: Vec::new(),
-        tier: false, koerper: None
+        tier: false, fassungen: Default::default(),
+        koerper: None
     }
 }
 

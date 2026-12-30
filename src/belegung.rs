@@ -143,6 +143,8 @@ pub struct Start {
     pub pet: Fenster,
     pub farbe_pet: Farbe,
     pub farbe_spect: Farbe,
+    /// Zuletzt gewählte Farbe einer Herzaufnahme; None: noch keine gewählt, dann wie PET oder SPECT
+    pub farbe_herz: Option<Farbe>,
     pub farbe_fusion: Farbe,
     pub deckkraft: f64,
     /// Schichtdicke der MPR beim CT in mm
@@ -155,15 +157,16 @@ pub const FILM: [f64; 9] = [1.0, 2.0, 5.0, 8.0, 10.0, 15.0, 20.0, 25.0, 30.0];
 
 impl Default for Start {
     fn default() -> Self {
-        Start { pet: Fenster::bis(5.0), farbe_pet: Farbe::Grau, farbe_spect: Farbe::Grau, farbe_fusion: Farbe::Glut, deckkraft: 0.5, mpr_dicke: 3.0, film: 10.0 }
+        Start { pet: Fenster::bis(5.0), farbe_pet: Farbe::Grau, farbe_spect: Farbe::Grau, farbe_herz: None, farbe_fusion: Farbe::Glut, deckkraft: 0.5, mpr_dicke: 3.0, film: 10.0 }
     }
 }
 
 impl Start {
-    pub fn farbe(&self, modalitaet: &str) -> Farbe {
-        match modalitaet {
-            "PT" => self.farbe_pet,
-            "NM" => self.farbe_spect,
+    pub fn farbe(&self, s: &crate::modell::Serie) -> Farbe {
+        match (s.modalitaet.as_str(), self.farbe_herz) {
+            (_, Some(f)) if s.herz => f,
+            ("PT", _) => self.farbe_pet,
+            ("NM", _) => self.farbe_spect,
             _ => Farbe::Grau,
         }
     }
@@ -289,7 +292,7 @@ impl Belegung {
         neu(b, "ct-scharf", "Kanten anheben", &["c"]);
         let b = "Fenster";
         neu(b, "fenster-datei", "Vorgabe der Datei", &["0"]);
-        neu(b, "fenster-grenzen", "Grenzen von Hand", &["h"]);
+        neu(b, "fenster-grenzen", "Fenster von Hand", &["h"]);
         for (i, (id, taste)) in PLAETZE.iter().enumerate() {
             neu(b, id, &format!("Standardfenster {}", i + 1), &if taste.is_empty() { vec![] } else { vec![*taste] });
         }
@@ -449,6 +452,9 @@ impl Belegung {
                 d.set_string("start", k, name(&Farbe::ALLE, x));
             }
         }
+        if let Some(x) = a.farbe_herz {
+            d.set_string("start", "farbe-herz", name(&Farbe::ALLE, x));
+        }
         if a.deckkraft != b.deckkraft {
             d.set_double("start", "deckkraft", a.deckkraft);
         }
@@ -518,6 +524,7 @@ impl Belegung {
                 *x = f;
             }
         }
+        neu.start.farbe_herz = d.string("start", "farbe-herz").ok().and_then(|s| Farbe::aus(&s));
         if let Ok(x) = d.double("start", "deckkraft") && (0.0..=1.0).contains(&x) {
             neu.start.deckkraft = x;
         }
@@ -677,6 +684,13 @@ pub fn aendere(f: impl FnOnce(&mut Belegung)) -> Result<(), String> {
     r.map_err(|e| format!("Belegung nicht gespeichert: {e}"))
 }
 
+/// Nach jeder Farbwahl: Bei einer Herzaufnahme beginnt die nächste damit
+pub fn merke_farbe(s: &crate::modell::Serie, f: Farbe) {
+    if s.herz && mit(|b| b.start.farbe_herz) != Some(f) && let Err(e) = aendere(|b| b.start.farbe_herz = Some(f)) {
+        glib::g_warning!("Tomela", "{e}");
+    }
+}
+
 /// `f` liefert false, sobald niemand mehr zuhört
 pub fn bei_aenderung(f: impl Fn() -> bool + 'static) {
     HOERER.with_borrow_mut(|h| h.push(Box::new(f)));
@@ -804,7 +818,7 @@ mod tests {
         b.ct.push(CtFenster { id: "eigen-1".into(), name: "Felsenbein; fein".into(), fenster: Fenster { mitte: 600.0, breite: 4000.5 } });
         b.pet.push(Fenster { mitte: 3.0, breite: 4.0 });
         b.plaetze.insert("vorgabe-8".into(), Platz { ct: Some("eigen-1".into()), pet: gueltig(1.0, 5.0) });
-        b.start = Start { pet: Fenster::bis(7.0), farbe_pet: Farbe::Glut, farbe_spect: Farbe::RegenbogenRot, farbe_fusion: Farbe::Stahl, deckkraft: 0.75, mpr_dicke: 5.0, film: 25.0 };
+        b.start = Start { pet: Fenster::bis(7.0), farbe_pet: Farbe::Glut, farbe_spect: Farbe::RegenbogenRot, farbe_herz: Some(Farbe::Regenbogen), farbe_fusion: Farbe::Stahl, deckkraft: 0.75, mpr_dicke: 5.0, film: 25.0 };
         let f = anordnung::Eigene { id: "eigen-3".into(), name: "Meine; erste".into(), raster: 1, felder: vec![(anordnung::Rolle::Pet, crate::mpr::Ebene::Koronar), (anordnung::Rolle::Fusion, crate::mpr::Ebene::Axial)] };
         b.eigene.push(f);
         b.beginn_petct = "eigen-3".into();

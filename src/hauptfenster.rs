@@ -57,7 +57,7 @@ fn fuelle_fenstermenue(m: &gio::Menu) {
     m.remove_all();
     let datei = gio::Menu::new();
     datei.append(Some("Vorgabe der Datei"), Some("win.fenster-datei"));
-    datei.append(Some("Grenzen von Hand …"), Some("win.fenster-grenzen"));
+    datei.append(Some("Fenster von Hand …"), Some("win.fenster-grenzen"));
     m.append_section(None, &datei);
     let (ct, pet) = (gio::Menu::new(), gio::Menu::new());
     belegung::mit(|b| {
@@ -593,10 +593,11 @@ impl Hauptfenster {
     fn frage_grenzen(&self) {
         let a = &self.0.ansicht;
         let Some(ist) = a.fenster_oder_tabelle() else { return };
-        let g = Grenzen::neu(Some(ist));
+        let nuklear = a.gezeigte_serie().and_then(|(l, s)| l.upgrade()?.get(s).map(|s| matches!(s.modalitaet.as_str(), "PT" | "NM"))).unwrap_or(false);
+        let g = Grenzen::neu(Some(ist), !nuklear);
         let d = adw::AlertDialog::builder()
-            .heading("Fenstergrenzen")
-            .body(if a.hat_suv() { "Untere und obere Grenze in SUV" } else { "Untere und obere Grenze in der Einheit des Bildes" })
+            .heading(if nuklear { "Fenstergrenzen" } else { "Fenster von Hand" })
+            .body(if !nuklear { "Mitte und Breite in der Einheit des Bildes, beim CT in HU" } else if a.hat_suv() { "Untere und obere Grenze in SUV" } else { "Untere und obere Grenze in der Einheit des Bildes" })
             .extra_child(&g.kasten)
             .default_response("ja")
             .close_response("nein")
@@ -818,6 +819,19 @@ impl Hauptfenster {
             }
         });
         self.0.fenster.add_action(&farbe);
+        // Ruft, wer auf die genaue Fassung gewartet hat; mehrere Felder ergeben eine Meldung
+        let fertig = gio::SimpleAction::new("ct-fertig", Some(glib::VariantTy::STRING));
+        let (h, letzte) = (self.0.hinweise.downgrade(), RefCell::new(glib::WeakRef::<adw::Toast>::new()));
+        fertig.connect_activate(move |_, p| {
+            let (Some(h), Some(name)) = (h.upgrade(), p.and_then(|p| p.str())) else { return };
+            if let Some(t) = letzte.borrow().upgrade() {
+                t.dismiss();
+            }
+            let t = adw::Toast::builder().title(format!("CT fertig gerechnet: {name}")).timeout(3).build();
+            letzte.borrow().set(Some(&t));
+            h.add_toast(t);
+        });
+        self.0.fenster.add_action(&fertig);
         let deckt = gio::SimpleAction::new("deckkraft", Some(glib::VariantTy::STRING));
         let fe = self.0.felder.downgrade();
         deckt.connect_activate(move |_, p| {

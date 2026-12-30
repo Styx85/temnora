@@ -229,7 +229,7 @@ pub(crate) fn fassungstext(v: &Arc<Volumen>, soll: Fassung, ist: Fassung, fehlt:
             w.upgrade().into_iter().for_each(|w| w.queue_draw());
         });
     }
-    let vorher = if ist.original() { String::new() } else { format!("; noch {}", ist.name()) };
+    let vorher = if ist.vorschau { format!("; Vorschau, {}", ist.name()) } else if ist.original() { String::new() } else { format!("; noch {}", ist.name()) };
     let weit = crate::ctbild::fortschritt(v, soll).map_or(String::new(), |p| format!(" {p} %"));
     Some(format!("CT wird verbessert …{weit}{vorher}"))
 }
@@ -341,15 +341,23 @@ impl Innen {
         };
         let schwach = self.obj().downgrade();
         let w = glib::spawn_future_local(async move {
-            let neu = crate::ctbild::hole(v.clone(), f).await;
-            let Some(o) = schwach.upgrade() else { return };
-            let i = o.imp();
-            i.wartet.take();
-            if i.volumen.borrow().as_ref().is_some_and(|x| Arc::ptr_eq(x, &v)) {
-                i.fassung_fehlt.set(neu.is_none());
-                i.besser.replace(neu.map(|n| (f, n)));
-                i.rechne_alle();
-                o.queue_draw();
+            let grob = crate::ctbild::vorschau(&v, f);
+            for f in grob.into_iter().chain([f]) {
+                let neu = crate::ctbild::hole(v.clone(), f).await;
+                let Some(o) = schwach.upgrade() else { return };
+                let i = o.imp();
+                if !f.vorschau {
+                    i.wartet.take();
+                }
+                if i.volumen.borrow().as_ref().is_some_and(|x| Arc::ptr_eq(x, &v)) {
+                    if grob.is_some() && !f.vorschau && neu.is_some() {
+                        let _ = o.activate_action("win.ct-fertig", Some(&f.name().to_variant()));
+                    }
+                    i.fassung_fehlt.set(neu.is_none() && !f.vorschau);
+                    i.besser.replace(neu.map(|n| (f, n)));
+                    i.rechne_alle();
+                    o.queue_draw();
+                }
             }
         });
         self.wartet.replace(Some(w));

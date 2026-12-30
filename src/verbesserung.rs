@@ -232,6 +232,56 @@ fn schicht(masse: [usize; 3], werte: &[f32], rauschen: &[Rauschen], z: usize, ar
     }
 }
 
+/// Nachbarn für `glaette_schnell`: Spalte, Zeile, Schicht
+const NAH: [[isize; 3]; 16] = [
+    [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, -2, 0], [0, 2, 0], [-1, -1, 0], [1, 1, 0], [-1, 1, 0], [1, -1, 0],
+    [0, 0, -1], [0, 0, 1], [0, -1, -1], [0, 1, -1], [0, -1, 1], [0, 1, 1],
+];
+
+/// Grobe Rauschminderung, bis `verbessere` fertig ist: Mittel aus den direkten Nachbarn, die sich höchstens um das örtliche
+/// Rauschen unterscheiden. Kanten bleiben, Streifen und Flecken über mehrere Punkte auch.
+pub fn glaette_schnell(masse: [usize; 3], werte: &[f32], staerke: Staerke, abbruch: &AtomicBool) -> Option<Vec<f32>> {
+    let [b, h, n] = masse;
+    let anteil = if staerke == Staerke::Leicht { 0.6 } else { 1.0 };
+    let mut aus = werte.to_vec();
+    let faeden = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
+    let offen = std::sync::Mutex::new(aus.chunks_mut(b * h).enumerate());
+    std::thread::scope(|s| {
+        for _ in 0..faeden {
+            s.spawn(|| {
+                let (mut summe, mut gewicht) = (vec![0f32; b], vec![0f32; b]);
+                while !abbruch.load(Ordering::Relaxed) {
+                    let Some((z, aus)) = offen.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
+                    // Differenz zweier Punkte: doppelte Varianz; ab dem Dreifachen ihrer Streuung zählt ein Nachbar nicht mehr
+                    let grenze: Vec<f32> = Rauschen::miss(masse, werte, z).varianz(b, h).into_iter().map(|v| 1.0 / (18.0 * v + 1e-6)).collect();
+                    for y in 2..h.saturating_sub(2) {
+                        let zeile = |z: usize, y: usize| &werte[(z * h + y) * b..(z * h + y + 1) * b];
+                        let (hier, g) = (&zeile(z, y)[1..b - 1], &grenze[y * b + 1..(y + 1) * b - 1]);
+                        summe.fill(0.0);
+                        gewicht.fill(1.0);
+                        for [dx, dy, dz] in NAH {
+                            let Some(zq) = z.checked_add_signed(dz).filter(|z| *z < n) else { continue };
+                            let dort = &zeile(zq, y.wrapping_add_signed(dy))[1usize.wrapping_add_signed(dx)..];
+                            for (((s, w), (a, q)), g) in summe.iter_mut().zip(&mut gewicht).zip(hier.iter().zip(dort)).zip(g) {
+                                let d = q - a;
+                                let k = 1.0 - d * d * g;
+                                // Ohne Wert ist der Vergleich falsch, der Nachbar zählt dann nicht
+                                let k = if k > 0.0 { k } else { 0.0 };
+                                *s += if k > 0.0 { k * d } else { 0.0 };
+                                *w += k;
+                            }
+                        }
+                        for ((a, s), w) in aus[y * b + 1..(y + 1) * b - 1].iter_mut().zip(&summe).zip(&gewicht) {
+                            *a += anteil * s / w;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (!abbruch.load(Ordering::Relaxed)).then_some(aus)
+}
+
 /// Geglättete Fassung nur für die Anzeige. `schritt` ist der Abstand der Punkte in mm. None nach Abbruch. Ob sich das Volumen eignet, vorher mit `geeignet` prüfen.
 /// `fortschritt` bekommt (fertig, gesamt) und läuft in Arbeitsfäden.
 pub fn verbessere(
@@ -290,7 +340,7 @@ const SAUM_HU: f32 = 100.0;
 const KNOCHEN: [f32; 2] = [150.0, 250.0];
 
 /// Hebt Kanten an Knochen und Kalk in jeder Schicht an (Unscharfmaskierung auf den HU-Werten), nur für die Anzeige. `original` liefert das
-/// örtliche Rauschen; `werte` sind dieselben Schichten, am besten vorher mit `verbessere` geglättet. Einzelheiten in der
+/// örtliche Rauschen; `werte` sind dieselben Schichten, auf Wunsch vorher mit `verbessere` geglättet; ohne das wird Rauschen neben Knochen mit angehoben. Einzelheiten in der
 /// Höhe des Rauschens bleiben, wie sie sind. Säume sind begrenzt, denn sie täuschen Befunde vor. Feiner als der Kern der
 /// Aufnahme und ihr Bildpunkt wird es nicht: Was dort fehlt, bringt nur eine neue Rekonstruktion. None nach Abbruch.
 pub fn schaerfe(masse: [usize; 3], schritt: [f64; 3], original: &[f32], werte: &[f32], abbruch: &AtomicBool) -> Option<Vec<f32>> {
@@ -718,6 +768,45 @@ mod tests {
             }
             println!();
         }
+    }
+
+    #[test]
+    #[ignore = "Zahlen für die Beurteilung, mit --release --nocapture"]
+    fn schaerfen_ohne_glaetten() {
+        let masse = [512, 512, 60];
+        for sigma in [15.0, 30.0, 60.0] {
+            let v = verrauscht([64, 64, 5], sigma, |x, _, _| if x < 32 { 40.0 } else { 700.0 });
+            let g = schaerfe([64, 64, 5], SCHRITT, &v, &v, &AtomicBool::new(false)).unwrap();
+            let teil = |v: &[f32], x0: usize| -> Vec<f64> { (0..v.len()).filter(|i| (x0..x0 + 20).contains(&(i % 64))).map(|i| v[i] as f64).collect() };
+            println!("Rauschen {sigma}: Muskel {:.1} -> {:.1}, Knochen {:.1} -> {:.1}", streuung(&teil(&v, 6)), streuung(&teil(&g, 6)), streuung(&teil(&v, 38)), streuung(&teil(&g, 38)));
+        }
+        let v = verrauscht(masse, 20.0, |x, _, _| if x % 40 < 30 { 40.0 } else { 700.0 });
+        let t = std::time::Instant::now();
+        schaerfe(masse, SCHRITT, &v, &v, &AtomicBool::new(false)).unwrap();
+        println!("Kanten, 60 Schichten zu 512 x 512 in {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        glaette_schnell(masse, &v, Staerke::Leicht, &AtomicBool::new(false)).unwrap();
+        println!("Vorschau in {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        verbessere(masse, SCHRITT, &v, Staerke::Leicht, &AtomicBool::new(false), |_, _| {}).unwrap();
+        println!("Genau in {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn vorschau_mindert_rauschen_und_laesst_kanten() {
+        let masse = [64, 64, 5];
+        let mut v = verrauscht(masse, 20.0, |x, _, _| if x < 32 { 40.0 } else { 700.0 });
+        v[2 * 64 * 64 + 20 * 64 + 15] = f32::NAN;
+        let g = glaette_schnell(masse, &v, Staerke::Stark, &AtomicBool::new(false)).unwrap();
+        let teil = |v: &[f32], x: std::ops::Range<usize>| -> Vec<f64> { (0..v.len()).filter(|i| x.contains(&(i % 64)) && (4..60).contains(&(i / 64 % 64)) && v[*i].is_finite()).map(|i| v[i] as f64).collect() };
+        for x in [4..28, 36..60] {
+            let (a, b) = (teil(&v, x.clone()), teil(&g, x));
+            assert!(streuung(&b) < 0.6 * streuung(&a) && (mittel(&a) - mittel(&b)).abs() < 1.0, "{} {}", streuung(&a), streuung(&b));
+        }
+        // Direkt an der Kante mischt sich nichts, und wo kein Wert war, entsteht keiner
+        assert!((mittel(&teil(&g, 31..32)) - 40.0).abs() < 5.0 && (mittel(&teil(&g, 32..33)) - 700.0).abs() < 5.0);
+        assert_eq!(g.iter().filter(|w| !w.is_finite()).count(), 1);
+        assert!(glaette_schnell(masse, &v, Staerke::Leicht, &AtomicBool::new(true)).is_none());
     }
 
     #[test]

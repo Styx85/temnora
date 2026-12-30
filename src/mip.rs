@@ -138,7 +138,8 @@ mod tests {
             bilder: (0..12).collect(),
             suv: None,
             hinweise: Vec::new(),
-            tier: false, koerper: None
+            tier: false, fassungen: Default::default(),
+            koerper: None
         }
     }
 

@@ -93,7 +93,7 @@ fn lage(e: Ebene, ort: V3) -> f64 {
 }
 
 fn startfarbe(serien: &[Serie], serie: usize, ueberlagert: bool) -> Farbe {
-    belegung::mit(|b| if ueberlagert { b.start.farbe_fusion } else { b.start.farbe(serien.get(serie).map_or("", |s| &s.modalitaet)) })
+    belegung::mit(|b| if ueberlagert { b.start.farbe_fusion } else { serien.get(serie).map_or(Farbe::Grau, |s| b.start.farbe(s)) })
 }
 
 impl Inhalt {
@@ -822,18 +822,28 @@ impl Innen {
         };
         let schwach = self.obj().downgrade();
         let w = glib::spawn_future_local(async move {
-            let neu = crate::ctbild::hole(v.clone(), f).await;
-            let Some(o) = schwach.upgrade() else { return };
-            let ich = o.imp();
-            // Ein Serienwechsel in einem anderen Feld ändert hier nichts
-            let gilt = ich.quelle.upgrade().is_some_and(|q| q.fassung() == f);
-            if let Some(x) = ich.felder.borrow().get(i).map(|f| &f.grund).filter(|x| gilt && x.volumen().is_some_and(|x| Arc::ptr_eq(&x, &v))) {
-                x.rechnet_fassung.take();
-                x.fassung_fehlt.set(neu.is_none());
-                x.besser.replace(neu.map(|n| (f, n)));
+            let (soll, grob) = (f, crate::ctbild::vorschau(&v, f));
+            for f in grob.into_iter().chain([f]) {
+                let neu = crate::ctbild::hole(v.clone(), f).await;
+                let Some(o) = schwach.upgrade() else { return };
+                let ich = o.imp();
+                // Ein Serienwechsel in einem anderen Feld ändert hier nichts
+                let gilt = ich.quelle.upgrade().is_some_and(|q| q.fassung() == soll);
+                let mut fertig = false;
+                if let Some(x) = ich.felder.borrow().get(i).map(|f| &f.grund).filter(|x| gilt && x.volumen().is_some_and(|x| Arc::ptr_eq(&x, &v))) {
+                    if !f.vorschau {
+                        x.rechnet_fassung.take();
+                        fertig = grob.is_some() && neu.is_some();
+                    }
+                    x.fassung_fehlt.set(neu.is_none() && !f.vorschau);
+                    x.besser.replace(neu.map(|n| (f, n)));
+                }
+                if fertig {
+                    let _ = o.activate_action("win.ct-fertig", Some(&soll.name().to_variant()));
+                }
+                ich.rechne();
+                o.queue_draw();
             }
-            ich.rechne();
-            o.queue_draw();
         });
         x.rechnet_fassung.replace(Some(w));
     }
@@ -1230,11 +1240,17 @@ impl Innen {
     }
 
     fn stelle_farbe(&self, i: usize, ueberlagert: bool, farbe: Farbe) {
+        let mut serie = None;
         if let Some(x) = self.felder.borrow().get(i).and_then(|f| f.inhalte().find(|x| x.ueberlagert == ueberlagert)) {
             x.farbe.set(farbe);
             x.umkehren.set(None);
             x.textur.replace(None);
             self.obj().queue_draw();
+            serie = self.serien.borrow().get(x.serie.get()).cloned();
+        }
+        // Die Überlagerung hat ihre eigene Farbe
+        if let Some(s) = serie.filter(|_| !ueberlagert) {
+            belegung::merke_farbe(&s, farbe);
         }
     }
 
@@ -1287,7 +1303,7 @@ impl Innen {
             fenster.extend(belegung::mit(|b| b.pet.clone()).into_iter().map(|f| (format!("SUV {} bis {}", zahl(f.unten()), zahl(f.oben())), Some(f))));
         }
         fenster.push(("Vorgabe".into(), None));
-        let grenzen = Grenzen::neu(ist);
+        let grenzen = Grenzen::neu(ist, ct);
 
         let auswahl = gtk::Popover::builder().position(gtk::PositionType::Top).build();
         let spalten = gtk::Box::builder().spacing(12).build();
@@ -2032,7 +2048,8 @@ mod tests {
             bilder: (0..n).collect(),
             suv: None,
             hinweise: Vec::new(),
-            tier: false, koerper: None
+            tier: false, fassungen: Default::default(),
+            koerper: None
         }
     }
 

@@ -33,6 +33,8 @@ pub struct Volumen {
     pub tier: bool,
     /// Wo der Körper liegt, je Achse als Bereich der Indizes und mit Rand; None: unbekannt
     pub koerper: Option<[[f64; 2]; 3]>,
+    /// Schon gerechnete Fassungen für die Anzeige; sie gehen mit dem Original
+    pub fassungen: crate::ctbild::Verwahrt,
 }
 
 /// Umriss des Körpers für das Einpassen, nur aus CT in HU oder PET mit SUV. Im Zweifel zu groß: Es zählt jeder Fleck, der
@@ -224,7 +226,7 @@ impl Volumen {
     /// Dasselbe Volumen mit anderen Werten, nur für die Anzeige
     pub fn mit_werten(&self, werte: Vec<f32>) -> Volumen {
         assert_eq!(werte.len(), self.werte.len());
-        Volumen { werte, einheit: self.einheit.clone(), bezug: self.bezug.clone(), bilder: self.bilder.clone(), suv: self.suv.clone(), hinweise: self.hinweise.clone(), ..*self }
+        Volumen { werte, einheit: self.einheit.clone(), bezug: self.bezug.clone(), bilder: self.bilder.clone(), suv: self.suv.clone(), hinweise: self.hinweise.clone(), fassungen: Default::default(), ..*self }
     }
 
     pub fn kastenmitte(&self, koerper: bool) -> V3 {
@@ -323,6 +325,7 @@ impl Volumen {
             tier: art.tier,
             suv,
             bilder: folge,
+            fassungen: Default::default(),
         })
     }
 

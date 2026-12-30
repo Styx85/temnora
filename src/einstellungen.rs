@@ -439,6 +439,11 @@ fn fensterseite(b: &Blatt) -> adw::PreferencesPage {
         let ist = move || belegung::mit(|b| Farbe::ALLE.iter().position(|f| f.2 == *feld(&mut b.start.clone()))).unwrap_or(0);
         g.add(&b.auswahl(titel, &Farbe::ALLE.map(|f| f.1), false, ist, move |b, i| b.aendere(|b| *feld(&mut b.start) = Farbe::ALLE[i].2)));
     }
+    let namen: Vec<&str> = std::iter::once("Noch keine gewählt").chain(Farbe::ALLE.map(|f| f.1)).collect();
+    let ist = || belegung::mit(|b| b.start.farbe_herz).and_then(|x| Farbe::ALLE.iter().position(|f| f.2 == x)).map_or(0, |i| i + 1);
+    let z = b.auswahl("Farbe von Herzaufnahmen", &namen, false, ist, |b, i| b.aendere(|b| b.start.farbe_herz = i.checked_sub(1).map(|i| Farbe::ALLE[i].2)));
+    z.set_subtitle("Folgt der letzten Wahl im Bild. Nur wenn die Datei als Körperteil das Herz nennt");
+    g.add(&z);
     let dicken = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 10.0];
     let namen: Vec<String> = dicken.iter().map(|d| if *d == 0.0 { "Dünn".into() } else { format!("{d} mm") }).collect();
     let ist = move || belegung::mit(|b| dicken.iter().position(|d| *d == b.start.mpr_dicke)).unwrap_or(3);
@@ -608,7 +613,7 @@ fn frage_ct(b: &Blatt, f: CtFenster, neu: bool) {
 
 fn frage_pet(b: &Blatt, titel: &str, ist: Fenster, setze: fn(&mut Belegung, Fenster)) {
     let Some(eltern) = b.dialog.upgrade() else { return };
-    let g = Grenzen::neu(Some(ist));
+    let g = Grenzen::neu(Some(ist), false);
     let d = adw::AlertDialog::builder().heading(titel).body("Untere und obere Grenze in SUV").extra_child(&g.kasten).default_response("ja").close_response("nein").build();
     d.add_responses(&[("nein", "Abbrechen"), ("ja", "Übernehmen")]);
     d.set_response_appearance("ja", adw::ResponseAppearance::Suggested);
