@@ -217,7 +217,7 @@ pub(crate) fn fassungstext(v: &Arc<Volumen>, soll: Fassung, ist: Fassung, fehlt:
     let pet = crate::ctbild::ist_pet(v);
     let was = if pet { "PET" } else { "CT" };
     if ist == soll || soll.original() {
-        let warnung = if pet { "\nKleine oder schwache Herde und Aussparungen können verblassen" } else { "" };
+        let warnung = if pet { "\nKleine Herde und Aussparungen können deutlich verblassen" } else { "" };
         return Some(format!("{was} nur zur Ansicht {}, Messwerte vom Original{warnung}", ist.name()));
     }
     if let Err(grund) = crate::ctbild::geht(v) {

@@ -302,6 +302,9 @@ eine Bettgrenze nicht verschmiert. Zuerst erscheint eine einfach geglättete Vor
 Schutz allein nach der Streuung ließ am echten Fall Rauschspitzen wie Herde stehen. Zahlen am Phantom: Test `tabelle`.
 Schwache Herde unter etwa 10 mm verlieren an Höhe, bei starkem Rauschen auch größere. Vergleichsprogramm:
 `examples/verbesserung.rs`. Offen: ärztliche Beurteilung, weitere Tracer und Geräte.
+Der Schutz der Herde wirkt am Phantom, an einer echten verrauschten Aufnahme aber praktisch nicht: Auch kleine Spitzen über
+dem Fünffachen der Umgebung verlieren dort in der Anzeige etwa ein Fünftel (leicht) bis gut ein Drittel (stark). Ob Herd oder
+Rauschen, sagt die Messung nicht; offen ist ein Schutz, der echte Herde erkennt, ohne Rauschspitzen stehen zu lassen.
 Kleine Aussparungen (kalte Herde) sind nicht geschützt und nicht vermessen; der Hinweis im Bild nennt sie. Höchstens 512 MB je
 Volumen und 1 bis 10 mm Punktabstand, sonst abgelehnt: Die Rechnung braucht zeitweise das Fünffache zusätzlich.
 Die drei Ebenen zeigen CT mit 3 mm Dicke und bis 1,5 mm Schritt in ganzen Schichten (Mittelwert), einstellbar; PET bleibt dünn. Offen: Stärke je
