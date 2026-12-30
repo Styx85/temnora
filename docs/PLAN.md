@@ -281,7 +281,10 @@ Kantenanhebung darf vorher.
 ### Schritt 6: Werkzeuge für den Alltag
 **CT-Bild verbessern** (fertig für die drei Ebenen und mehrere Felder, `src/verbesserung.rs`, `src/ctbild.rs`): Rauschen
 leicht (E) oder stark (Umschalt+E) mindern, Kanten anheben (C), ab Werk aus. Das Einzelbild bleibt wie aufgenommen.
-Entschieden: Vor dem Anheben wird immer mindestens leicht geglättet, sonst würde das Rauschen mit angehoben. Im Bild steht
+Entschieden: Vor dem Anheben wird immer mindestens leicht geglättet, sonst würde das Rauschen mit angehoben.
+Angehoben wird nur an Knochen und Kalk (Übergang 150 bis 250 HU in der direkten Nachbarschaft, eigene Festlegung): Haut,
+Pleura und Luftwege bekämen sonst einen hellen Saum, der wie ein Befund aussieht. Das Lungenfenster gewinnt dadurch
+nichts. Bei feinen Voxeln vergleicht die Rauschminderung mit Lücken, damit dünne Schichten nicht viel länger dauern. Im Bild steht
 immer, was verändert ist; Messwerte kommen aus dem Original. Gerechnet wird einmal je Volumen im Hintergrund.
 Die drei Ebenen zeigen CT mit 3 mm Dicke und bis 1,5 mm Schritt in ganzen Schichten (Mittelwert), einstellbar; PET bleibt dünn. Offen: Stärke je
 Fenster, eigene Dicke in den Feldern.

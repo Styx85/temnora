@@ -35,6 +35,8 @@ struct Art {
     spielraum: f32,
     /// Suchbereich in Punkten nach jeder Seite: Zeile, Spalte, Schicht
     weit: [usize; 3],
+    /// Nur jeder wievielte Punkt davon verglichen wird
+    sprung: [usize; 3],
     /// Anteil des geglätteten Bildes; der Rest ist Original
     anteil: f32,
 }
@@ -43,11 +45,15 @@ impl Staerke {
     fn art(self, schritt: [f64; 3]) -> Art {
         // Weiter gesucht wird das Bild am Phantom glatter, kleine schwache Herde verlieren aber mehr (Test `tabelle`).
         // Entlang der Zeile weniger: Dort laufen die Streifen, und ihre Werte gleichen sich nicht aus
-        let punkte = |k: usize, mm: f64| ((mm / schritt[k]).round() as usize).clamp(1, 4);
-        let weit = [punkte(0, 2.5), punkte(1, 5.0), punkte(2, 5.0)];
+        // Bei feineren Voxeln mit Lücken: Benachbarte Punkte rauschen dort ohnehin ähnlich, und der Aufwand bliebe sonst
+        // nicht gleich, sondern wüchse mit jeder Richtung
+        let (mm, hoechstens) = ([2.5, 5.0, 5.0], [2, 4, 2]);
+        let punkte: [f64; 3] = std::array::from_fn(|k| (mm[k] / schritt[k]).round().max(1.0));
+        let sprung = std::array::from_fn(|k| ((punkte[k] / hoechstens[k] as f64 - 0.01).round() as usize).max(1));
+        let weit = std::array::from_fn(|k| (punkte[k] as usize).min(hoechstens[k]));
         match self {
-            Staerke::Leicht => Art { spielraum: 0.5, weit, anteil: 0.6 },
-            Staerke::Stark => Art { spielraum: 0.5, weit, anteil: 1.0 },
+            Staerke::Leicht => Art { spielraum: 0.5, weit, sprung, anteil: 0.6 },
+            Staerke::Stark => Art { spielraum: 0.5, weit, sprung, anteil: 1.0 },
         }
     }
 }
@@ -167,15 +173,18 @@ fn schicht(masse: [usize; 3], werte: &[f32], rauschen: &[Rauschen], z: usize, ar
     let anzahl = ((2 * FLECK + 1) * (2 * FLECK + 1)) as f32;
     let (mut summe, mut gewicht) = (vec![0f32; b * h], vec![0f32; b * h]);
     let (mut roh, mut zeilen) = (vec![0f32; b], vec![0f32; b * h]);
-    let [wx, wy, wz] = art.weit.map(|w| w as isize);
-    for dz in -wz..=wz {
+    let [vx, vy, vz] = std::array::from_fn(|k| {
+        let (w, s) = (art.weit[k] as isize, art.sprung[k] as isize);
+        (-w..=w).map(move |i| i * s)
+    });
+    for dz in vz {
         let Some(zq) = z.checked_add_signed(dz).filter(|z| *z < n) else { continue };
         let (dort, v1) = (sauber(zq), rauschen[zq].varianz(b, h));
         // Punkte des Körpers, deren Gegenüber im Bild liegt
         let bereich = |k: &std::ops::Range<usize>, d: isize, n: usize| k.start.max((-d).max(0) as usize)..k.end.min((n as isize - d.max(0)) as usize);
-        for dy in -wy..=wy {
+        for dy in vy.clone() {
             let ys = bereich(&ky, dy, h);
-            for dx in -wx..=wx {
+            for dx in vx.clone() {
                 let xs = bereich(&kx, dx, b);
                 if xs.is_empty() || ys.is_empty() {
                     continue;
@@ -276,8 +285,11 @@ const KANTE_STAERKE: f32 = 2.0;
 /// Überschwingen über die Werte der direkten Nachbarn: höchstens dieser Teil ihrer Spanne und höchstens so viele HU
 const SAUM_TEIL: f32 = 0.3;
 const SAUM_HU: f32 = 100.0;
+/// Nur wo Knochen oder Kalk dabei ist: ab dem ersten Wert in der direkten Nachbarschaft beginnend, ab dem zweiten ganz.
+/// Sonst bekämen Haut, Pleura und Luftwege einen hellen Saum, der im Weichteil- und Lungenfenster wie ein Befund aussieht
+const KNOCHEN: [f32; 2] = [150.0, 250.0];
 
-/// Hebt Kanten in jeder Schicht an (Unscharfmaskierung auf den HU-Werten), nur für die Anzeige. `original` liefert das
+/// Hebt Kanten an Knochen und Kalk in jeder Schicht an (Unscharfmaskierung auf den HU-Werten), nur für die Anzeige. `original` liefert das
 /// örtliche Rauschen; `werte` sind dieselben Schichten, am besten vorher mit `verbessere` geglättet. Einzelheiten in der
 /// Höhe des Rauschens bleiben, wie sie sind. Säume sind begrenzt, denn sie täuschen Befunde vor. Feiner als der Kern der
 /// Aufnahme und ihr Bildpunkt wird es nicht: Was dort fehlt, bringt nur eine neue Rekonstruktion. None nach Abbruch.
@@ -330,9 +342,13 @@ fn schaerfe_schicht([b, h]: [usize; 2], schritt: [f64; 3], bild: &[f32], varianz
                 let w = bild[nah(y, k / 3, 1, h) * b + nah(x, k % 3, 1, b)];
                 (klein, gross) = (klein.min(w), gross.max(w));
             }
+            let knochen = ((gross - KNOCHEN[0]) / (KNOCHEN[1] - KNOCHEN[0])).clamp(0.0, 1.0);
+            if knochen == 0.0 {
+                continue;
+            }
             let saum = (SAUM_TEIL * (gross - klein)).min(SAUM_HU);
             let echt = d * d / (d * d + varianz[i] + 1e-6);
-            aus[i] = (bild[i] + KANTE_STAERKE * echt * d).clamp(klein - saum, gross + saum);
+            aus[i] = (bild[i] + KANTE_STAERKE * knochen * echt * d).clamp(klein - saum, gross + saum);
         }
     }
 }
@@ -595,12 +611,12 @@ mod tests {
 
     #[test]
     fn saeume_begrenzt_und_flaechen_gleich() {
-        // Weiche Stufe Lunge zu Brustwand ohne Rauschen
+        // Weiche Stufe Muskel zu Knochen ohne Rauschen
         let masse = [48, 48, 5];
-        let v = verrauscht(masse, 0.0, |x, _, _| -850.0 + 890.0 / (1.0 + (-(x as f64 - 24.0) / 1.2).exp()));
+        let v = verrauscht(masse, 0.0, |x, _, _| 40.0 + 860.0 / (1.0 + (-(x as f64 - 24.0) / 1.2).exp()));
         let g = schaerfe(masse, SCHRITT, &v, &v, &AtomicBool::new(false)).unwrap();
         let (a, b) = g.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), w| (a.min(*w), b.max(*w)));
-        assert!(a >= -850.0 - SAUM_HU && b <= 40.0 + SAUM_HU, "{a} {b}");
+        assert!(a >= 40.0 - SAUM_HU && b <= 900.0 + SAUM_HU, "{a} {b}");
         assert!(g[25] - g[22] > 1.1 * (v[25] - v[22]) && (g[2] - v[2]).abs() < 0.1 && (g[45] - v[45]).abs() < 0.1);
         let mut v = v;
         v[100] = f32::NAN;
@@ -642,7 +658,7 @@ mod tests {
         println!("rauschfrei {:.1}", mittel(&stelle(klar, MUSKEL.0, MUSKEL.1, 0..7)));
         // Vergleich: Filter in mehreren Einstellungen und einfache Mittelung
         type Weg = Box<dyn Fn(&[f32]) -> Vec<f32>>;
-        let nlm = |spielraum, weit, anteil| -> Weg { Box::new(move |v| glaette(MASSE, v, Art { spielraum, weit, anteil }, &AtomicBool::new(false), |_, _| {}).unwrap()) };
+        let nlm = |spielraum, weit, anteil| -> Weg { Box::new(move |v| glaette(MASSE, v, Art { spielraum, weit, sprung: [1; 3], anteil }, &AtomicBool::new(false), |_, _| {}).unwrap()) };
         // Kasten aus ±y Zeilen und ±z Schichten, wie eine dicke koronare oder axiale Schicht
         let kasten = |ky: isize, kz: isize| -> Weg {
             Box::new(move |v| {
@@ -702,5 +718,32 @@ mod tests {
             }
             println!();
         }
+    }
+
+    #[test]
+    fn suche_bleibt_bei_feinen_voxeln_gleich_gross() {
+        for schritt in [[1.17, 1.17, 5.0], [0.98, 0.98, 3.0], [0.69, 0.69, 1.0], [0.4, 0.4, 0.5]] {
+            let a = Staerke::Leicht.art(schritt);
+            assert!(a.weit.iter().map(|w| 2 * w + 1).product::<usize>() <= 225, "{schritt:?}");
+            for (k, mm) in [2.5, 5.0, 5.0].into_iter().enumerate() {
+                let bis = (a.weit[k] * a.sprung[k]) as f64 * schritt[k];
+                assert!((0.7 * mm..=1.3 * mm).contains(&bis), "{schritt:?} Achse {k}: {bis} statt {mm} mm");
+            }
+        }
+        let a = Staerke::Leicht.art(SCHRITT);
+        assert_eq!((a.weit, a.sprung), ([2, 4, 1], [1; 3]), "5-mm-Serien wie abgestimmt");
+    }
+
+    #[test]
+    fn haut_und_luftwege_bekommen_keinen_saum() {
+        let masse = [32, 32, 3];
+        let bild = |links: f32, rechts: f32| -> Vec<f32> { (0..masse.iter().product::<usize>()).map(|i| if i % 32 < 16 { links } else { rechts }).collect() };
+        let scharf = |v: &[f32]| schaerfe(masse, SCHRITT, v, v, &AtomicBool::new(false)).unwrap();
+        for (a, b) in [(-1000.0, 40.0), (-850.0, 60.0), (-100.0, 50.0), (40.0, 140.0)] {
+            let v = bild(a, b);
+            assert_eq!(scharf(&v), v, "{a} neben {b} HU bleibt");
+        }
+        let v = bild(40.0, 700.0);
+        assert_ne!(scharf(&v), v, "Knochen wird geschärft");
     }
 }
