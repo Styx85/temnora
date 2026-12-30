@@ -1,5 +1,6 @@
 //! Eigene Datei, weil `beende` für das ganze Programm gilt.
-use temnora::zwischenspeicher::{Ordner, beende};
+use std::io::Write;
+use temnora::zwischenspeicher::{Ordner, beende, endet, erzeuge};
 
 #[test]
 fn beim_beenden_bleibt_nichts_liegen() {
@@ -9,9 +10,16 @@ fn beim_beenden_bleibt_nichts_liegen() {
     let p = o.pfad().to_path_buf();
     // Ein Arbeitsfaden schreibt weiter, während das Programm endet
     let q = p.clone();
-    std::thread::spawn(move || (0..).try_for_each(|i: u32| std::fs::write(q.join(format!("{i}.dcm")), "x")));
+    let faden = std::thread::spawn(move || (0..).try_for_each(|i: u32| erzeuge(&q.join(format!("{i}.dcm")))?.write_all(b"x")));
     std::thread::sleep(std::time::Duration::from_millis(20));
+    // One download is still open when the program closes
+    let mut halb = erzeuge(&p.join("halb.teil")).unwrap();
+    halb.write_all(b"x").unwrap();
+    assert!(!endet());
     beende();
-    assert!(!p.exists());
+    assert!(endet() && !p.exists());
+    // Renaming or deleting must not leave anything behind under another name either
+    assert_eq!(std::fs::read_dir(&w).unwrap().count(), 0);
+    assert!(faden.join().unwrap().is_err() && erzeuge(&w.join("neu.dcm")).is_err());
     assert!(Ordner::neu(&w).is_err(), "nach dem Ende kein neuer Ordner");
 }

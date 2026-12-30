@@ -56,6 +56,21 @@ impl Drop for Ordner {
     }
 }
 
+/// Creates a file for downloaded images, but not once the program is closing. `beende` waits for this lock, so afterwards
+/// no new patient data can appear, not even where an open file keeps the folder from being renamed (Windows).
+pub fn erzeuge(p: &Path) -> std::io::Result<File> {
+    let offen = OFFEN.lock().unwrap_or_else(|e| e.into_inner());
+    if offen.is_none() {
+        return Err(std::io::Error::other("Temnora wird beendet"));
+    }
+    File::create(p)
+}
+
+/// Is the program closing? Downloads stop then
+pub fn endet() -> bool {
+    OFFEN.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+}
+
 /// Die Sperrdatei zuletzt: Bricht das Löschen ab, erkennt der nächste Start den Rest noch als eigenen Ordner.
 fn loesche(ordner: &Path) {
     for e in std::fs::read_dir(ordner).into_iter().flatten().flatten().filter(|e| e.file_name() != SPERRE) {
