@@ -18,6 +18,8 @@
 - Noise reduction, light (E) or strong (Shift+E). A quick preview appears first; the precise result replaces it
 - Edge enhancement for the bone window (C), only where values exceed about 150 HU: bone and calcium, but also contrast
   medium and metal. Skin and pleura get no bright rim. Edges may overshoot by up to 200 HU, for display only
+- In the single image, E or C splits the view: processed on the left, original on the right, same slice and same window.
+  Switching the last filter off returns to the single image
 - Results stay in memory, so switching off and on again is immediate
 - The image always says what was changed. All values come from the original data
 

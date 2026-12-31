@@ -1219,7 +1219,7 @@ impl Ansicht {
         self.imp().melde();
     }
 
-    /// Fassung von CT und PET für MPR und Felder; das Einzelbild zeigt immer das Original
+    /// Fassung von CT und PET für MPR und Felder; das Einzelbild zeigt immer das Original, verglichen wird in zwei Feldern
     pub fn setze_fassung(&self, f: Wunsch) {
         self.imp().fassung.set(f);
         self.imp().melde();

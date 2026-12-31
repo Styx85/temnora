@@ -313,7 +313,7 @@ impl Klient {
         let halb = ziel.join(format!("{objekt}.teil"));
         let erg = (|| {
             let mut quelle = Gezaehlt { r: r.body_mut().with_config().limit(GRENZE).reader(), abbruch, bytes };
-            let mut f = std::io::BufWriter::new(std::fs::File::create(&halb).context("Zwischenspeicher nicht beschreibbar")?);
+            let mut f = std::io::BufWriter::new(crate::zwischenspeicher::erzeuge(&halb).context("Zwischenspeicher nicht beschreibbar")?);
             entpacke(&mut quelle, grenze.as_deref(), &mut f)?;
             f.flush().context("Zwischenspeicher nicht beschreibbar")?;
             drop(f);
@@ -338,7 +338,7 @@ struct Gezaehlt<'a, R> {
 
 impl<R: Read> Read for Gezaehlt<'_, R> {
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-        if self.abbruch.load(Ordering::Relaxed) {
+        if self.abbruch.load(Ordering::Relaxed) || crate::zwischenspeicher::endet() {
             return Err(std::io::Error::other(ABGEBROCHEN));
         }
         let n = self.r.read(b)?;

@@ -26,7 +26,8 @@ Also: [PACS access over DICOMweb](docs/pacs.md) (read-only), every DICOM field s
 [every key and mouse button can be changed](docs/controls.md).
 
 ## Status
-Early version 0.1. It works on Linux (GNOME). Windows and macOS are planned but have never been built.
+Early version 0.1. It works on Linux (GNOME). Windows and macOS (Apple silicon) builds pass the automated tests, but
+nobody has used the program there yet.
 The user interface is in German only. Please read the [known limitations](docs/limitations.md).
 
 ## Build and run

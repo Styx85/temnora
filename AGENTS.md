@@ -12,11 +12,15 @@ Temnora is a DICOM viewer in Rust (GTK 4, libadwaita). Wrong values, lengths or 
 - Take formulas, limits and nuclide data from sources and name them. No proprietary colour tables, icons or names.
 - Files and PACS answers are untrusted input: check sizes, never panic.
 - Keep it portable: use `Path`, no D-Bus, platform code only behind `cfg` in its own file.
+- Developed and tested on Linux. Windows and macOS are planned, but there is no established test environment for them yet: do
+  not claim that they work, and say when a change could not be tested there.
 - Do not claim EARL compliance or suitability for diagnosis.
 
 ## Language
-Code, comments, commit messages and the user interface are in **German**; README and the pages about features are in
-English. Match the style around you: short names, comments only for the reason why.
+**English** is the common language: documentation, commit messages and new code comments. Other languages are welcome, for
+example translated guides, but there is no guarantee that they are kept up to date; the English text counts.
+The user interface and existing names and comments in the code are German. Translate old comments when you touch them, not in
+bulk. Match the style around you: short names, comments only for the reason why.
 
 ## Commands
     cargo test

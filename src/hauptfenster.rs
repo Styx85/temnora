@@ -216,7 +216,22 @@ impl Teile {
         hier.then_some(nr)
     }
 
-    fn belege(&self, feld: usize, serie: usize) {
+    fn belege(self: &Rc<Self>, feld: usize, serie: usize) {
+        if self.vergleicht() {
+            if self.felder.aktiv().is_some_and(|a| a.0 == serie) {
+                return;
+            }
+            // Beide Seiten gehören zu einer Serie: im Einzelbild wechseln, dort neu vergleichen
+            self.anordnung.take();
+            self.felder.leere();
+            self.ansicht.zeige_serie(serie);
+            self.liste.select_row(self.liste.row_at_index(serie as i32).as_ref());
+            self.zeige_flaeche_neben_liste();
+            if self.verbessert(serie) {
+                self.vergleiche(false);
+            }
+            return;
+        }
         self.verwirf_angebot();
         self.felder.setze_serie(feld, serie);
     }
@@ -228,8 +243,128 @@ impl Teile {
         self.angebot.set(None);
     }
 
+    fn vergleicht(&self) -> bool {
+        self.anordnung.borrow().as_ref().is_some_and(|a| a.id == anordnung::VERGLEICH)
+    }
+
+    /// Zeigt das Einzelbild eine Serie dieser Modalität? Verbessertes ist dort nie zu sehen
+    fn im_einzelbild(&self, modalitaet: &str) -> bool {
+        self.stapel.visible_child_name().as_deref() == Some("bild") && self.anordnung.borrow().is_none() && self.ansicht.serie().is_some_and(|s| self.serien.borrow()[s].modalitaet == modalitaet)
+    }
+
+    /// Ist für diese Serie eine Verbesserung eingeschaltet?
+    fn verbessert(&self, serie: usize) -> bool {
+        let w = self.ansicht.fassung();
+        match self.serien.borrow().get(serie).map(|s| s.modalitaet.as_str()) {
+            Some("CT") => !w.ct.original(),
+            Some("PT") => w.pet.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Plan für den Vergleich der gezeigten Serie, mit eigenen Angaben zum SUV
+    fn vergleichsplan(&self) -> Result<Anordnung, String> {
+        let nr = self.ansicht.serie().ok_or("Keine Serie gewählt")?;
+        let mut s = self.serien.borrow()[nr].clone();
+        s.eigene = self.ansicht.eigene();
+        anordnung::vergleich(&s)
+    }
+
+    /// Like `zeige_flaeche`, but arrow keys keep moving through the series list if it has the focus
+    fn zeige_flaeche_neben_liste(&self) {
+        let zeile = self.liste.focus_child();
+        self.zeige_flaeche();
+        if let Some(z) = zeile {
+            z.grab_focus();
+        }
+    }
+
+    /// Splits the single image: processed on the left, original on the right. The single image stays until its window is
+    /// known and the volume has proved suitable; otherwise a readable image would give way to two error messages, or an
+    /// unprocessed one would look like a processed one. `taste`: asked for by key, so switch it off if it cannot work
+    fn vergleiche(self: &Rc<Self>, taste: bool) {
+        let (Some(nr), serien, eigene) = (self.ansicht.serie(), self.serien.borrow().clone(), self.ansicht.eigene()) else { return };
+        let plan = self.vergleichsplan();
+        let schwach = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let warten = Rc::new(RefCell::new(None::<adw::Toast>));
+            let uhr = glib::spawn_future_local(glib::clone!(#[strong] schwach, #[strong] warten, async move {
+                glib::timeout_future(std::time::Duration::from_millis(400)).await;
+                if let Some(t) = schwach.upgrade() {
+                    let x = adw::Toast::builder().title("Vergleich wird vorbereitet …").timeout(0).build();
+                    warten.replace(Some(x.clone()));
+                    t.hinweise.add_toast(x);
+                }
+            }));
+            let r = match plan {
+                Ok(a) => crate::vorrat::hole(&serien, nr, eigene).await.map(|v| (a, v)),
+                Err(e) => Err(e),
+            };
+            let gilt = || schwach.upgrade().filter(|t| {
+                Arc::ptr_eq(&t.serien.borrow(), &serien) && t.ansicht.serie() == Some(nr) && t.ansicht.eigene() == eigene && t.im_einzelbild(&serien[nr].modalitaet) && t.verbessert(nr)
+            });
+            // Window and polarity come from the image on screen
+            while gilt().is_some_and(|t| { let z = t.ansicht.zustand(); z.gezeigt != Some(z.index) }) {
+                glib::timeout_future(std::time::Duration::from_millis(30)).await;
+            }
+            uhr.abort();
+            if let Some(x) = warten.take() {
+                x.dismiss();
+            }
+            let Some(t) = gilt() else { return };
+            let r = r.and_then(|(a, v)| match crate::ctbild::geht(&v) {
+                _ if v.tier => Err("Verbessern gibt es nur für Menschen, die Richtungen sind bei Tieren andere".into()),
+                Err(e) => Err(e.into()),
+                Ok(()) if t.ansicht.zustand().fehler.is_some() => Err("Das gezeigte Bild ist nicht lesbar".to_string()),
+                Ok(()) => Ok((a, v)),
+            });
+            match r {
+                Ok((a, v)) => {
+                    t.teile_bild(a, serien, nr);
+                    // The fields fetch the volume only in the next turn of the main loop
+                    glib::idle_add_local_once(move || drop(v));
+                }
+                Err(e) => {
+                    if taste {
+                        t.schalte_verbesserung_aus(&serien[nr].modalitaet);
+                    }
+                    t.hinweis(&glib::markup_escape_text(&e));
+                }
+            }
+        });
+    }
+
+    fn teile_bild(&self, a: Anordnung, serien: Arc<Vec<Serie>>, nr: usize) {
+        self.ansicht.halte_film_an();
+        let bild = serien[nr].bilder.get(self.ansicht.zustand().index).and_then(|b| b.lage);
+        let start = bild.map(|l| (nr, Start { punkt: l.ort, mittig: true }));
+        self.felder.zeige(&a.fenster[0], serien, &[nr; 2], start);
+        self.felder.beginne_mit(self.ansicht.fenster_oder_tabelle(), self.ansicht.farbe(), self.ansicht.dunkelt());
+        self.anordnung.replace(Some(a));
+        self.zeige_flaeche_neben_liste();
+    }
+
+    fn schalte_verbesserung_aus(&self, modalitaet: &str) {
+        let mut w = self.ansicht.fassung();
+        let zustaende = if modalitaet == "PT" {
+            w.pet = None;
+            vec![("pet-glatt", "aus".to_variant())]
+        } else {
+            w.ct = Default::default();
+            vec![("ct-glatt", "aus".to_variant()), ("ct-scharf", false.to_variant())]
+        };
+        self.ansicht.setze_fassung(w);
+        for (name, z) in zustaende {
+            if let Some(a) = self.schalter(name) {
+                a.set_state(&z);
+            }
+        }
+    }
+
     /// Zurück zum Einzelbild mit der Serie und dem Ort des aktiven Feldes
     fn verlasse_felder(&self) {
+        // Was im Vergleich eingestellt wurde, gilt danach auch im Einzelbild
+        let aussehen = self.vergleicht().then(|| self.felder.darstellung()).flatten();
         if self.anordnung.take().is_none() {
             return;
         }
@@ -240,6 +375,18 @@ impl Teile {
         if let Some((serie, ort)) = self.felder.aktiv() {
             self.ansicht.zeige_serie_bei(serie, ort.punkt);
             self.liste.select_row(self.liste.row_at_index(serie as i32).as_ref());
+        }
+        // After a change of the PET data the fields may still hold a window in the other unit
+        if let Some((fenster, farbe, dunkelt, _)) = aussehen.filter(|a| a.3 == self.ansicht.hat_suv()) {
+            if fenster.is_some() {
+                self.ansicht.setze_fenster(fenster);
+            }
+            if farbe != self.ansicht.farbe() {
+                self.ansicht.setze_farbe(farbe);
+            }
+            if self.ansicht.zustand().gezeigt.is_some() && dunkelt != self.ansicht.dunkelt() {
+                self.ansicht.umkehren();
+            }
         }
         self.felder.leere();
     }
@@ -936,38 +1083,61 @@ impl Hauptfenster {
         let glatt = gio::SimpleAction::new_stateful("ct-glatt", Some(glib::VariantTy::STRING), &"aus".to_variant());
         let scharf = gio::SimpleAction::new_stateful("ct-scharf", None, &false.to_variant());
         let t = Rc::downgrade(&self.0);
-        let setze = move |aendern: &dyn Fn(&mut Wunsch)| {
+        let setze = move |vergleichen: bool, aendern: &dyn Fn(&mut Wunsch)| {
             let Some(t) = t.upgrade() else { return Wunsch::default() };
             let mut f = t.ansicht.fassung();
             aendern(&mut f);
             t.ansicht.setze_fassung(f);
             t.mpr.fassung_geaendert();
             t.felder.fassung_geaendert();
-            if t.anordnung.borrow().is_none() && t.stapel.visible_child_name().as_deref() == Some("bild") && f != Wunsch::default() {
-                t.hinweise.add_toast(adw::Toast::new("Verbessert werden die drei Ebenen und mehrere Felder; das Einzelbild bleibt wie aufgenommen"));
+            // Der Vergleich beginnt und endet mit der Verbesserung
+            let an = t.ansicht.serie().is_some_and(|s| t.verbessert(s));
+            if t.vergleicht() && !an {
+                t.verlasse_felder();
+                t.zeige_flaeche();
+            } else if vergleichen {
+                t.vergleiche(true);
             }
             f
         };
+        // In the single image the key opens the comparison, even if the filter is already on. None: nothing to do here
+        let t = Rc::downgrade(&self.0);
+        let oeffnet = move |modalitaet: &str, ist_an: bool| -> Option<bool> {
+            let t = t.upgrade()?;
+            if t.im_einzelbild(modalitaet) {
+                return Some(true);
+            }
+            // One series alone, and of the other kind: the key would have an effect nobody sees
+            let bild = t.stapel.visible_child_name().as_deref() == Some("bild");
+            let fremd = t.vergleicht() && t.ansicht.serie().is_some_and(|s| t.serien.borrow()[s].modalitaet != modalitaet);
+            if (bild || fremd) && !ist_an {
+                t.hinweis(if modalitaet == "CT" { "Das gilt nur für CT" } else { "Das gilt nur für PET" });
+                return None;
+            }
+            Some(false)
+        };
         type Setzer = fn(&mut Wunsch, Option<Staerke>);
         let pet = gio::SimpleAction::new_stateful("pet-glatt", Some(glib::VariantTy::STRING), &"aus".to_variant());
-        let stufen: [(&gio::SimpleAction, Setzer); 2] = [(&glatt, |w, s| w.ct.glatt = s), (&pet, |w, s| w.pet = s)];
-        for (aktion, stelle) in stufen {
-            let s = setze.clone();
+        let stufen: [(&gio::SimpleAction, &str, Setzer); 2] = [(&glatt, "CT", |w, s| w.ct.glatt = s), (&pet, "PT", |w, s| w.pet = s)];
+        for (aktion, modalitaet, stelle) in stufen {
+            let (s, oeffnet) = (setze.clone(), oeffnet.clone());
             aktion.connect_activate(move |a, p| {
                 let Some(p) = p else { return };
+                let Some(oeffnet) = (if p.str() == Some("aus") { Some(false) } else { oeffnet(modalitaet, a.state().as_ref() == Some(p)) }) else { return };
                 // Dieselbe Taste noch einmal zeigt wieder das Original
-                let neu = match p.str().filter(|_| a.state().as_ref() != Some(p)) {
+                let neu = match p.str().filter(|_| oeffnet || a.state().as_ref() != Some(p)) {
                     Some("leicht") => Some(Staerke::Leicht),
                     Some("stark") => Some(Staerke::Stark),
                     _ => None,
                 };
-                s(&|w| stelle(w, neu));
+                s(oeffnet, &|w| stelle(w, neu));
                 a.set_state(&match neu { None => "aus", Some(Staerke::Leicht) => "leicht", Some(Staerke::Stark) => "stark" }.to_variant());
             });
         }
         self.0.fenster.add_action(&pet);
         scharf.connect_activate(move |a, _| {
-            let f = setze(&|w| w.ct.scharf = !w.ct.scharf);
+            let Some(oeffnet) = oeffnet("CT", a.state().and_then(|z| z.get()) == Some(true)) else { return };
+            let f = setze(oeffnet, &|w| w.ct.scharf = oeffnet || !w.ct.scharf);
             a.set_state(&f.ct.scharf.to_variant());
         });
         self.0.fenster.add_action(&glatt);
@@ -1229,7 +1399,7 @@ impl Hauptfenster {
         }
         let serien = Arc::new(serien);
         // Andere Bilder beginnen in derselben Anordnung, wenn sie dafür passende Serien haben
-        let anordnung = t.anordnung.take().map(|a| a.id);
+        let anordnung = t.anordnung.take().map(|a| a.id).filter(|id| id != anordnung::VERGLEICH);
         t.verwirf_angebot();
         t.felder.leere();
         if let Some(a) = t.schalter("anordnung") {
