@@ -561,6 +561,9 @@ impl Hauptfenster {
         kanten.append(Some("Kanten anheben (Knochen)"), Some("win.ct-scharf"));
         verb.append_section(None, &stufen);
         verb.append_section(None, &kanten);
+        let fein = gio::Menu::new();
+        fein.append(Some("Feinere Übergänge zwischen Schichten (drei Ebenen)"), Some("win.ct-fein"));
+        verb.append_section(None, &fein);
         menue.append_submenu(Some("CT-Bild verbessern"), &verb);
         let pet = gio::Menu::new();
         for (id, name) in [("aus", "Wie aufgenommen"), ("leicht", "Leicht mindern"), ("stark", "Stark mindern")] {
@@ -1142,6 +1145,21 @@ impl Hauptfenster {
         });
         self.0.fenster.add_action(&glatt);
         self.0.fenster.add_action(&scharf);
+        let fein = gio::SimpleAction::new_stateful("ct-fein", None, &false.to_variant());
+        let t = Rc::downgrade(&self.0);
+        fein.connect_activate(move |a, _| {
+            let Some(t) = t.upgrade() else { return };
+            let an = a.state().and_then(|z| z.get()) != Some(true);
+            // Elsewhere nobody would see it
+            if an && !t.mpr_an() {
+                return t.hinweis(&mit_taste("Feinere Übergänge gibt es in den drei Ebenen", "mpr"));
+            }
+            match t.mpr.setze_fein(an) {
+                Ok(()) => a.set_state(&an.to_variant()),
+                Err(grund) => t.hinweis(grund),
+            }
+        });
+        self.0.fenster.add_action(&fein);
         let art = gio::SimpleAction::new_stateful("mpr-art", Some(glib::VariantTy::STRING), &ARTEN[0].0.to_variant());
         let s = self.0.mpr.downgrade();
         art.connect_activate(move |a, p| {

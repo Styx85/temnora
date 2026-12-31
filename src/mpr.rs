@@ -58,6 +58,8 @@ pub struct Schnitt {
     pub art: Art,
     /// Aus welcher Fassung des Volumens gerechnet, siehe `ctbild::Fassung`; 0 ist das Original
     pub fassung: u8,
+    /// Cubic between slices, for display only (`zwischenlagen`)
+    pub kubisch: bool,
 }
 
 /// Achse des Volumens, die in diese Richtung oder ihr entgegen läuft. Über die ganze Aufnahme darf die Richtung höchstens
@@ -174,6 +176,7 @@ impl Schnitt {
             dicke: 0.0,
             art: Art::Mittel,
             fassung: 0,
+            kubisch: false,
         }
     }
 
@@ -234,6 +237,17 @@ fn probe(v: &Volumen, faktoren: Option<&[f64]>, i: V3) -> f64 {
     summe
 }
 
+/// Like `probe`, but cubic between slices
+fn probe_kubisch(v: &Volumen, i: V3) -> f64 {
+    // NaN is rejected as well
+    if !(0..3).all(|k| i[k] >= -0.5 - 1e-6 && i[k] <= v.masse[k] as f64 - 0.5 + 1e-6) {
+        return f64::NAN;
+    }
+    let [x, y, z] = std::array::from_fn(|k| i[k].clamp(0.0, v.masse[k] as f64 - 1.0));
+    let unten = (z as usize).min(v.masse[2].saturating_sub(2));
+    crate::zwischenlagen::kubisch(&v.werte, v.masse, [x, y], unten, z - unten as f64)
+}
+
 /// Wert an einem Ort im Patienten
 pub fn wert(v: &Volumen, faktoren: Option<&[f64]>, ort: V3) -> Option<f64> {
     Some(probe(v, faktoren, v.gitter.index(ort))).filter(|w| w.is_finite())
@@ -242,13 +256,13 @@ pub fn wert(v: &Volumen, faktoren: Option<&[f64]>, ort: V3) -> Option<f64> {
 /// Ein einziger Bildpunkt dieses Schnitts, gerechnet aus `v`: Messwerte sollen nie aus einer verbesserten Fassung kommen
 pub fn einzelwert(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt, x: f64, y: f64) -> Option<f32> {
     let innen = x >= 0.0 && y >= 0.0 && x < s.masse[0] as f64 && y < s.masse[1] as f64;
-    let eins = Schnitt { ort: s.ort_von(x, y), masse: [1, 1], fassung: 0, ..*s };
+    let eins = Schnitt { ort: s.ort_von(x, y), masse: [1, 1], fassung: 0, kubisch: false, ..*s };
     innen.then(|| schneide(v, faktoren, &eins, &AtomicBool::new(false))).flatten()?.first().copied().filter(|w| w.is_finite())
 }
 
 /// Messwert zu einem Punkt des gezeigten Bildes `werte`; ist es verändert, wird er aus dem Original `v` neu gerechnet
 pub fn messwert(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt, werte: &[f32], x: usize, y: usize) -> Option<f32> {
-    if s.fassung == 0 { werte.get(y * s.masse[0] + x).copied() } else { einzelwert(v, faktoren, s, x as f64, y as f64) }
+    if s.fassung == 0 && !s.kubisch { werte.get(y * s.masse[0] + x).copied() } else { einzelwert(v, faktoren, s, x as f64, y as f64) }
 }
 
 /// Abstände von der Ebene in mm, an denen eine dicke Schicht abgetastet wird
@@ -289,6 +303,9 @@ fn tiefen(v: &Volumen, s: &Schnitt) -> Vec<f64> {
 
 /// Rechnet den Schnitt; NaN, wo es keinen Wert gibt. None nach Abbruch.
 pub fn schneide(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt, abbruch: &AtomicBool) -> Option<Vec<f32>> {
+    // Cubic knows no factor per slice; only CT gets here
+    debug_assert!(!s.kubisch || faktoren.is_none());
+    let s = &Schnitt { kubisch: s.kubisch && faktoren.is_none(), ..*s };
     let [breite, hoehe] = s.masse;
     if breite * hoehe == 0 {
         return Some(Vec::new());
@@ -306,7 +323,8 @@ pub fn schneide(v: &Volumen, faktoren: Option<&[f64]>, s: &Schnitt, abbruch: &At
         let i: V3 = std::array::from_fn(|k| null[k] + dx[k] * x as f64 + dy[k] * y as f64);
         let (mut summe, mut zahl, mut grenze) = (0.0, 0u32, f64::NAN);
         for t in &tiefen {
-            let w = probe(v, faktoren, std::array::from_fn(|k| i[k] + dn[k] * t));
+            let p = std::array::from_fn(|k| i[k] + dn[k] * t);
+            let w = if s.kubisch { probe_kubisch(v, p) } else { probe(v, faktoren, p) };
             // Am Rand des Volumens zählt, was von der Schicht darin liegt
             if w.is_finite() {
                 summe += w;
@@ -366,6 +384,38 @@ mod tests {
         }
     }
     use crate::volumen::Gitter;
+
+    #[test]
+    fn kubisch_nur_im_bild_nie_im_messwert() {
+        // A bright slice next to dark ones, 4 mm apart: 0 0 160 0 0 HU. By hand halfway above it: linear 80, Keys 9/16 · 160 = 90
+        let v = volumen([8, 8, 5], axial(), |p| if (p[2] - 108.0).abs() < 1.0 { 160.0 } else { 0.0 });
+        let e = Ebene::Koronar;
+        let s = Schnitt { kubisch: true, ..Schnitt::durch(&v, e.achsen(), v.gitter.ort([4.0, 4.0, 2.0]), [1.0, 1.0]) };
+        let bild = schnitt(&v, None, &s);
+        for (z, soll, linear) in [(110.0, 90.0, 80.0), (106.0, 90.0, 80.0), (108.0, 160.0, 160.0), (104.0, 0.0, 0.0)] {
+            // Column 3; rows run towards the feet
+            let ([x, y], _) = s.punkt_von([-17.0, s.ort[1], z]);
+            let n = y.round() as usize * s.masse[0] + x.round() as usize;
+            let p = s.ort_von(x.round(), y.round());
+            // The grid need not hit the height exactly, so ask for the exact place
+            let genau = Schnitt { ort: [p[0], p[1], z], masse: [1, 1], ..s };
+            assert!((schnitt(&v, None, &genau)[0] - soll).abs() < 1e-3, "{z}");
+            assert!((einzelwert(&v, None, &genau, 0.0, 0.0).unwrap() - linear).abs() < 1e-3, "{z}");
+            // Never take the value from the altered image
+            let w = messwert(&v, None, &s, &bild, n % s.masse[0], n / s.masse[0]).unwrap();
+            assert_eq!(Some(w), einzelwert(&v, None, &s, (n % s.masse[0]) as f64, (n / s.masse[0]) as f64));
+        }
+        // Same places without a value, and nowhere beyond the original range
+        let gerade = schnitt(&v, None, &Schnitt { kubisch: false, ..s });
+        assert!(bild.iter().zip(&gerade).all(|(a, b)| a.is_nan() == b.is_nan() && !(*a < 0.0 || *a > 160.0)));
+        assert!(bild.iter().zip(&gerade).any(|(a, b)| (a - b).abs() > 1.0));
+        // Oblique and thick: still finite, still within range
+        let r = 0.5f64.sqrt();
+        for (dicke, art) in [(0.0, Art::Mittel), (6.0, Art::Mittel), (6.0, Art::Max)] {
+            let s = Schnitt { dicke, art, kubisch: true, ..Schnitt::durch(&v, [[1.0, 0.0, 0.0], [0.0, r, -r]], v.gitter.ort([4.0, 4.0, 2.0]), [0.7; 2]) };
+            assert!(schnitt(&v, None, &s).iter().all(|w| w.is_nan() || (0.0..=160.0).contains(w)));
+        }
+    }
 
     /// Volumen, dessen Werte nur vom Ort im Patienten abhängen
     fn volumen(masse: [usize; 3], gitter: Gitter, f: impl Fn(V3) -> f64) -> Volumen {

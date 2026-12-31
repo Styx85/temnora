@@ -929,6 +929,9 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
     p.pruefe("PET beruhigt in den drei Ebenen, Messwert bleibt", bis(40.0, || y().fertig && y().fassung == 1).await && vorher.as_ref().is_some_and(|z| z.contains("SUV")) && y().zeiger == vorher, &(&vorher, y()));
     e.taste(gdk::Key::e).await;
     p.pruefe("Die CT-Taste ändert am PET nichts", y().fassung == 1, &y());
+    WidgetExt::activate_action(&f, "win.ct-fein", None).expect("Aktion");
+    warte(300).await;
+    p.pruefe("Feinere Übergänge gibt es fürs PET nicht", y().fein == [false; 3] && f.action_state("ct-fein").and_then(|z| z.get::<bool>()) == Some(false), &y());
     e.taste(gdk::Key::e).await;
     e.taste(gdk::Key::j).await;
     p.pruefe("und wieder Original", bis(5.0, || y().fertig && y().fassung == 0).await, &y());
@@ -960,6 +963,19 @@ async fn ablauf_einstellungen(h: Hauptfenster, daten: PathBuf, bilder: Option<Pa
             foto(&f, bilder.as_ref(), "48-ct-verbessert.png");
         }
     }
+    // Finer transitions: only planes that lie between slices change, the scanned axial slice and all values stay
+    let fein = || f.action_state("ct-fein").and_then(|z| z.get::<bool>());
+    let schalte = || WidgetExt::activate_action(&f, "win.ct-fein", None).expect("Aktion");
+    e.zeige_auf(m.0 + 200.0, m.1 - 100.0).await;
+    let koronar = y().zeiger;
+    schalte();
+    p.pruefe("Feinere Übergänge: koronar und sagittal, axial wie aufgenommen", bis(10.0, || y().fertig && y().fein == [false, true, true]).await && fein() == Some(true), &y());
+    p.pruefe("Messwert koronar unverändert", koronar.is_some() && y().zeiger == koronar, &(&koronar, y()));
+    warte(300).await;
+    foto(&f, bilder.as_ref(), "48-ct-fein.png");
+    schalte();
+    p.pruefe("Feinere Übergänge wieder aus", bis(10.0, || y().fertig && y().fein == [false; 3]).await && fein() == Some(false), &y());
+    e.zeige_auf(m.0 - 400.0, m.1 + 60.0).await;
     // Aus- und wieder Einschalten rechnet nichts neu
     let t = std::time::Instant::now();
     e.taste(gdk::Key::e).await;

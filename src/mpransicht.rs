@@ -111,6 +111,8 @@ pub struct Innen {
     fassung_fehlt: Cell<bool>,
     /// Fassung, die zuletzt verlangt wurde
     gewuenscht: Cell<Fassung>,
+    /// Finer transitions between thick CT slices wanted
+    fein: Cell<bool>,
     art: Cell<Art>,
     /// Serie, zu der der Punkt gehört
     serie: RefCell<Option<(Weak<Vec<Serie>>, usize)>>,
@@ -144,6 +146,7 @@ impl Default for Innen {
             besser: Default::default(),
             wartet: Default::default(),
             fassung_fehlt: Default::default(),
+            fein: Default::default(),
             gewuenscht: Default::default(),
             art: Default::default(),
             serie: Default::default(),
@@ -204,6 +207,8 @@ pub struct MprZustand {
     pub zoom: [f64; 3],
     pub dicke: f64,
     pub fassung: u8,
+    /// Which planes show finer transitions between slices
+    pub fein: [bool; 3],
     /// Nur diese Ebene ist zu sehen
     pub gross: Option<usize>,
 }
@@ -238,6 +243,13 @@ pub(crate) fn fassungstext(v: &Arc<Volumen>, soll: Fassung, ist: Fassung, fehlt:
     let vorher = if ist.vorschau { format!("; Vorschau, {}", ist.name()) } else if ist.original() { String::new() } else { format!("; noch {}", ist.name()) };
     let weit = crate::ctbild::fortschritt(v, soll).map_or(String::new(), |p| format!(" {p} %"));
     Some(format!("{was} wird verbessert …{weit}{vorher}"))
+}
+
+fn feiner(v: &Volumen) -> Result<(), &'static str> {
+    if crate::ctbild::ist_pet(v) {
+        return Err("Feinere Übergänge gibt es nur für CT in HU");
+    }
+    crate::zwischenlagen::geeignet(&v.einheit, v.masse, v.gitter.schritt)
 }
 
 pub(crate) fn grau(werte: &[f32], f: Fenster, dunkelt: bool) -> Vec<u8> {
@@ -385,7 +397,10 @@ impl Innen {
             dicke = 0.0;
         }
         let fassung = self.besser.borrow().as_ref().map_or(0, |b| b.0.nummer());
-        Some(Schnitt { dicke, art: self.art.get(), fassung, ..Schnitt::durch(v, achsen, self.punkt.get(), raster(v, achsen)) })
+        let s = Schnitt { dicke, art: self.art.get(), fassung, ..Schnitt::durch(v, achsen, self.punkt.get(), raster(v, achsen)) };
+        // A slice as it was scanned stays as it is, and is not marked as changed
+        let kubisch = self.fein.get() && feiner(v).is_ok() && !(dicke == 0.0 && echt(v, &s));
+        Some(Schnitt { kubisch, ..s })
     }
 
     fn rechne_alle(&self) {
@@ -405,7 +420,7 @@ impl Innen {
         }
         if let Some(alt) = feld.rechnet.get() {
             // Andere Dicke oder Art: nicht erst zu Ende rechnen. Beim Blättern schon, sonst erschiene unterwegs kein Bild
-            if (alt.dicke, alt.art, alt.fassung) != (s.dicke, s.art, s.fassung) {
+            if (alt.dicke, alt.art, alt.fassung, alt.kubisch) != (s.dicke, s.art, s.fassung, s.kubisch) {
                 feld.abbruch.borrow().store(true, Ordering::Relaxed);
             }
             return;
@@ -553,6 +568,19 @@ impl Innen {
         })
     }
 
+    /// Always on screen while a visible plane shows finer transitions, or why there are none. Belongs to the image shown, not to
+    /// the one being computed
+    fn feintext(&self) -> Option<String> {
+        let v = self.volumen.borrow();
+        let v = v.as_ref()?;
+        let sichtbar = self.felder.iter().zip(self.flaechen()).filter(|(_, f)| f.2 > 0.0);
+        if sichtbar.into_iter().any(|(f, _)| f.bild.borrow().as_ref().is_some_and(|b| b.0.kubisch)) {
+            return Some(format!("CT nur zur Ansicht zwischen den Schichten gerechnet (kubisch), Schichtabstand {} mm, Messwerte vom Original", komma(v.gitter.schritt[2], 1)));
+        }
+        let grund = feiner(v).err().filter(|_| self.fein.get() && !crate::ctbild::ist_pet(v))?;
+        Some(grund.into())
+    }
+
     fn zeichne(&self, s: &gtk::Snapshot) {
         let o = self.obj();
         let (w, h) = (o.width() as f64, o.height() as f64);
@@ -598,6 +626,7 @@ impl Innen {
             zeilen.extend(v.hinweise.iter().map(|h| h.to_string()));
         }
         zeilen.extend(self.volumen.borrow().as_ref().and_then(|v| fassungstext(v, q.fassung().fuer(v), self.gezeigte_fassung(q.fassung().fuer(v)), self.fassung_fehlt.get(), &*o)));
+        zeilen.extend(self.feintext());
         let mut da = std::collections::HashSet::new();
         zeilen.retain(|z| da.insert(z.clone()));
         if q.werkzeug().misst() && !matches!(q.werkzeug(), Werkzeug::Kugel | Werkzeug::Messen) {
@@ -857,6 +886,18 @@ impl MprAnsicht {
         self.imp().hole_fassung();
     }
 
+    /// Finer transitions between thick CT slices. Err: why the volume shown is not suitable
+    pub fn setze_fein(&self, an: bool) -> Result<(), &'static str> {
+        let i = self.imp();
+        if an && let Some(v) = &*i.volumen.borrow() {
+            feiner(v)?;
+        }
+        i.fein.set(an);
+        i.rechne_alle();
+        self.queue_draw();
+        Ok(())
+    }
+
     /// Die Vorgabe für die Schichtdicke steht in den Einstellungen
     pub fn einstellungen_geaendert(&self) {
         self.imp().rechne_alle();
@@ -913,6 +954,7 @@ impl MprAnsicht {
             zoom: std::array::from_fn(|k| i.felder[k].zoom.get()),
             dicke: i.volumen.borrow().as_ref().map_or(0.0, |v| i.schichtdicke(v)),
             gross: i.gross.get(),
+            fein: std::array::from_fn(|k| i.felder[k].bild.borrow().as_ref().is_some_and(|b| b.0.kubisch)),
             fassung: i.felder[1].bild.borrow().as_ref().map_or(0, |b| b.0.fassung),
         }
     }

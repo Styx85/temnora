@@ -144,6 +144,15 @@ Seiten und Richtungen gleich, in der Bildebene kein Versatz über 0,25 mm. Quer 
 daneben, vermutlich gibt es den Rand statt der Mitte seiner Schicht an.
 - Dicke Schichten mit MIP, MinIP oder Mittelwert; Schnittpunkt zwischen den Ansichten gekoppelt
 
+**Feinere Übergänge zwischen dicken CT-Schichten** (`src/zwischenlagen.rs`, Wunsch vom 31.12.2026): kubisch aus vier
+Schichten (Keys 1981), nie über die beiden Nachbarwerte hinaus. Schalter im Menü „CT-Bild verbessern“, ab Werk aus, nur in
+den drei Ebenen, nur CT mit 2 bis 5,5 mm Schichtabstand; steht im Bild, Messwerte aus dem linearen Original. An zwei dünnen
+Thorax-CT, zu 3 und 5 Schichten gemittelt, 12 bis 16 % weniger Kantenfehler als linear (`examples/zwischenlagen.rs`).
+Verworfen: Normmodell (ergänzt normale Anatomie, wo ein Befund liegen könnte), formbasiert (kleine Herde verschwinden),
+Zuordnung benachbarter Schichten (kann zwei Herde zu einem Strang verbinden; Prototyp in f72cc5b), gelernte
+Super-Resolution. Pflichttests: Schichten unverändert, nichts über den Nachbarwerten, Messwert ohne Änderung. Offen:
+ärztliche Beurteilung, überlappende Schichten, Kopf und Becken.
+
 ### Schritt 5: PET/CT-Überlagerung
 **5a, zuerst: mehrere Felder im Gleichlauf** (Grundlage der Fusion, nach den schrägen Ebenen).
 Stand: CT Weichteil und Lunge (D, mit Knochen Umschalt+D), CT und PET (B, mit Lungenfenster Umschalt+B), G löst die

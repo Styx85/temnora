@@ -20,6 +20,10 @@
   medium and metal. Skin and pleura get no bright rim. Edges may overshoot by up to 200 HU, for display only
 - In the single image, E or C splits the view: processed on the left, original on the right, same slice and same window.
   Switching the last filter off returns to the single image
+- Finer transitions between thick slices in the three planes (menu “CT-Bild verbessern”, off by default): cubic through four
+  slices, never brighter or darker than the two neighbours. For CT with 2 to 5.5 mm slice spacing. On two thin chest CTs
+  averaged to thicker slices, the error at edges was 12 to 16 % smaller than with linear interpolation. Detail lost within a
+  thick slice does not come back; thin slices are always better
 - Results stay in memory, so switching off and on again is immediate
 - The image always says what was changed. All values come from the original data
 

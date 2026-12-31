@@ -40,4 +40,5 @@ pub mod voi;
 pub mod volumen;
 pub mod vorrat;
 pub mod zahlen;
+pub mod zwischenlagen;
 pub mod zwischenspeicher;

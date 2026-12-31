@@ -39,7 +39,7 @@ pub fn bild(v: &Volumen, winkel: f64) -> Option<Schnitt> {
     let mitte = v.gitter.ort(v.masse.map(|n| (n as f64 - 1.0) / 2.0));
     let weg = |k: usize| (masse[k] as f64 - 1.0) / 2.0 * punkt[k];
     let ort = std::array::from_fn(|k| mitte[k] - rechts[k] * weg(0) - unten[k] * weg(1));
-    Some(Schnitt { ort, rechts, unten, punkt, masse, dicke: diagonale(v, a), art: Art::Max, fassung: 0 })
+    Some(Schnitt { ort, rechts, unten, punkt, masse, dicke: diagonale(v, a), art: Art::Max, fassung: 0, kubisch: false })
 }
 
 fn quer(a: usize) -> [usize; 2] {
