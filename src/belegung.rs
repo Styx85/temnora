@@ -290,6 +290,7 @@ impl Belegung {
         neu(b, "ct-glatt::stark", "Rauschen stark mindern, noch einmal: Original", &["<Shift>e"]);
         neu(b, "ct-glatt::aus", "Rauschen wie aufgenommen", &[]);
         neu(b, "ct-scharf", "Kanten anheben", &["c"]);
+        neu(b, "ct-fein", "Feinere Übergänge zwischen dicken Schichten (drei Ebenen)", &[]);
         let b = "PET-Rauschen mindern";
         neu(b, "pet-glatt::leicht", "Leicht mindern, noch einmal: Original", &["j"]);
         neu(b, "pet-glatt::stark", "Stark mindern, noch einmal: Original", &["<Shift>j"]);

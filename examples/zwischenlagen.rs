@@ -1,7 +1,7 @@
 //! Misst, wie gut Bilder zwischen dicken CT-Schichten gelingen: Dünne Schichten werden zu 3 und 5 mm gemittelt, zurück-
 //! gerechnet und mit der bekannten Wahrheit verglichen. Verfahren: gerade gemischt (linear, so rechnet `mpr.rs`), kubisch
-//! (Keys 1981, a = -0,5), formbasiert (Grevera und Udupa 1996, stufenweise Abstandskarten), `zwischenlagen.rs` (neu) und
-//! daraus nur der kubische Teil ohne Überschwingen (begrenzt).
+//! (Keys 1981, a = -0,5), formbasiert (Grevera und Udupa 1996, stufenweise Abstandskarten), `zwischenlagen.rs`
+//! (begrenzt: kubisch ohne Überschwingen).
 //!
 //! Aufruf: zwischenlagen [ZIELORDNER]                 künstliches Phantom, auf Wunsch mit Bildern
 //!         zwischenlagen ORDNER ENDE_DER_SERIENKENNUNG [ZIELORDNER]   dünne CT-Serie; gibt nur Verhältnisse zu linear aus
@@ -14,7 +14,7 @@ use temnora::{modell, volumen::Volumen, zwischenlagen};
 /// Künstliches Volumen: 0,8 mm Bildpunkte, 1 mm Schichten
 const MASSE: [usize; 3] = [200, 160, 75];
 const MM: [f64; 3] = [0.8, 0.8, 1.0];
-const NAMEN: [&str; 5] = ["linear", "kubisch", "formbasiert", "neu", "begrenzt"];
+const NAMEN: [&str; 4] = ["linear", "kubisch", "formbasiert", "begrenzt"];
 
 #[derive(Clone, Copy)]
 struct Herd {
@@ -130,7 +130,7 @@ fn abstand(bild: &[f32], b: usize, stufe: f32) -> Vec<f32> {
 }
 
 /// Alle dünnen Schichten aus den dicken zurückgerechnet, je Verfahren
-fn zurueck(masse: [usize; 3], mm: [f64; 3], grob: &[f32], k: usize, n_fein: usize, welche: &[usize]) -> Vec<Vec<f32>> {
+fn zurueck(masse: [usize; 3], grob: &[f32], k: usize, n_fein: usize, welche: &[usize]) -> Vec<Vec<f32>> {
     let [b, h, n] = masse;
     let je = b * h;
     let lage = |z: usize| ((z as f64 - (k as f64 - 1.0) / 2.0) / k as f64).clamp(0.0, n as f64 - 1.0);
@@ -164,17 +164,13 @@ fn zurueck(masse: [usize; 3], mm: [f64; 3], grob: &[f32], k: usize, n_fein: usiz
                 }
                 v
             }
-            4 => (0..n_fein)
+            _ => (0..n_fein)
                 .flat_map(|z| (0..je).map(move |i| (z, i)))
                 .map(|(z, i)| {
                     let u = (lage(z) as usize).min(n - 2);
                     zwischenlagen::kubisch(grob, masse, [(i % b) as f64, (i / b) as f64], u, lage(z) - u as f64) as f32
                 })
                 .collect(),
-            _ => {
-                let l = zwischenlagen::suche(masse, [mm[0], mm[1], mm[2] * k as f64], grob, &AtomicBool::new(false), |_, _| ()).unwrap();
-                (0..n_fein).flat_map(|z| (0..je).map(move |i| (z, i))).map(|(z, i)| l.wert(grob, [(i % b) as f64, (i / b) as f64, lage(z)]) as f32).collect()
-            }
         })
         .collect()
 }
@@ -229,31 +225,7 @@ fn geschuetzt(ziel: &str) -> Result<()> {
     Ok(())
 }
 
-/// Zwei getrennte Herde (Ø 5 mm) in der Lunge, jeder nur in einer von zwei Nachbarschichten: Wie hell ist es auf halber
-/// Höhe genau zwischen ihnen? Kein Verfahren kann das von einem schrägen Gefäß unterscheiden
-fn getrennte_herde() {
-    let m = [64, 64, 4];
-    println!("Zwei getrennte Herde in Nachbarschichten, 5 mm: Helligkeit mitten dazwischen in % ihrer Stärke");
-    for weg in [4.0f64, 6.0, 8.0, 10.0] {
-        let grob: Vec<f32> = (0..64 * 64 * 4)
-            .map(|i| {
-                let (x, y, z) = ((i % 64) as f64 * 0.8, (i / 64 % 64) as f64 * 0.8, i / 4096);
-                let mitte = match z {
-                    1 => 25.6 - weg / 2.0,
-                    2 => 25.6 + weg / 2.0,
-                    _ => 1e3,
-                };
-                if (x - mitte).hypot(y - 25.6) < 2.5 { 40.0 } else { -850.0 }
-            })
-            .collect();
-        let l = zwischenlagen::suche(m, [0.8, 0.8, 5.0], &grob, &AtomicBool::new(false), |_, _| ()).unwrap();
-        let gerade = (grob[(64 + 32) * 64 + 32] + grob[(128 + 32) * 64 + 32]) / 2.0;
-        println!("  {weg} mm versetzt: linear {:.0}, neu {:.0}", (gerade + 850.0) / 8.9, (l.wert(&grob, [32.0, 32.0, 1.5]) + 850.0) / 8.9);
-    }
-}
-
 fn kuenstlich(ziel: Option<&str>) -> Result<()> {
-    getrennte_herde();
     let [b, h, n] = MASSE;
     let je = b * h;
     let leer = phantom(&[], None);
@@ -268,9 +240,9 @@ fn kuenstlich(ziel: Option<&str>) -> Result<()> {
         let knochen: Vec<bool> = (0..je * n).map(|i| (k..n - k).contains(&(i / je)) && leer[i] > 500.0).collect();
         let ruhig: Vec<bool> = (0..je * n).map(|i| (k..n - k).contains(&(i / je)) && !kante[i]).collect();
         let laut: Vec<f32> = leer.iter().zip(&rauschen).map(|(v, r)| v + 3.0 * r).collect();
-        let laut = zurueck(m, MM, &dick(&laut, je, k), k, n, &[0, 3]);
-        println!("\n{k} mm, dreifaches Rauschen: Fehler an Kanten (Soll dick) linear {:.1}, neu {:.1} HU; sonst {:.1} und {:.1}", fehler(&laut[0], &soll, &kante), fehler(&laut[1], &soll, &kante), fehler(&laut[0], &soll, &ruhig), fehler(&laut[1], &soll, &ruhig));
-        let alle = zurueck(m, MM, &dick(&mit(&leer), je, k), k, n, &[0, 1, 2, 3, 4]);
+        let laut = zurueck(m, &dick(&laut, je, k), k, n, &[0, 3]);
+        println!("\n{k} mm, dreifaches Rauschen: Fehler an Kanten (Soll dick) linear {:.1}, begrenzt {:.1} HU; sonst {:.1} und {:.1}", fehler(&laut[0], &soll, &kante), fehler(&laut[1], &soll, &kante), fehler(&laut[0], &soll, &ruhig), fehler(&laut[1], &soll, &ruhig));
+        let alle = zurueck(m, &dick(&mit(&leer), je, k), k, n, &[0, 1, 2, 3]);
         println!("\n{k} mm: mittlerer quadratischer Fehler in HU");
         println!("{:12} {:>16} {:>16} {:>16} {:>14}", "", "Kanten, Soll dick", "Kanten, Soll dünn", "Knochen, dick", "sonst, dick");
         for (name, v) in NAMEN.iter().zip(&alle) {
@@ -284,16 +256,16 @@ fn kuenstlich(ziel: Option<&str>) -> Result<()> {
                 }
             }
         }
-        let weg = zurueck(m, MM, &dick(&leer, je, k), k, n, &[0, 1, 2, 3, 4]);
+        let weg = zurueck(m, &dick(&leer, je, k), k, n, &[0, 1, 2, 3]);
         for r in [1.5, 2.5, 4.0] {
-            let mut werte: Vec<Herdwerte> = (0..5).map(|_| Herdwerte::default()).collect();
+            let mut werte: Vec<Herdwerte> = (0..4).map(|_| Herdwerte::default()).collect();
             for saat in 11..=13u64 {
                 let herde = streue(&mut Zufall(saat * 1000 + (r * 10.0) as u64), r);
                 let voll = phantom(&herde, Some(&leer));
                 let soll_mit = dick_ueberall(&voll, je, k);
                 // Ohne Rauschen, damit nur das Verfahren zählt. Formbasiert ist langsam und steht nach einer Saat fest
-                let welche: &[usize] = if saat == 11 { &[0, 1, 2, 3, 4] } else { &[0, 1, 3, 4] };
-                let da = zurueck(m, MM, &dick(&voll, je, k), k, n, welche);
+                let welche: &[usize] = if saat == 11 { &[0, 1, 2, 3] } else { &[0, 1, 3] };
+                let da = zurueck(m, &dick(&voll, je, k), k, n, welche);
                 let gerade = da[0].clone();
                 for (a, da) in welche.iter().zip(&da) {
                     herde.iter().for_each(|h| werte[*a].miss(h, k, [&soll, &soll_mit], [&weg[*a], da, &gerade]));
@@ -362,10 +334,6 @@ fn aus_serie(ordner: &str, kennung: &str, ziel: Option<&str>) -> Result<()> {
         let soll = dick_ueberall(werte, je, k);
         let kante: Vec<bool> = (0..werte.len()).map(|i| (k..n * k - k).contains(&(i / je)) && (soll[i + je * (k / 2 + 1)] - soll[i - je * (k / 2 + 1)]).abs() > 100.0).collect();
         let sonst: Vec<bool> = (0..werte.len()).map(|i| (k..n * k - k).contains(&(i / je)) && !kante[i] && soll[i] > -900.0).collect();
-        let t = Instant::now();
-        let l = zwischenlagen::suche(m, [v.gitter.schritt[0], v.gitter.schritt[1], v.gitter.schritt[2] * k as f64], &grob, &nie, |_, _| ()).context("abgebrochen")?;
-        let zeit = t.elapsed().as_secs_f64();
-        let alle = zurueck(m, v.gitter.schritt, &grob, k, n * k, &[0, 1, 3, 4]);
         // Ein Schnitt mit 512 × 512 Punkten in einem Faden, so wie ihn die MPR abtastet
         let dauer = |f: &dyn Fn([f64; 3]) -> f64| {
             let t = Instant::now();
@@ -377,14 +345,15 @@ fn aus_serie(ordner: &str, kennung: &str, ziel: Option<&str>) -> Result<()> {
             let z = (i[2] as usize).min(n - 2);
             zwischenlagen::kubisch(&grob, m, [i[0], i[1]], z, i[2] - z as f64)
         });
-        println!("je {k} Schichten zusammengefasst: Suche {:.2} s je Zwischenraum; Schnitt 512 × 512: begrenzt {kub:.0} ms, neu {:.0} ms", zeit / (n - 1) as f64, dauer(&|i| l.wert(&grob, i)));
-        for (name, w) in ["linear", "kubisch", "neu", "begrenzt"].iter().zip(&alle) {
+        let alle = zurueck(m, &grob, k, n * k, &[0, 1, 3]);
+        println!("je {k} Schichten zusammengefasst: Schnitt 512 × 512: begrenzt {kub:.0} ms");
+        for (name, w) in ["linear", "kubisch", "begrenzt"].iter().zip(&alle) {
             let r = |soll: &[f32], wo: &[bool]| fehler(w, soll, wo) / fehler(&alle[0], soll, wo) * 100.0;
             println!("{name:9} Fehler gegen linear: Kanten (Soll dick) {:.0} %, Kanten (Soll dünn) {:.0} %, sonst (Soll dick) {:.0} %", r(&soll, &kante), r(werte, &kante), r(&soll, &sonst));
         }
         if let Some(ziel) = ziel {
             for y in [m[1] * 45 / 100, m[1] * 60 / 100] {
-                for (name, w) in ["linear", "kubisch", "neu", "begrenzt"].iter().zip(&alle).chain([(&"soll", &soll)]) {
+                for (name, w) in ["linear", "kubisch", "begrenzt"].iter().zip(&alle).chain([(&"soll", &soll)]) {
                     pgm(ziel, &format!("{k}-y{y}-{name}"), m[0], &koronar(w, m, y), -1000.0, 700.0)?;
                 }
             }
